@@ -1,8 +1,10 @@
 """Experimental residual-aware isolation planning. No executable machine commands."""
 from dataclasses import dataclass
-from math import isclose, isfinite
+from math import fsum, isclose, isfinite
 
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, MultiPolygon
+from shapely.ops import unary_union
+from shapely.strtree import STRtree
 from pcb_studio.infrastructure.cam.isolation_preview import (
     _polygonal, generate_isolation_preview,
 )
@@ -62,6 +64,46 @@ class MultiToolPreview:
         return False
 
 
+class _Residual:
+    """Track disjoint original target components with a static spatial index.
+
+    Subtraction can only shrink a component, so its original bounds remain
+    a conservative query envelope for the entire plan. Non-MultiPolygon
+    targets use the original global overlay path.
+    """
+    def __init__(self, target, *, indexed=True):
+        self.parts = list(target.geoms) if indexed and isinstance(target, MultiPolygon) else [target]
+        self.tree = STRtree(self.parts) if len(self.parts)>1 else None
+
+    @property
+    def area(self):
+        return fsum(part.area for part in self.parts)
+
+    def measure(self, swept):
+        indices = sorted(map(int,self.tree.query(swept))) if self.tree is not None else [0]
+        gains = [(i,self.parts[i].intersection(swept).area)
+                 for i in indices if not self.parts[i].is_empty]
+        return fsum(gain for _,gain in gains), gains
+
+    def subtract(self, swept, gains):
+        for i,gain in gains:
+            before=self.parts[i]
+            after=before.difference(swept)
+            if (not after.is_valid or not isfinite(after.area) or not isfinite(gain)
+                    or not isclose(after.area + gain,before.area,rel_tol=1e-9,abs_tol=1e-10)):
+                raise ValueError("Invalid residual area partition")
+            self.parts[i]=after
+
+    def geometry(self):
+        # Reassemble once, rather than overlaying the full panel per ring.
+        if self.tree is None:
+            return self.parts[0]
+        result=unary_union([part for part in self.parts if not part.is_empty])
+        if not result.is_valid or not isclose(result.area,self.area,rel_tol=1e-9,abs_tol=1e-10):
+            raise ValueError("Invalid residual component assembly")
+        return result
+
+
 def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
                             clearance_mm=0.002, min_gain_mm2=1e-5,
                             critical_points=(), clockwise=True):
@@ -96,7 +138,7 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
             raise ValueError("Critical point outside isolation target")
         probes.append(point)
 
-    residual = target
+    residual = _Residual(target)
     missing = set(range(len(probes)))
     stages = []
     for tool in tools:
@@ -121,23 +163,19 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
                 candidate_count += 1
                 candidate_length += line.length
                 swept = line.buffer(tool.diameter_mm / 2, quad_segs=64)
-                gain = residual.intersection(swept).area
+                gain, affected = residual.measure(swept)
                 reached = tuple(i for i in sorted(missing) if swept.covers(probes[i]))
                 if gain <= min_gain_mm2 and not reached:
                     continue
-                after = residual.difference(swept)
-                if (not after.is_valid or not isfinite(after.area) or not isfinite(gain)
-                        or not isclose(after.area + gain, residual.area,
-                                       rel_tol=1e-9, abs_tol=1e-10)):
-                    raise ValueError("Invalid residual area partition")
+                residual.subtract(swept, affected)
                 selected.append(SelectedRing(p.index, path, gain, reached))
                 selected_length += line.length
-                residual = after
                 missing.difference_update(reached)
         stages.append(ToolStage(tool, tuple(selected), candidate_count,
                                 candidate_length, selected_length,
                                 max(0.0, before - residual.area), residual.area,
                                 rejected[0] if rejected else None))
+    residual = residual.geometry()
     if residual.area > target.area and not isclose(residual.area, target.area,
                                                   rel_tol=1e-9, abs_tol=0):
         raise ValueError("Residual exceeds target")

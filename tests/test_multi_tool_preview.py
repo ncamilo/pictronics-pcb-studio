@@ -130,3 +130,45 @@ def test_first_rejected_pass_retains_no_paths():
     assert not plan.stages[0].rings
     assert "Pass 1/5" in plan.stages[0].rejection
     assert plan.residual_mm2==pytest.approx(plan.target_mm2)
+
+
+@pytest.mark.parametrize("passes,overlap",[(1,0.2),(3,0.1)])
+def test_indexed_panel_residual_matches_global_overlay(monkeypatch,passes,overlap):
+    from shapely.ops import unary_union
+    from pcb_studio.infrastructure.cam import multi_tool_preview as module
+    board=unary_union([box(20*x,20*y,20*x+18,20*y+18)
+                       for x in range(6) for y in range(2)])
+    copper=unary_union([box(20*x+3+6*i,20*y+3,20*x+5+6*i,20*y+5)
+                        for x in range(6) for y in range(2) for i in range(2)])
+    tools=[ToolSpec(0.15,passes,overlap),ToolSpec(0.15)]
+    settings=dict(target_width_mm=0.4,critical_points=[(2.9,4),(8.9,4)])
+    fast=module.plan_multi_tool_preview(copper,board,tools,**settings)
+    original=module._Residual
+    monkeypatch.setattr(module,"_Residual",lambda target:original(target,indexed=False))
+    slow=module.plan_multi_tool_preview(copper,board,tools,**settings)
+    assert fast.uncovered_probe_indices==slow.uncovered_probe_indices
+    assert fast.target_mm2==pytest.approx(slow.target_mm2,abs=1e-9)
+    assert fast.residual_mm2==pytest.approx(slow.residual_mm2,abs=1e-9)
+    for a,b in zip(fast.stages,slow.stages):
+        assert a.rejection==b.rejection
+        assert a.candidate_rings==b.candidate_rings
+        assert a.candidate_length_mm==b.candidate_length_mm
+        assert a.selected_length_mm==b.selected_length_mm
+        assert [(r.pass_index,r.coordinates,r.newly_covered_probes) for r in a.rings]==[
+            (r.pass_index,r.coordinates,r.newly_covered_probes) for r in b.rings]
+        assert [r.new_area_mm2 for r in a.rings]==pytest.approx([r.new_area_mm2 for r in b.rings],abs=1e-9)
+    assert from_wkb(fast.residual_wkb_hex).symmetric_difference(from_wkb(slow.residual_wkb_hex)).area<1e-8
+
+
+def test_residual_index_handles_sweep_across_multiple_components():
+    from shapely.geometry import MultiPolygon
+    from pcb_studio.infrastructure.cam.multi_tool_preview import _Residual
+    target=MultiPolygon([box(0,0,2,2),box(3,0,5,2),box(8,0,10,2)])
+    fast,slow=_Residual(target),_Residual(target,indexed=False)
+    for sweep in (box(1,-1,4,1),box(0,0,5,2),box(7,0,9,1)):
+        for residual in (fast,slow):
+            gain,affected=residual.measure(sweep)
+            assert gain>=0
+            residual.subtract(sweep,affected)
+        assert fast.area==pytest.approx(slow.area)
+        assert fast.geometry().equals(slow.geometry())
