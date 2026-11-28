@@ -411,20 +411,25 @@ class StudioWindow(QWidget):
             self.start_cam(**settings)
 
     def start_cam(self,**settings):
-        from pcb_studio.infrastructure.cam.geometry_job import plan_geometry_job
-        project=self.project
-        return self.start_task("CAM",lambda report:plan_geometry_job(project,progress=report,**settings),
-                               lambda result:self.apply_cam(*result))
+        from pcb_studio.infrastructure.cam.project_file import plan_cached_cam
+        project,sources=self.project,self.project_sources
+        return self.start_task("CAM",lambda report:plan_cached_cam(project,sources,progress=report,**settings),
+                               self.apply_cached_cam)
 
     def generate_cam(self,**settings):
         try:
-            from pcb_studio.infrastructure.cam.geometry_job import plan_geometry_job
-            result,job=plan_geometry_job(self.project,**settings)
+            from pcb_studio.infrastructure.cam.project_file import plan_cached_cam
+            result=plan_cached_cam(self.project,self.project_sources,**settings)
         except Exception as exc:
             self.message.setText(f"CAM preview failed: {exc}")
             return False
-        self.apply_cam(result,job)
+        self.apply_cached_cam(result)
         return True
+
+    def apply_cached_cam(self,result):
+        cam,job,status,seconds=result
+        self.apply_cam(cam,job)
+        self.message.setText(self.message.text()+f" | {status} | Worker {seconds:.2f} s")
 
     def apply_cam(self,result,job):
         if self.cam_geometry and self.cam_geometry['side']!=result['side']:

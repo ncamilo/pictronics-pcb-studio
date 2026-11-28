@@ -174,7 +174,9 @@ def test_incomplete_cam_not_cached(window,tmp_path,local_cache,monkeypatch):
     pf.save_project(path,window.project,window.project_sources,window.work_frame,
                     window.cam_geometry,None,job=rejected)
     key=pc.cache_key(window.project.name,window.project_sources,pf.cam_settings(window.cam_geometry))
-    assert not (local_cache/(key+".cache")).exists()
+    # A successful direct CAM run already created a valid cache. Saving an
+    # incomplete job must not replace that record.
+    assert pc.read_cache(key)==(window.project,job)
     # Even a correctly encoded incomplete CAM record must not count as a hit.
     assert pc.write_cache(key,window.project,rejected)
     result=pf.load_project(path,with_cache_status=True)
@@ -223,3 +225,76 @@ def test_saved_nc_stage_identity_mismatch_does_not_reassign_settings(window,tmp_
     assert window.read_project(path),window.message.text()
     assert window.nc_settings is None
     assert "Saved NC settings discarded" in window.message.text()
+
+
+def test_direct_cam_cached_without_saving_project(window,local_cache,monkeypatch):
+    assert load(window)
+    assert window.start_cam(**SETTINGS)
+    wait_until(lambda:not window.busy)
+    assert "CAM cache saved" in window.message.text()
+    before,job=window.cam_geometry,window.cam_job
+    assert job is not None
+    assert len(list(local_cache.glob("*.cache")))==2
+    assert load(window)
+    def fail(*a,**kw):
+        raise AssertionError("CAM planner must not run on direct cache hit")
+    monkeypatch.setattr(pf,"plan_geometry_job",fail)
+    window.set_work_frame(WorkFrame((4,5),"x"))
+    assert window.start_cam(**SETTINGS)
+    wait_until(lambda:not window.busy)
+    assert "CAM cache hit" in window.message.text()
+    assert window.cam_geometry==before and window.cam_job==job
+    assert window.work_frame==WorkFrame((4,5),"x")
+
+
+def test_direct_cam_settings_change_and_disabled_cache(window,local_cache,monkeypatch):
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    original=pf.plan_geometry_job
+    calls=[]
+    def count(*a,**kw):
+        calls.append(True)
+        return original(*a,**kw)
+    monkeypatch.setattr(pf,"plan_geometry_job",count)
+    changed=SETTINGS|{"tab_anchors":()}
+    assert window.generate_cam(**changed)
+    assert len(calls)==1 and "CAM cache saved" in window.message.text()
+    assert window.generate_cam(**changed)
+    assert len(calls)==1 and "CAM cache hit" in window.message.text()
+    before=window.cam_geometry
+    monkeypatch.setenv("PCB_STUDIO_DISABLE_CACHE","1")
+    assert window.generate_cam(**changed)
+    assert len(calls)==2 and before==window.cam_geometry
+
+
+def test_direct_cam_rejects_incomplete_cache(window,local_cache,monkeypatch):
+    from dataclasses import replace
+    from pcb_studio.infrastructure.cam.job_preview import JobDiagnostic
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    job=window.cam_job
+    bad=replace(job,diagnostics=job.diagnostics+(JobDiagnostic(
+        "isolation_pass_rejected","Pass 2: leaves board"),))
+    key=pc.cache_key(window.project.name,window.project_sources,SETTINGS)
+    assert pc.write_cache(key,window.project,bad)
+    assert window.generate_cam(**SETTINGS)
+    assert window.cam_job==job and "CAM cache hit" not in window.message.text()
+    assert pc.read_cache(key)==(window.project,job)
+
+
+def test_direct_cam_does_not_cache_rejected_plan(window,local_cache,monkeypatch):
+    from dataclasses import replace
+    from pcb_studio.infrastructure.cam.job_preview import JobDiagnostic
+    assert load(window)
+    original=pf.plan_geometry_job
+    def rejected(project,**kw):
+        cam,job=original(project,**kw)
+        bad=replace(job,diagnostics=job.diagnostics+(JobDiagnostic(
+            "isolation_pass_rejected","Pass 2: leaves board"),))
+        cam=pf.describe_geometry_job(project,bad,**SETTINGS)
+        return cam,bad
+    monkeypatch.setattr(pf,"plan_geometry_job",rejected)
+    assert window.generate_cam(**SETTINGS)
+    assert "CAM cache skipped" in window.message.text()
+    assert not window.save_nc.isEnabled()
+    assert len(list(local_cache.glob("*.cache")))==1

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from time import perf_counter
 
 from pcb_studio.application.import_project import import_project
 from pcb_studio.domain.work_frame import WorkFrame
@@ -147,9 +148,61 @@ def cam_settings(data):
 
 
 def _cacheable_job(job):
-    return job is None or not any(d.code in (
+    return job is None or (any(s.operation=="isolation" and s.feature_count>0
+                               for s in job.stages) and not any(d.code in (
         "isolation_pass_rejected","isolation_tool_rejected","no_isolation_paths")
-        for d in job.diagnostics)
+        for d in job.diagnostics))
+
+
+def plan_cached_cam(project,sources,*,side,diameter,target,passes,overlap,cutter,
+                    stock_margin,tab_anchors=(),tab_width=2.0,progress=None):
+    """Worker-safe direct CAM cache; source-backed projects only.
+
+    Return geometry, job, status and elapsed worker seconds. Saving an
+    archive is independent of caching. In-memory projects without original
+    sources still use the ordinary planner.
+    """
+    started=perf_counter()
+    settings=dict(side=side,diameter=diameter,target=target,passes=passes,
+                  overlap=overlap,cutter=cutter,stock_margin=stock_margin,
+                  tab_anchors=tuple(tuple(xy) for xy in tab_anchors),tab_width=tab_width)
+    key=None
+    status="Cache unavailable"
+    if sources and cache_directory() is not None:
+        verify_sources(project.name,sources,progress=progress)
+        try:
+            if progress:
+                progress("Checking local CAM cache")
+            key=cache_key(project.name,sources,settings)
+            cached=read_cache(key)
+            if cached is not None:
+                cached_project,job=cached
+                if cached_project==project and job is not None and _cacheable_job(job):
+                    cam=describe_geometry_job(project,job,**settings)
+                    if progress:
+                        progress("Local CAM cache hit — restoring toolpaths")
+                    return cam,job,"CAM cache hit",perf_counter()-started
+        except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError):
+            pass
+        status="CAM cache miss"
+    cam,job=plan_geometry_job(project,progress=progress,**settings)
+    if key is not None and _cacheable_job(job):
+        # Confirm that the in-memory project still corresponds to the source
+        # identity before storing it under that identity. Usually import
+        # already seeded this geometry record; if missing, fail closed.
+        try:
+            imported=read_cache(cache_key(project.name,sources,None))
+            if imported is not None and imported==(project,None):
+                if progress:
+                    progress("Saving local CAM cache")
+                status="CAM cache saved" if write_cache(key,project,job) else "CAM cache not saved"
+            else:
+                status="CAM cache not saved (source geometry unavailable)"
+        except (OSError,ValueError,TypeError,KeyError):
+            status="CAM cache not saved"
+    elif key is not None:
+        status="CAM cache skipped (incomplete isolation)"
+    return cam,job,status,perf_counter()-started
 
 
 def save_project(path,project,sources,frame,cam,nc,*,job=None,progress=None):
