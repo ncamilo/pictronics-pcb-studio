@@ -1,5 +1,5 @@
-from itertools import pairwise
 import pytest
+pytest.importorskip("shapely")
 from pcb_studio.domain.work_frame import WorkFrame
 from pcb_studio.infrastructure.cam.nc_linear import linear_spans,read_linear_end,MAX_LINE_EDGES
 
