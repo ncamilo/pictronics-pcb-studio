@@ -16,14 +16,25 @@ def plan_geometry_job(project, *, side, diameter, target, passes, overlap, cutte
     if len(layers)!=1 or project.outline is None:
         raise ValueError("Select one imported copper side and supply an outline")
     stock=assumed_stock(project.outline,stock_margin)
-    xs,ys=zip(*stock.exterior)
-    x0,y0,x1,y1=min(xs),min(ys),max(xs),max(ys)
     tabs=tuple(Tab(tuple(xy),tab_width) for xy in tab_anchors)
     job=plan_job_preview(replace(project,copper=layers),stock,
                          isolation_tools=(ToolSpec(diameter,passes,overlap),),
                          target_width_mm=target,cutout_diameter_mm=cutter,tabs=tabs,progress=progress)
     if progress:
         progress('Preparing CAM preview data')
+    return describe_geometry_job(project,job,side=side,diameter=diameter,target=target,
+        passes=passes,overlap=overlap,cutter=cutter,stock_margin=stock_margin,
+        tab_anchors=tab_anchors,tab_width=tab_width),job
+
+
+def describe_geometry_job(project,job,*,side,diameter,target,passes,overlap,cutter,
+                          stock_margin,tab_anchors=(),tab_width=2.0):
+    """Reconstruct the exchange data from an already validated local job."""
+    if job.project_name!=project.name or job.copper_side!=side:
+        raise ValueError("Cached job identity mismatch")
+    stock=assumed_stock(project.outline,stock_margin)
+    xs,ys=zip(*stock.exterior)
+    x0,y0,x1,y1=min(xs),min(ys),max(xs),max(ys)
     stages=[]
     for s in job.stages:
         if s.operation=="isolation":
@@ -51,7 +62,7 @@ def plan_geometry_job(project, *, side, diameter, target, passes, overlap, cutte
             "isolation_residual_mm2":job.isolation.residual_mm2,
             "diagnostics":[{"code":d.code,"detail":d.detail} for d in job.diagnostics]}
 
-    return data, job
+    return data
 
 
 def geometry_job(project, **settings):

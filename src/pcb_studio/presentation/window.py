@@ -526,12 +526,12 @@ class StudioWindow(QWidget):
 
     def write_project(self,path):
         from pcb_studio.infrastructure.cam.project_file import save_project
-        save_project(path,self.project,self.project_sources,self.work_frame,self.cam_geometry,self.nc_settings)
+        save_project(path,self.project,self.project_sources,self.work_frame,self.cam_geometry,self.nc_settings,job=self.cam_job)
 
     def read_project(self,path):
         try:
             from pcb_studio.infrastructure.cam.project_file import load_project
-            result=load_project(path)
+            result=load_project(path,with_cache_status=True)
         except Exception as exc:
             self.message.setText(f"Project open failed: {exc}")
             return False
@@ -540,10 +540,10 @@ class StudioWindow(QWidget):
 
     def start_open_project(self,path):
         from pcb_studio.infrastructure.cam.project_file import load_project
-        return self.start_task('Project open',lambda report:load_project(path,progress=report),self.apply_restored_project)
+        return self.start_task('Project open',lambda report:load_project(path,progress=report,with_cache_status=True),self.apply_restored_project)
 
     def apply_restored_project(self,result):
-        project,sources,frame,cam,job,nc=result
+        project,sources,frame,cam,job,nc,hit=result
         self.set_project(project)
         self.project_sources=sources
         self.set_work_frame(frame)
@@ -551,7 +551,7 @@ class StudioWindow(QWidget):
             self.apply_cam(cam,job)
         self.nc_settings=nc
         self.refresh()
-        self.message.setText("Project restored | CAM recalculated | OFFLINE ONLY")
+        self.message.setText("Project restored | "+("Local cache hit" if hit else "Geometry/CAM recalculated")+" | OFFLINE ONLY")
 
     def save_project_dialog(self):
         if not self.project_sources:
@@ -561,9 +561,10 @@ class StudioWindow(QWidget):
             from pcb_studio.infrastructure.cam.project_file import save_project
             path=path if path.lower().endswith(".pcbstudio.json") else path+".pcbstudio.json"
             args=(path,self.project,self.project_sources,self.work_frame,self.cam_geometry,self.nc_settings)
+            job=self.cam_job
             def task(report):
                 report("Packing sources and writing project")
-                save_project(*args)
+                save_project(*args,job=job,progress=report)
             self.start_task("Project save",task,
                 lambda _:self.message.setText("Project saved with embedded source files and settings"))
 

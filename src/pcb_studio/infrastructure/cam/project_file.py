@@ -13,7 +13,8 @@ from pcb_studio.domain.pcb import PanelOutline
 from pcb_studio.domain.depth import DepthSetup, validate_depth
 from pcb_studio.domain.tools import ProcessSettings
 from pcb_studio.infrastructure.cam.gerbonara_adapter import GerbonaraImporter
-from pcb_studio.infrastructure.cam.geometry_job import plan_geometry_job
+from pcb_studio.infrastructure.cam.geometry_job import plan_geometry_job, describe_geometry_job
+from pcb_studio.infrastructure.cam.project_cache import cache_key,read_cache,write_cache,cache_directory
 
 MAX_FILE=32*1024*1024
 MAX_PROJECT=128*1024*1024
@@ -41,34 +42,48 @@ def capture_sources(top="",bottom="",outline="",drills=(),*,progress=None):
     return sources
 
 
-def import_sources(name,sources,*,progress=None):
+def verify_sources(name,sources,*,progress=None):
+    """Check authoritative embedded bytes even on a cache hit."""
     if not isinstance(name,str) or not name.strip() or not isinstance(sources,list):
         raise ValueError("Invalid project source metadata")
     if len(sources)>128:
         raise ValueError("Too many source files")
     total=0
     roles=[]
+    verified=[]
+    for i,item in enumerate(sources):
+        if progress:
+            progress(f'Checking embedded source {i+1}/{len(sources)}')
+        role=item["role"]
+        label=item["name"]
+        if (role not in ("top","bottom","outline","drill") or not isinstance(label,str)
+                or not label or len(label)>512 or "/" in label or chr(92) in label):
+            raise ValueError("Invalid embedded source role or name")
+        if role!="drill" and role in roles:
+            raise ValueError("Duplicate source role")
+        roles.append(role)
+        encoded=item["base64"]
+        if not isinstance(encoded,str) or len(encoded)>4*((MAX_FILE+2)//3):
+            raise ValueError("Invalid embedded source size")
+        data=base64.b64decode(encoded,validate=True)
+        total+=len(data)
+        if len(data)>MAX_FILE or total>MAX_PROJECT//2 or sha256(data).hexdigest()!=item["sha256"]:
+            raise ValueError("Source checksum or size mismatch")
+        verified.append((role,label,data))
+    if not any(role in ("top","bottom") for role in roles):
+        raise ValueError("At least one copper file required")
+    return verified
+
+
+def import_sources(name,sources,*,progress=None):
+    return _import_verified(name,verify_sources(name,sources,progress=progress),progress=progress)
+
+
+def _import_verified(name,verified,*,progress=None):
     with tempfile.TemporaryDirectory(prefix="pcb-project-") as directory:
         copper,drills,outline=[],[],None
         labels={}
-        for i,item in enumerate(sources):
-            if progress:
-                progress(f'Checking embedded source {i+1}/{len(sources)}')
-            role=item["role"]
-            label=item["name"]
-            if (role not in ("top","bottom","outline","drill") or not isinstance(label,str)
-                    or not label or len(label)>512 or "/" in label or chr(92) in label):
-                raise ValueError("Invalid embedded source role or name")
-            if role!="drill" and role in roles:
-                raise ValueError("Duplicate source role")
-            roles.append(role)
-            encoded=item["base64"]
-            if not isinstance(encoded,str) or len(encoded)>4*((MAX_FILE+2)//3):
-                raise ValueError("Invalid embedded source size")
-            data=base64.b64decode(encoded,validate=True)
-            total+=len(data)
-            if len(data)>MAX_FILE or total>MAX_PROJECT//2 or sha256(data).hexdigest()!=item["sha256"]:
-                raise ValueError("Source checksum or size mismatch")
+        for i,(role,label,data) in enumerate(verified):
             suffix=".drl" if role=="drill" else ".gbr"
             path=Path(directory)/f"{i:03d}{suffix}"
             path.write_bytes(data)
@@ -104,7 +119,7 @@ def cam_settings(data):
                 tab_anchors=tuple(tuple(xy) for xy in s["tab_anchors"]),tab_width=s["tab_width_mm"])
 
 
-def save_project(path,project,sources,frame,cam,nc):
+def save_project(path,project,sources,frame,cam,nc,*,job=None,progress=None):
     path=Path(path)
     if not path.name.lower().endswith(".pcbstudio.json"):
         raise ValueError("Use .pcbstudio.json")
@@ -115,6 +130,7 @@ def save_project(path,project,sources,frame,cam,nc):
             "work_frame":asdict(frame),"cam":cam_settings(cam),
             "nc":None if nc is None else {"setup":asdict(nc[0]),
                          "settings":[asdict(p) for p in nc[1]]}}
+    verify_sources(project.name,sources,progress=progress)
     payload=json.dumps(record,allow_nan=False,indent=2).encode("utf-8")
     if len(payload)>MAX_PROJECT:
         raise ValueError("Project archive too large")
@@ -128,9 +144,18 @@ def save_project(path,project,sources,frame,cam,nc):
     finally:
         if os.path.exists(temp):
             os.unlink(temp)
+    # Cache is optional: inability to write it never invalidates a saved project.
+    if cache_directory() is not None and (cam is None or job is not None):
+        if progress:
+            progress("Preparing local project cache")
+        try:
+            if cam is None or describe_geometry_job(project,job,**record["cam"])==cam:
+                write_cache(cache_key(project.name,sources,record["cam"]),project,job if cam else None)
+        except (OSError,ValueError,TypeError,KeyError,IndexError):
+            pass
 
 
-def load_project(path,*,progress=None):
+def load_project(path,*,progress=None,with_cache_status=False):
     if progress:
         progress('Reading project archive')
     path=Path(path)
@@ -140,13 +165,47 @@ def load_project(path,*,progress=None):
     if (d["format"]!="pictronics-pcb-studio" or type(d["schema_version"]) is not int
             or d["schema_version"]!=1 or d["manufacturing_ready"] is not False):
         raise ValueError("Unsupported project format/version")
-    project=import_sources(d["name"],d["sources"],progress=progress)
+    verified=verify_sources(d["name"],d["sources"],progress=progress)
     frame=WorkFrame(tuple(d["work_frame"]["origin"]),d["work_frame"]["mirror"])
-    cam,job,nc=None,None,None
+    settings=None
     if d["cam"] is not None:
         settings=dict(d["cam"])
         settings["tab_anchors"]=tuple(tuple(xy) for xy in settings["tab_anchors"])
-        cam,job=plan_geometry_job(project,progress=progress,**settings)
+    key=None
+    cached=None
+    if cache_directory() is not None:
+        if progress:
+            progress("Checking local geometry and CAM cache")
+        try:
+            key=cache_key(d["name"],d["sources"],settings)
+            cached=read_cache(key)
+        except (OSError,ValueError,TypeError,KeyError):
+            pass
+    cam,job,nc=None,None,None
+    hit=False
+    if cached is not None:
+        try:
+            project,job=cached
+            if project.name!=d["name"] or (job is None)!=(settings is None):
+                raise ValueError("Cache identity mismatch")
+            if job is not None:
+                cam=describe_geometry_job(project,job,**settings)
+            hit=True
+        except (ValueError,TypeError,KeyError,IndexError,AttributeError):
+            cam,job=None,None
+    if hit:
+        if progress:
+            progress("Local cache hit — restoring geometry and CAM")
+    else:
+        if progress:
+            progress("Cache miss — importing original geometry")
+        project=_import_verified(d["name"],verified,progress=progress)
+        if settings is not None:
+            cam,job=plan_geometry_job(project,progress=progress,**settings)
+        if key is not None:
+            if progress:
+                progress("Updating local project cache")
+            write_cache(key,project,job)
     if d["nc"] is not None:
         if progress:
             progress("Checking saved NC settings")
@@ -159,4 +218,5 @@ def load_project(path,*,progress=None):
             if (p.feed_xy_mm_min is None)!=(s.operation=="drill"):
                 raise ValueError("NC feed does not match operation")
         nc=(setup,params)
-    return project,d["sources"],frame,cam,job,nc
+    result=(project,d["sources"],frame,cam,job,nc)
+    return (*result,hit) if with_cache_status else result
