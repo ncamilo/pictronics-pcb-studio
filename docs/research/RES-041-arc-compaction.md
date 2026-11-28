@@ -32,3 +32,15 @@ PCB project. It passes the captured project and work frame to the same
 streaming worker and verifier as the CLI. Only isolation is compacted.
 G17 and G91.1 are written explicitly in the experimental isolation file;
 controller support and physical machining remain unverified.
+
+## Exact linear compaction
+
+Experimental circular isolation export also merges forward collinear G1
+edges on the six-decimal serialized grid (integer arithmetic). The
+replacement chord has exactly the same continuous rounded locus as
+the original sequence. No near-collinear approximation is used. Reversals,
+duplicate/collapsed edges and path boundaries are not crossed. Runs are
+limited to 256 edges. Strict disk readback recovers the covered source
+span from its endpoint and checks every skipped edge. The manifest and
+benchmark separately account for edges covered by arcs and merged lines.
+The ordinary linear G1 export is still the unchanged reference.

@@ -73,7 +73,8 @@ def test_benchmark_panel_archive(tmp_path):
     assert nc["python_peak_bytes"] is None
     circular=fixed["nc_arcs"]
     assert circular["arc_commands"]==validated["accepted_arcs"]>0
-    assert circular["movements"]+circular["source_edges_in_arcs"]-circular["arc_commands"]==nc["movements"]
+    assert (circular["movements"]+circular["source_edges_in_arcs"]-circular["arc_commands"]
+            +circular["source_edges_in_merged_lines"]-circular["merged_line_commands"])==nc["movements"]
     assert circular["movements"]<nc["movements"]
     assert sum(s["bytes"] for s in circular["files"])<sum(s["bytes"] for s in nc["files"])
     assert circular["max_arc_error_mm"]<=0.001

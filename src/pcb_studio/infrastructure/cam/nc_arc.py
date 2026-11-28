@@ -8,6 +8,7 @@ from pcb_studio.infrastructure.cam.arc_study import fit_spans, _candidate, MIN_E
 from pcb_studio.infrastructure.cam.arc_validation import (quantized_bound,SweepCheck,
     _rounded,geometry_from_copper,geometry_from_outline)
 from pcb_studio.infrastructure.cam.gcode_readback import NUM, _values
+from pcb_studio.infrastructure.cam.nc_linear import linear_spans
 
 ARC_WORD=re.compile(r"G([23]) X"+NUM+r" Y"+NUM+r" I"+NUM+r" J"+NUM+r" F"+NUM)
 ARC_MODES=("G17","G91.1")
@@ -39,16 +40,20 @@ def _words(path,span,frame,check):
 
 def encode_path(path,frame,radius,context,feed):
     """Yield text and number of covered nonduplicate source edges."""
+    def lines(first,last):
+        for a,b in linear_spans(path,first,last,frame):
+            x,y=frame.to_work(path[b])
+            yield f"G1 X{x:.6f} Y{y:.6f} F{feed}",b-a
+
+    first=0
     for span in fit_spans(path,context[1]):
         check=_check(path,span,frame,radius,context) if span.center is not None else None
         if check is not None:
+            yield from lines(first,span.first)
             g,x,y,i,j=_words(path,span,frame,check)
             yield f"G{g} X{x:.6f} Y{y:.6f} I{i:.6f} J{j:.6f} F{feed}",span.last-span.first
-        else:
-            for k in range(span.first+1,span.last+1):
-                if path[k-1]!=path[k]:
-                    x,y=frame.to_work(path[k])
-                    yield f"G1 X{x:.6f} Y{y:.6f} F{feed}",1
+            first=span.last
+    yield from lines(first,len(path)-1)
 
 
 def read_arc(raw,path,first,frame,radius,context,feed):

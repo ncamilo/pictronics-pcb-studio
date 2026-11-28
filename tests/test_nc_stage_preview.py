@@ -201,7 +201,8 @@ def test_desktop_circular_export_preserves_other_operations(window,tmp_path):
     assert not b["manufacturing_ready"]
     iso=b["stages"][0]
     assert iso["arc_commands"]>0
-    assert iso["movements"]+iso["source_edges_in_arcs"]-iso["arc_commands"]==a["stages"][0]["movements"]
+    assert (iso["movements"]+iso["source_edges_in_arcs"]-iso["arc_commands"]
+            +iso["source_edges_in_merged_lines"]-iso["merged_line_commands"])==a["stages"][0]["movements"]
     assert (circular/iso["file"]).stat().st_size<(linear/a["stages"][0]["file"]).stat().st_size
     for stage in b["stages"][1:]:
         assert (linear/stage["file"]).read_bytes()==(circular/stage["file"]).read_bytes()

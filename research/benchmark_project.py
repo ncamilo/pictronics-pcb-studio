@@ -113,6 +113,8 @@ def benchmark_nc(job,cam,record,*,measure_memory=False,progress=None,arc_project
                     interpolation=manifest.get("interpolation","linear"),
                     arc_commands=sum(s.get("arc_commands",0) for s in manifest["stages"]),
                     source_edges_in_arcs=sum(s.get("source_edges_in_arcs",0) for s in manifest["stages"]),
+                    merged_line_commands=sum(s.get("merged_line_commands",0) for s in manifest["stages"]),
+                    source_edges_in_merged_lines=sum(s.get("source_edges_in_merged_lines",0) for s in manifest["stages"]),
                     max_arc_error_mm=max(s.get("max_arc_error_mm",0) for s in manifest["stages"]),
                     estimated_events=manifest["estimated_event_upper_bound"],
                     movements=sum(s["movements"] for s in manifest["stages"]),

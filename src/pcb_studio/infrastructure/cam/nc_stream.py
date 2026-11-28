@@ -139,6 +139,7 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n
     No writer helper, accumulated event list or in-memory NC text is used.
     """
     from pcb_studio.infrastructure.cam.nc_arc import ARC_MODES,read_arc
+    from pcb_studio.infrastructure.cam.nc_linear import read_linear_end
     paths=_source_paths(stage,job)
     def line():
         raw=stream.readline(MAX_LINE+1)
@@ -160,7 +161,8 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n
     source_collapsed=int(_collapsed((*previous_xy,setup.safe_z_mm),canonical))
     collapsed=movements=arcs=covered_edges=0
     max_arc_error=0.0
-    def consume(kind,end,feed=None,raw=None):
+    merged_lines=merged_edges=0
+    def consume(kind,end,feed=None,raw=None,*,covered=1,source_count=None):
         nonlocal pos,canonical,source_collapsed,collapsed,movements
         target=frame.xyz(end)
         require(_near(pos,frame.xyz(canonical)),"NC discontinuity")
@@ -190,14 +192,14 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n
                 (actual_feed is not None and feed is not None and abs(actual_feed-feed)<=EPS),
                 "NC feed mismatch")
         collapsed+=int(frame.xyz(canonical)!=target and pos==actual)
-        source_collapsed+=int(_collapsed(canonical,end))
+        source_collapsed+=int(_collapsed(canonical,end)) if source_count is None else source_count
         for axis in (0,1):
             lo[axis]=min(lo[axis],target[axis])
             hi[axis]=max(hi[axis],target[axis])
         canonical=end
         pos=actual
         movements+=1
-        tick()
+        tick(covered)
     n=ceil(p.depth_mm/p.max_stepdown_mm)
     for path in paths:
         for k in range(1,n+1):
@@ -237,13 +239,29 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n
                         tick(last-index)
                         index=last
                     else:
-                        index+=1
-                        consume("cut_xy",(*path[index],z),p.feed_xy_mm_min,raw)
+                        last=read_linear_end(raw,path,index,frame,p.feed_xy_mm_min)
+                        count=last-index
+                        if count>1:
+                            merged_lines+=1
+                            merged_edges+=count
+                            source_count=0
+                            for q in range(index+1,last+1):
+                                source_count+=int(_collapsed((*path[q-1],z),(*path[q],z)))
+                                target=frame.to_work(path[q])
+                                for axis in (0,1):
+                                    lo[axis]=min(lo[axis],target[axis]-EPS)
+                                    hi[axis]=max(hi[axis],target[axis]+EPS)
+                            consume("cut_xy",(*path[last],z),p.feed_xy_mm_min,raw,
+                                    covered=count,source_count=source_count)
+                        else:
+                            consume("cut_xy",(*path[last],z),p.feed_xy_mm_min,raw)
+                        index=last
             consume("retract",(*path[-1],setup.safe_z_mm))
     require(pos[2]==safe and line()==FOOTER and stream.read(1)=="","Invalid final NC envelope")
     result=dict(movements=movements,collapsed_moves=collapsed,bounds_xy=lo+hi)
     if arc:
         result.update(arc_commands=arcs,source_edges_in_arcs=covered_edges,max_arc_error_mm=max_arc_error,
+                      merged_line_commands=merged_lines,source_edges_in_merged_lines=merged_edges,
                       bounds_are_conservative=True)
     return result,source_collapsed
 
@@ -288,7 +306,8 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             phase=f"Validating stage {i+1}/{len(plans)}: {stage.operation}"
             with target.open("r",encoding="ascii",newline="") as stream:
                 check,collapsed=verify_stream_stage(stream,job,stage,p,setup,frame,previous,tick,arc=arc)
-            restored=check["movements"]+check.get("source_edges_in_arcs",0)-check.get("arc_commands",0)
+            restored=(check["movements"]+check.get("source_edges_in_arcs",0)-check.get("arc_commands",0)
+                      +check.get("source_edges_in_merged_lines",0)-check.get("merged_line_commands",0))
             require(restored==count,"NC movement count mismatch")
             source_collapsed+=collapsed
             previous=paths[-1][-1]
@@ -307,7 +326,7 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             setup=asdict(setup),source_roundtrip_collapsed_moves=source_collapsed,
             diagnostics=[asdict(d) for d in job.diagnostics],stages=manifest,
             **(dict(interpolation="experimental_arcs",arc_tolerance_mm=arc_tolerance,
-                    controller_validated=False) if context else {}),
+                    controller_validated=False,linear_compaction="exact_serialized_grid") if context else {}),
             export_mode="streaming",estimated_event_upper_bound=budget,
             stream_event_limit=MAX_STREAM_EVENTS),indent=2,allow_nan=False)+"\n",encoding="utf-8")
         require(not final.exists(),"NC destination already exists")
