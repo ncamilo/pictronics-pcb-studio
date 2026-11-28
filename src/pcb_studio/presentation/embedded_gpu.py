@@ -1,0 +1,50 @@
+"""Explicitly opt-in native VisPy child for the offline Studio."""
+from importlib.util import find_spec
+from PySide6.QtWidgets import QApplication
+from pcb_studio.presentation.gpu_board import prepare_board,make_board_canvas
+
+
+class EmbeddedGPUView:
+    def __init__(self,stack,project,cam,frame,hidden):
+        if find_spec("vispy") is None:
+            raise RuntimeError('install optional dependencies with pip install -e ".[gpu]"')
+        if QApplication.platformName() in ("offscreen","minimal"):
+            raise RuntimeError("a native windowing backend is required")
+        self.stack=stack
+        self.canvas=None
+        self.native=None
+        self.frame=frame
+        self.hidden=frozenset(hidden)
+        self.batches,self.center,self.error=prepare_board(project,cam,frame,hidden)
+        try:
+            self.canvas,self.view,self.controllers,self.update_lod=make_board_canvas(
+                self.batches,self.center,error=self.error,parent=stack,show=False)
+            self.native=self.canvas.native
+            stack.addWidget(self.native)
+            stack.setCurrentWidget(self.native)
+            self.native.show()
+            if not self.native.isValid():
+                raise RuntimeError("Qt OpenGL widget has no valid native context")
+            self.update_lod()
+            image=self.canvas.render()
+            if image.ndim!=3 or image.size==0:
+                raise RuntimeError("OpenGL framebuffer capture failed")
+            r=self.view.camera.rect
+            self.fit_rect=(r.left,r.bottom,r.width,r.height)
+        except Exception:
+            self.close()
+            raise
+
+    def fit(self):
+        self.view.camera.rect=self.fit_rect
+        self.update_lod()
+
+    def close(self):
+        canvas,native=self.canvas,self.native
+        self.canvas=self.native=None
+        if native is not None:
+            self.stack.removeWidget(native)
+        if canvas is not None:
+            canvas.close()
+        if native is not None:
+            native.deleteLater()

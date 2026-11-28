@@ -65,3 +65,18 @@ def test_no_tabs_diagnostic(window):
     assert load(window)
     assert window.generate_cam(**(SETTINGS|{"tab_anchors":()}))
     assert any(d["code"]=="no_external_tabs" for d in window.cam_geometry["diagnostics"])
+
+
+def test_embedded_gpu_unavailable_preserves_board(window,app,monkeypatch):
+    from pcb_studio.presentation import embedded_gpu
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    source=window.cam_geometry
+    def unavailable(*a,**kw):
+        raise RuntimeError("test native context unavailable")
+    monkeypatch.setattr(embedded_gpu,"EmbeddedGPUView",unavailable)
+    window.gpu_mode.click()
+    assert window.views.currentWidget() is window.board
+    assert not window.gpu_mode.isChecked()
+    assert window.cam_geometry is source and window._gpu_view is None
+    assert "QPainter remains active" in window.message.text()

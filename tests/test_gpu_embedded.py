@@ -1,0 +1,51 @@
+"""Native GL integration; only the explicit Mesa workflow runs this test."""
+import pytest
+pytest.importorskip("vispy")
+pytest.importorskip("PySide6")
+import os
+if os.environ.get("QT_QPA_PLATFORM")!="xcb" or not os.environ.get("DISPLAY"):
+    pytest.skip("requires native Xvfb OpenGL context",allow_module_level=True)
+from PySide6.QtCore import Qt
+from pcb_studio.domain.work_frame import WorkFrame
+from test_desktop_preview import app,window
+from test_desktop_import import load
+from test_desktop_cam import SETTINGS
+
+
+def test_embedded_gpu_switch_fit_layers_frame_and_inspection(window,app):
+    assert load(window)
+    assert window.generate_cam(**SETTINGS),window.message.text()
+    source=window.cam_geometry
+    original=window.cam_job
+    window.gpu_mode.click()
+    app.processEvents()
+    assert window.gpu_mode.isChecked(),window.message.text()
+    gpu=window._gpu_view
+    assert window.views.currentWidget() is gpu.native
+    assert gpu.native.isValid()
+    assert gpu.canvas.render().size>0
+    assert not window.grid.isEnabled()
+    gpu.view.camera.rect=(0,0,1,1)
+    window.fit.click()
+    r=gpu.view.camera.rect
+    assert (r.left,r.bottom,r.width,r.height)==pytest.approx(gpu.fit_rect)
+    root=window.tree.topLevelItem(0)
+    root.child(0).setCheckState(0,Qt.CheckState.Unchecked)
+    app.processEvents()
+    assert window._gpu_view is not None,window.message.text()
+    assert ("copper",0) in window._gpu_view.hidden
+    assert all(b.style!="bottom" for b in window._gpu_view.batches)
+    window.set_work_frame(WorkFrame((30,20),"x"))
+    app.processEvents()
+    assert window._gpu_view is not None,window.message.text()
+    assert window._gpu_view.frame==window.work_frame
+    window.measure.click()
+    assert window.views.currentWidget() is window.board
+    assert not window.gpu_mode.isChecked()
+    assert window.grid.isEnabled() and window.board.measuring
+    assert window.cam_geometry is source and window.cam_job is original
+    window.gpu_mode.click()
+    app.processEvents()
+    assert window._gpu_view is not None,window.message.text()
+    window.gpu_mode.click()
+    assert window._gpu_view is None and window.views.currentWidget() is window.board

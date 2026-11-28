@@ -179,62 +179,67 @@ def read_board(path):
     return batches,center,float(error)
 
 
-def make_board_canvas(batches,center,*,error=0.,optimize=True):
+def make_board_canvas(batches,center,*,error=0.,optimize=True,parent=None,show=True):
     import vispy
     vispy.use(app="pyside6")
     from vispy import scene
     canvas=scene.SceneCanvas(title="Pictronics — experimental layered GPU snapshot (offline)",
-                             size=(1200,800),keys="interactive",show=True,bgcolor="#182638")
-    view=canvas.central_widget.add_view()
-    controllers=[]
-    class LodCamera(scene.PanZoomCamera):
-        lod_callback=None
+                             size=(1200,800),keys="interactive" if parent is None else None,
+                             parent=parent,show=show,bgcolor="#182638")
+    try:
+        view=canvas.central_widget.add_view()
+        controllers=[]
+        class LodCamera(scene.PanZoomCamera):
+            lod_callback=None
 
-        def view_changed(self):
-            super().view_changed()
-            callback=getattr(self,"lod_callback",None)
-            if callback is not None:
-                callback()
-    view.camera=LodCamera(aspect=1)
-    extra_budget=262144
-    for order,b in enumerate(batches):
-        kind,color=STYLES[b.style]
-        if kind=="mesh":
-            visual=scene.visuals.Mesh(vertices=b.pos,faces=b.indices,color=color,parent=view.scene)
-        elif kind=="line":
-            visual=scene.visuals.Line(pos=b.pos,connect=b.indices,color=color,width=1,
-                                     method="gl",antialias=False,parent=view.scene)
-        else:
-            visual=scene.visuals.Markers(parent=view.scene)
-            visual.set_data(b.pos,face_color=color,edge_color=color,size=7)
-        if optimize and b.style=="isolation":
-            lod=IsolationLOD(b.pos,b.indices,extra_budget=extra_budget)
-            extra_budget-=sum(len(level.pos) for t,level in lod.levels.items() if t)
-            controllers.append(IsolationVisual(visual,lod))
-        visual.order=order
-        visual.set_gl_state(depth_test=False,blend=True,blend_func=("src_alpha","one_minus_src_alpha"))
-    lo=np.min([b.pos.min(axis=0) for b in batches],axis=0)
-    hi=np.max([b.pos.max(axis=0) for b in batches],axis=0)
-    extent=np.maximum(hi-lo,0.001)
-    zero=-center
-    if np.all(np.abs(zero)<=2*extent):
-        marker=scene.visuals.Markers(parent=view.scene)
-        marker.set_data(zero.reshape(1,2).astype(np.float32),face_color="#ffffff",size=6)
-        marker.order=len(batches)
-        marker.set_gl_state(depth_test=False)
-    lo=lo-extent*0.06
-    hi=hi+extent*0.06
-    view.camera.rect=(*map(float,lo),*map(float,hi-lo))
-    def update_lod():
-        r=view.camera.rect
-        info=camera_view((r.left,r.bottom,r.width,r.height),view.size,canvas.pixel_scale)
-        if info:
-            bounds,scale=info
-            for controller in controllers:
-                controller.update(bounds,scale,error)
-    view.camera.lod_callback=update_lod
-    update_lod()
-    return canvas,view,controllers,update_lod
+            def view_changed(self):
+                super().view_changed()
+                callback=getattr(self,"lod_callback",None)
+                if callback is not None:
+                    callback()
+        view.camera=LodCamera(aspect=1)
+        extra_budget=262144
+        for order,b in enumerate(batches):
+            kind,color=STYLES[b.style]
+            if kind=="mesh":
+                visual=scene.visuals.Mesh(vertices=b.pos,faces=b.indices,color=color,parent=view.scene)
+            elif kind=="line":
+                visual=scene.visuals.Line(pos=b.pos,connect=b.indices,color=color,width=1,
+                                         method="gl",antialias=False,parent=view.scene)
+            else:
+                visual=scene.visuals.Markers(parent=view.scene)
+                visual.set_data(b.pos,face_color=color,edge_color=color,size=7)
+            if optimize and b.style=="isolation":
+                lod=IsolationLOD(b.pos,b.indices,extra_budget=extra_budget)
+                extra_budget-=sum(len(level.pos) for t,level in lod.levels.items() if t)
+                controllers.append(IsolationVisual(visual,lod))
+            visual.order=order
+            visual.set_gl_state(depth_test=False,blend=True,blend_func=("src_alpha","one_minus_src_alpha"))
+        lo=np.min([b.pos.min(axis=0) for b in batches],axis=0)
+        hi=np.max([b.pos.max(axis=0) for b in batches],axis=0)
+        extent=np.maximum(hi-lo,0.001)
+        zero=-center
+        if np.all(np.abs(zero)<=2*extent):
+            marker=scene.visuals.Markers(parent=view.scene)
+            marker.set_data(zero.reshape(1,2).astype(np.float32),face_color="#ffffff",size=6)
+            marker.order=len(batches)
+            marker.set_gl_state(depth_test=False)
+        lo=lo-extent*0.06
+        hi=hi+extent*0.06
+        view.camera.rect=(*map(float,lo),*map(float,hi-lo))
+        def update_lod():
+            r=view.camera.rect
+            info=camera_view((r.left,r.bottom,r.width,r.height),view.size,canvas.pixel_scale)
+            if info:
+                bounds,scale=info
+                for controller in controllers:
+                    controller.update(bounds,scale,error)
+        view.camera.lod_callback=update_lod
+        update_lod()
+        return canvas,view,controllers,update_lod
+    except Exception:
+        canvas.close()
+        raise
 
 
 def main():

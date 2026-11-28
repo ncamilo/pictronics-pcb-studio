@@ -76,3 +76,17 @@ whole paths without altering the vertex buffer; unchanged selections
 do not update the visual. Other layers are not simplified or culled.
 The --full-resolution switch and fit/8x/64x captures compare both modes.
 Extreme zoom still has the float32 snapshot's original precision limit.
+
+## Embedded OpenGL research view
+An explicitly opt-in button switches the main QStackedWidget between the
+canonical QPainter board and a VisPy native child widget. The embedded view
+uses the same layered snapshot and isolation LOD as the separate experiment.
+Layer visibility and work-frame changes rebuild the GPU scene; the fit
+button resets the GPU camera. New projects, CAM operations, tasks and
+precision inspection return to CPU. Grid is disabled in embedded mode,
+and measurement/origin selection switch back to QPainter. The default
+remains CPU and the separate process experiment is retained. Import and
+Python/Qt context failures restore the CPU view, but a native driver crash
+inside the embedded process cannot be caught. The native Xvfb/Mesa
+integration test exercises switching, fit, visibility, work frame, and
+inspection fallback. No hardware GPU or manufacturing validation is implied.

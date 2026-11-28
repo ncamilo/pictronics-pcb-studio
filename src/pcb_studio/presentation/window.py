@@ -31,6 +31,7 @@ class StudioWindow(QWidget):
         super().__init__()
         self.service=service
         self._worker=None
+        self._gpu_view=None
         self._task_apply=None
         self._task_name=''
         self._task_started=0.0
@@ -128,11 +129,12 @@ class StudioWindow(QWidget):
         inspect=QHBoxLayout(self.inspect_bar)
         inspect.setContentsMargins(0,0,0,0)
         self.fit=QPushButton("Fit to View")
-        self.fit.clicked.connect(self.board.fit_view)
+        self.fit.clicked.connect(self.fit_board_view)
         self.work_setup=QPushButton("Work XY setup")
         self.work_setup.clicked.connect(self.open_work_frame)
         self.pick_zero=QPushButton("Pick XY zero")
         self.pick_zero.setCheckable(True)
+        self.pick_zero.toggled.connect(self.cpu_for_inspection)
         self.pick_zero.toggled.connect(self.board.set_pick_origin)
         self.board.origin_picked.connect(self.pick_work_origin)
         self.board.origin_cancelled.connect(lambda:self.pick_zero.setChecked(False))
@@ -142,6 +144,11 @@ class StudioWindow(QWidget):
         right.insertWidget(3,self.work_label)
         self.tab_count=QLabel("Tabs: CAM not planned")
         right.insertWidget(4,self.tab_count)
+        self.gpu_mode=QPushButton("OpenGL in Studio (experimental)")
+        self.gpu_mode.setCheckable(True)
+        self.gpu_mode.toggled.connect(self.toggle_gpu_view)
+        self.gpu_mode.setToolTip("Optional embedded OpenGL; native driver failures can affect Studio. QPainter is the default.")
+        right.addWidget(self.gpu_mode)
         self.gpu_preview=QPushButton("GPU preview (experimental)")
         self.gpu_preview.clicked.connect(self.open_gpu_preview)
         self.gpu_preview.setToolTip("Separate read-only board/CAM snapshot; requires optional VisPy/OpenGL")
@@ -149,6 +156,7 @@ class StudioWindow(QWidget):
         self.grid.setChecked(True)
         self.grid.toggled.connect(self.board.set_grid)
         self.measure=QCheckBox("Measure")
+        self.measure.toggled.connect(self.cpu_for_inspection)
         self.measure.toggled.connect(self.board.set_measure)
         self.cursor=QLabel("Cursor: —")
         self.measurement=QLabel("Measurement: —")
@@ -208,6 +216,7 @@ class StudioWindow(QWidget):
         """Start from the GUI thread; install results only after worker exit."""
         if self.busy:
             return False
+        self.leave_gpu_view()
         self.pick_zero.setChecked(False)
         self._task_name=name
         self._task_apply=apply
@@ -287,6 +296,61 @@ class StudioWindow(QWidget):
         worker.deleteLater()
         self.refresh()
 
+    def fit_board_view(self):
+        if self._gpu_view is not None:
+            self._gpu_view.fit()
+        else:
+            self.board.fit_view()
+
+    def cpu_for_inspection(self,checked):
+        if checked and self._gpu_view is not None:
+            self.leave_gpu_view()
+            self.message.setText("QPainter active for measurement and origin selection.")
+
+    def leave_gpu_view(self):
+        view=self._gpu_view
+        self._gpu_view=None
+        if view is not None:
+            self.views.setCurrentWidget(self.board)
+            view.close()
+        self.gpu_mode.blockSignals(True)
+        self.gpu_mode.setChecked(False)
+        self.gpu_mode.blockSignals(False)
+        self.gpu_mode.setText("OpenGL in Studio (experimental)")
+        self.grid.setEnabled(True)
+        if view is not None:
+            self.cursor.setText("Cursor: —")
+
+    def toggle_gpu_view(self,checked):
+        if not checked:
+            self.leave_gpu_view()
+            return
+        if self.busy or self.project is None or self.cam_geometry is None:
+            self.leave_gpu_view()
+            return
+        self.pick_zero.setChecked(False)
+        self.measure.setChecked(False)
+        from pcb_studio.presentation.embedded_gpu import EmbeddedGPUView
+        try:
+            self._gpu_view=EmbeddedGPUView(self.views,self.project,self.cam_geometry,
+                                           self.work_frame,self.board.hidden_layers)
+        except Exception as exc:
+            self.leave_gpu_view()
+            self.message.setText(f"OpenGL unavailable: {exc}. QPainter remains active.")
+            return
+        self.gpu_mode.setText("Return to QPainter")
+        self.grid.setEnabled(False)
+        self.cursor.setText("OpenGL: navigation only")
+        self.measurement.setText("Measurement: use QPainter")
+        self.message.setText("Experimental embedded OpenGL | OFFLINE ONLY | QPainter for precise inspection")
+
+    def sync_gpu_view(self):
+        if self._gpu_view is not None:
+            # A new scene captures all layer visibility and the current frame.
+            # Never leave an obsolete scene visible after a project change.
+            self.leave_gpu_view()
+            self.gpu_mode.setChecked(True)
+
     def open_gpu_preview(self):
         if self.busy or self.cam_geometry is None:
             return
@@ -304,6 +368,7 @@ class StudioWindow(QWidget):
             self.task_status.setText(f"{self._task_name}: working — close after completion")
             event.ignore()
         else:
+            self.leave_gpu_view()
             super().closeEvent(event)
 
     def load_demo(self):
@@ -315,6 +380,7 @@ class StudioWindow(QWidget):
         self.set_preview(data)
 
     def set_preview(self,data):
+        self.leave_gpu_view()
         self.project=None
         self.cam_geometry=None
         self.cam_job=None
@@ -368,6 +434,7 @@ class StudioWindow(QWidget):
         return True
 
     def set_project(self,project):
+        self.leave_gpu_view()
         self.data=None
         self.project=project
         self.project_sources=[]
@@ -420,6 +487,7 @@ class StudioWindow(QWidget):
         self.board.set_work_frame(frame)
         x,y=frame.origin
         self.work_label.setText(f"Work X0 Y0 = source ({x:.3f}, {y:.3f}) mm | Mirror: {frame.mirror}")
+        self.sync_gpu_view()
 
     def pick_work_origin(self,xy):
         self.set_work_frame(WorkFrame(tuple(xy),self.work_frame.mirror))
@@ -485,6 +553,7 @@ class StudioWindow(QWidget):
         self.message.setText(self.message.text()+f" | {status} | Worker {seconds:.2f} s")
 
     def apply_cam(self,result,job):
+        self.leave_gpu_view()
         if self.cam_geometry and self.cam_geometry['side']!=result['side']:
             # Explicitly select reflection again for the new side.
             self.set_work_frame(WorkFrame(self.work_frame.origin))
@@ -670,6 +739,7 @@ class StudioWindow(QWidget):
             else:
                 self.board.hidden_layers.add(key)
             self.board.update()
+            self.sync_gpu_view()
 
     def refresh(self,*_):
         for button in (self.load,self.import_button,self.open_project_button,self.cache_manager):
@@ -681,6 +751,7 @@ class StudioWindow(QWidget):
         self.save_cam.setEnabled(not self.busy and self.cam_geometry is not None)
         self.gpu_preview.setEnabled(not self.busy and self.cam_geometry is not None and
                                     any(s["operation"]=="isolation" for s in self.cam_geometry["stages"]))
+        self.gpu_mode.setEnabled(not self.busy and self.project is not None and self.cam_geometry is not None)
         nc_allowed=(self.cam_job is not None and
                     any(s.operation=="isolation" for s in self.cam_job.stages) and
                     not any(d.code in ("isolation_pass_rejected","isolation_tool_rejected")

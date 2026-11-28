@@ -43,5 +43,7 @@ jobs:
         run: python research/benchmark_gpu_board.py gpu-board.npz
       - name: Render board, copper, drills, cutouts and tabs with Mesa
         run: xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" python -m pcb_studio.presentation.gpu_board gpu-board.npz --smoke
+      - name: Validate embedded OpenGL and CPU fallback in Studio
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" python -m pytest tests/test_gpu_embedded.py -v
       - name: Compare full-resolution layered OpenGL
         run: xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" python -m pcb_studio.presentation.gpu_board gpu-board.npz --smoke --full-resolution
