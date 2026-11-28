@@ -133,7 +133,7 @@ def test_direct_import_invalidates_changed_bytes(window,tmp_path,local_cache,mon
     source=tmp_path/"bottom.gbr"
     source.write_bytes((ROOT/"bottom.gbr").read_bytes())
     assert load(window,bottom=str(source))
-    source.write_bytes(source.read_bytes()+b"\\n")
+    source.write_bytes(source.read_bytes()+b"\n")
     original=pf._import_verified
     calls=[]
     def count(*a,**kw):
