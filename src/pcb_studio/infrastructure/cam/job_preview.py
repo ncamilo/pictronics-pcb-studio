@@ -108,8 +108,9 @@ def plan_job_preview(project: PCBProject, stock: BoardOutline, *,
     diagnostics = []
     for i, s in enumerate(isolation.stages):
         if s.rejection is not None:
-            diagnostics.append(JobDiagnostic("isolation_tool_rejected", f"Stage {i}: {s.rejection}"))
-        elif s.rings:
+            code = "isolation_pass_rejected" if s.rings else "isolation_tool_rejected"
+            diagnostics.append(JobDiagnostic(code, f"Stage {i}: {s.rejection}"))
+        if s.rings:
             stages.append(JobStage("isolation", s.tool.diameter_mm, i,
                                    len(s.rings), s.selected_length_mm))
     if not stages:

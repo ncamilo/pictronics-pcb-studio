@@ -68,6 +68,11 @@ def build_stage_nc(job, setup, settings, *, start_xy, frame=WorkFrame(), progres
     Each file uses the same work frame. Reflection reverses cutting orientation.
     """
     _require(isinstance(frame,WorkFrame),"Invalid work frame")
+    _require(any(s.operation=="isolation" for s in job.stages),
+             "NC preview blocked: no isolation paths")
+    _require(not any(d.code in ("isolation_pass_rejected","isolation_tool_rejected")
+                     for d in job.diagnostics),
+             "NC preview blocked: rejected isolation pass or tool; revise CAM settings")
     settings=tuple(settings)
     _require(len(settings)==len(job.stages),"One process setting per stage")
     tools=tuple(CuttingTool(f"virtual-{i}","Virtual preview tool",

@@ -132,3 +132,15 @@ def test_actual_import_to_integrated_preview():
           f"cutting_xy={result.cutting_xy_mm:.9f} mm; "
           f"residual={result.isolation.residual_mm2:.9f} mm2; "
           f"diagnostics={[d.code for d in result.diagnostics]}")
+
+
+def test_partial_isolation_retains_stage_and_blocks_nc():
+    from pcb_studio.infrastructure.cam.nc_stage_preview import build_stage_nc
+    copper=CopperLayer("top","top",(CopperPolygon(rect(0.2,3,4,4)),))
+    result=plan(replace(PROJECT,copper=(copper,)),
+                isolation_tools=(ToolSpec(0.15,5,0.1),),target_width_mm=0.15)
+    assert any(s.operation=="isolation" for s in result.stages)
+    codes={d.code for d in result.diagnostics}
+    assert "isolation_pass_rejected" in codes and "no_isolation_paths" not in codes
+    with pytest.raises(ValueError,match="rejected isolation"):
+        build_stage_nc(result,None,(),start_xy=(0,0))

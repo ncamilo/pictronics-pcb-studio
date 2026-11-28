@@ -101,10 +101,14 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
     stages = []
     for tool in tools:
         before = residual.area
+        rejected = []
+        def reject(index, reason):
+            rejected.append(f"Pass {index+1}/{tool.passes}: {reason}; subsequent passes not evaluated")
         try:
             previews = generate_isolation_preview(
                 copper, board, tool.diameter_mm, passes=tool.passes,
-                overlap=tool.overlap, clearance_mm=clearance_mm, clockwise=clockwise)
+                overlap=tool.overlap, clearance_mm=clearance_mm, clockwise=clockwise,
+                on_rejected_pass=reject)
         except ValueError as exc:
             stages.append(ToolStage(tool, (), 0, 0.0, 0.0, 0.0, before, str(exc)))
             continue
@@ -132,7 +136,8 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
                 missing.difference_update(reached)
         stages.append(ToolStage(tool, tuple(selected), candidate_count,
                                 candidate_length, selected_length,
-                                max(0.0, before - residual.area), residual.area))
+                                max(0.0, before - residual.area), residual.area,
+                                rejected[0] if rejected else None))
     if residual.area > target.area and not isclose(residual.area, target.area,
                                                   rel_tol=1e-9, abs_tol=0):
         raise ValueError("Residual exceeds target")

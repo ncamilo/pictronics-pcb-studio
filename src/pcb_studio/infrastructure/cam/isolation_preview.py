@@ -41,11 +41,15 @@ def _polygonal(shape):
 
 
 def generate_isolation_preview(copper, board, diameter_mm, *, passes=1,
-                               overlap=0.2, clearance_mm=0.002, clockwise=True):
+                               overlap=0.2, clearance_mm=0.002, clockwise=True,
+                               on_rejected_pass=None):
     """Generate closed contours with conservative extra copper clearance.
 
     No clipping, implicit mirroring, motion, tool ordering or G-code.
     Reject a pass whose approximate swept disk leaves the board or touches copper.
+    By default rejection raises, preserving the strict public API. A caller
+    supplying on_rejected_pass(index, reason) receives the validated prefix;
+    the rejected pass and all subsequent passes are omitted.
     Merged contours are explicitly flagged: they may leave unisolated gaps.
     The caller must not interpret a result as complete isolation or safe machining.
     """
@@ -75,9 +79,15 @@ def generate_isolation_preview(copper, board, diameter_mm, *, passes=1,
                 paths.append(tuple((float(x), float(y)) for x, y in ring.coords))
         swept = unary_union([LineString(path).buffer(swept_radius, quad_segs=64)
                              for path in paths])
+        reason = None
         if not swept.disjoint(copper):
-            raise ValueError("Preview swept tool intersects copper")
-        if not board.covers(swept):
-            raise ValueError("Preview swept tool leaves board material")
+            reason = "Preview swept tool intersects copper"
+        elif not board.covers(swept):
+            reason = "Preview swept tool leaves board material"
+        if reason is not None:
+            if on_rejected_pass is None:
+                raise ValueError(reason)
+            on_rejected_pass(i, reason)
+            break
         results.append(IsolationPass(i, offset, tuple(paths), len(polygons) < len(original)))
     return tuple(results)

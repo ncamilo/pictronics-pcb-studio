@@ -106,3 +106,27 @@ def test_invalid_plan(settings):
 def test_invalid_tool(diameter, passes, overlap):
     with pytest.raises(ValueError):
         ToolSpec(diameter, passes, overlap)
+
+
+def test_later_rejected_pass_keeps_valid_prefix():
+    copper=box(0.20,3,4,7)
+    single=plan_multi_tool_preview(copper,BOARD,[ToolSpec(0.15)],
+                                   target_width_mm=0.15)
+    multiple=plan_multi_tool_preview(copper,BOARD,[ToolSpec(0.15,5,0.1)],
+                                     target_width_mm=0.15)
+    stage=multiple.stages[0]
+    assert stage.rings==single.stages[0].rings
+    assert stage.rings and "Pass 2/5" in stage.rejection
+    assert "leaves board" in stage.rejection
+    assert multiple.residual_mm2==pytest.approx(single.residual_mm2)
+    for ring in stage.rings:
+        swept=LineString(ring.coordinates).buffer(0.075,quad_segs=64)
+        assert swept.disjoint(copper) and BOARD.covers(swept)
+
+
+def test_first_rejected_pass_retains_no_paths():
+    plan=plan_multi_tool_preview(box(0.05,3,4,7),BOARD,[ToolSpec(0.15,5,0.1)],
+                                  target_width_mm=0.15)
+    assert not plan.stages[0].rings
+    assert "Pass 1/5" in plan.stages[0].rejection
+    assert plan.residual_mm2==pytest.approx(plan.target_mm2)

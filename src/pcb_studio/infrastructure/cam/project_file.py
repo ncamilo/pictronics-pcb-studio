@@ -145,6 +145,12 @@ def cam_settings(data):
                 tab_anchors=tuple(tuple(xy) for xy in s["tab_anchors"]),tab_width=s["tab_width_mm"])
 
 
+def _cacheable_job(job):
+    return job is None or not any(d.code in (
+        "isolation_pass_rejected","isolation_tool_rejected","no_isolation_paths")
+        for d in job.diagnostics)
+
+
 def save_project(path,project,sources,frame,cam,nc,*,job=None,progress=None):
     path=Path(path)
     if not path.name.lower().endswith(".pcbstudio.json"):
@@ -171,7 +177,7 @@ def save_project(path,project,sources,frame,cam,nc,*,job=None,progress=None):
         if os.path.exists(temp):
             os.unlink(temp)
     # Cache is optional: inability to write it never invalidates a saved project.
-    if cache_directory() is not None and (cam is None or job is not None):
+    if cache_directory() is not None and (cam is None or job is not None) and _cacheable_job(job):
         if progress:
             progress("Preparing local project cache")
         try:
@@ -212,6 +218,8 @@ def load_project(path,*,progress=None,with_cache_status=False):
     if cached is not None:
         try:
             project,job=cached
+            if not _cacheable_job(job):
+                raise ValueError("Incomplete cached CAM")
             if project.name!=d["name"] or (job is None)!=(settings is None):
                 raise ValueError("Cache identity mismatch")
             if job is not None:
@@ -228,7 +236,7 @@ def load_project(path,*,progress=None,with_cache_status=False):
         project=_import_with_cache(d["name"],d["sources"],verified,progress=progress)
         if settings is not None:
             cam,job=plan_geometry_job(project,progress=progress,**settings)
-        if key is not None:
+        if key is not None and _cacheable_job(job):
             if progress:
                 progress("Updating local project cache")
             write_cache(key,project,job)

@@ -459,8 +459,12 @@ class StudioWindow(QWidget):
         self.tree.blockSignals(False)
         self.board.update()
         self.detail.setText(f'CAM geometry / {result["side"]} / {len(result["stages"])} stages')
-        self.diagnostics.setText("Diagnostics:\n"+("\n".join(d["code"] for d in result["diagnostics"]) or "None reported"))
-        self.message.setText(f'CAM preview complete | {count} holding tabs | residual {result["isolation_residual_mm2"]:.4f} mm2 | OFFLINE ONLY')
+        self.diagnostics.setText("Diagnostics:\n"+("\n".join(f'{d["code"]}: {d["detail"]}' for d in result["diagnostics"]) or "None reported"))
+        codes={d["code"] for d in result["diagnostics"]}
+        status=("CAM preview failed — no isolation paths" if "no_isolation_paths" in codes else
+                "CAM preview partial — rejected isolation pass/tool" if codes & {"isolation_pass_rejected","isolation_tool_rejected"} else
+                "CAM preview complete with diagnostics" if codes else "CAM preview complete")
+        self.message.setText(f'{status} | {count} holding tabs | residual {result["isolation_residual_mm2"]:.4f} mm2 | OFFLINE ONLY')
         self.refresh()
         return True
 
