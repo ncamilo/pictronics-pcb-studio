@@ -115,3 +115,20 @@ results are cached only for the session. The requested mode and active
 engine are separate; context/scene exceptions keep QPainter available.
 The probe isolates initial native crashes, not crashes after embedding.
 No GPU activation is persisted across application restarts.
+
+## Reproducible CPU/OpenGL comparison
+Install optional memory instrumentation with pip install -e ".[gpu,benchmark]".
+Use python research/benchmark_graphics.py "panel.zip" --mode fixed --frames 5
+--output benchmark-555-graphics.json (one command line), or omit the project
+for the synthetic fixture. Both engines run in separate subprocesses,
+with a disposable shared geometry cache and identical geometry fingerprints.
+The embedded OpenGL run retains CPU fallback buffers, as Studio does.
+Both navigate the same source center and logical pixels/mm at 1x, 8x and
+64x, using small pan increments; raster margins and overlays differ.
+The report includes preparation phases, median camera-update-plus-capture
+and capture-only times, sampled process RSS, physical RAM, Qt platform,
+GL vendor/version/renderer, and vertex/segment metrics. RSS sampling is
+20 ms, not exact peak or GPU VRAM. These are captures, not presented FPS.
+A failed or timed-out GPU subprocess leaves the CPU measurements intact.
+No source files, coordinates, or paths are exported in the report; only
+counts, hashes and diagnostics codes. The report remains local.

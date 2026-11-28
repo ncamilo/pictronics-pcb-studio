@@ -10,7 +10,6 @@ from math import cos,sin,pi,ceil
 from statistics import median
 from time import perf_counter
 
-os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import qVersion
 from pcb_studio.domain.pcb import PCBProject,BoardOutline,PanelOutline,CopperLayer,CopperPolygon
@@ -49,6 +48,7 @@ def fixture(vertices):
 def benchmark(vertices,frames,*,visual_lod=True,visual_culling=True):
     if not 1<=frames<=20:
         raise ValueError("Expected 1 to 20 frames per view")
+    os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
     app=QApplication.instance() or QApplication([])
     project,cam=fixture(vertices)
     widget=BoardWidget(visual_lod=visual_lod,visual_culling=visual_culling)
