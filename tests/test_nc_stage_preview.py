@@ -241,3 +241,45 @@ def test_stream_compacts_densified_straight_edge_and_preserves_counts(window,tmp
             +after["source_edges_in_merged_lines"]-after["merged_line_commands"])==before["movements"]
     assert after["collapsed_moves"]==before["collapsed_moves"]==0
     assert progress[-1].startswith("NC progress 100%")
+
+
+def test_compact_cache_warm_feed_change_and_invalid_hit(window,tmp_path,monkeypatch):
+    from hashlib import sha256
+    from dataclasses import replace
+    from pcb_studio.infrastructure.cam import nc_arc_cache as cache
+    from pcb_studio.infrastructure.cam.nc_stream import export_stream
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    root=tmp_path/"cache"
+    monkeypatch.setenv("PCB_STUDIO_CACHE_DIR",str(root))
+    monkeypatch.setenv("PCB_STUDIO_DISABLE_CACHE","0")
+    job=window.cam_job
+    options=dict(start_xy=(-3,-3),arc_project=window.project)
+    profile={}
+    a=export_stream(tmp_path,job,SETUP,PARAMS,profile=profile,**options)
+    assert profile["stages"][0]["compact_cache_status"]=="saved"
+    entry=next(root.glob("*.cache"))
+    def fail(*args,**kwargs):
+        raise AssertionError("Warm writer must not refit")
+    monkeypatch.setattr(cache,"encode_path",fail)
+    b=export_stream(tmp_path,job,SETUP,PARAMS,profile=profile,**options)
+    assert profile["stages"][0]["compact_cache_status"]=="hit"
+    assert profile["stages"][0]["write_clearance_calls"]==0
+    assert profile["stages"][0]["readback_clearance_calls"]>0
+    assert all((b/p.name).read_bytes()==p.read_bytes() for p in a.glob("*.nc"))
+    params=(replace(PARAMS[0],feed_xy_mm_min=123),*PARAMS[1:])
+    c=export_stream(tmp_path,job,SETUP,params,profile=profile,**options)
+    assert profile["stages"][0]["compact_cache_status"]=="hit"
+    assert "F123.000000" in next(c.glob("*_isolation_*.nc")).read_text()
+    # Deliberately construct a checksummed but geometrically corrupt hit.
+    _,payload=entry.read_bytes().split(b"\n",1)
+    record=json.loads(payload)
+    item=record["rows"][0][0]
+    item[0]="G1 X999.000000 Y999.000000"
+    payload=json.dumps(record,separators=(",",":")).encode()
+    entry.write_bytes(sha256(entry.stem.encode()+payload).hexdigest().encode()+b"\n"+payload)
+    before=set(tmp_path.iterdir())
+    with pytest.raises(ValueError):
+        export_stream(tmp_path,job,SETUP,PARAMS,profile=profile,**options)
+    assert not entry.exists()
+    assert set(tmp_path.iterdir())==before

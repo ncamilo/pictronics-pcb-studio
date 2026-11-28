@@ -181,45 +181,58 @@ def _prune(root):
         total-=size
 
 
-def read_cache(key):
+def read_cache_payload(key,*,limit=None):
     root=cache_directory()
     if root is None:
         return None
     path=root/(key+".cache")
+    limit=MAX_ENTRY if limit is None else min(limit,MAX_ENTRY)
     try:
-        if path.stat().st_size>MAX_ENTRY:
+        if path.stat().st_size>limit:
             return None
         with path.open("rb") as stream:
-            data=stream.read(MAX_ENTRY+1)
-        if len(data)>MAX_ENTRY:
+            data=stream.read(limit+1)
+        if len(data)>limit:
             return None
         checksum,payload=data.split(b"\n",1)
         if sha256(key.encode()+payload).hexdigest().encode()!=checksum:
             return None
         record=json.loads(payload)
-        if set(record)!={"project","job"}:
-            return None
-        project=_decoder(PCBProject)(record["project"])
-        job=None if record["job"] is None else _decoder(JobPreview)(record["job"])
         try:
             os.utime(path,None)
         except OSError:
             pass
-        return project,job
+        return record
     except (OSError,ValueError,TypeError,KeyError,OverflowError,RecursionError):
         return None
 
 
+def read_cache(key):
+    record=read_cache_payload(key)
+    try:
+        if not isinstance(record,dict) or set(record)!={"project","job"}:
+            return None
+        project=_decoder(PCBProject)(record["project"])
+        job=None if record["job"] is None else _decoder(JobPreview)(record["job"])
+        return project,job
+    except (ValueError,TypeError,KeyError,OverflowError,RecursionError):
+        return None
+
+
 def write_cache(key,project,job):
+    return write_cache_payload(key,{"project":project,"job":job})
+
+
+def write_cache_payload(key,record,*,limit=None):
     root=cache_directory()
     if root is None:
         return False
     temp=None
     try:
-        payload=json.dumps({"project":project,"job":job},default=_json_default,
+        payload=json.dumps(record,default=_json_default,
                            allow_nan=False,separators=(",",":")).encode()
         data=sha256(key.encode()+payload).hexdigest().encode()+b"\n"+payload
-        if len(data)>MAX_ENTRY:
+        if len(data)>(MAX_ENTRY if limit is None else min(limit,MAX_ENTRY)):
             return False
         root.mkdir(parents=True,exist_ok=True)
         fd,temp=tempfile.mkstemp(prefix=".cache-",dir=root)

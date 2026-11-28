@@ -97,7 +97,7 @@ def _prepare(job,setup,settings,start_xy,frame):
     return settings,plans,budget
 
 
-def _write_stage(stream,paths,levels,p,safe,frame,tick,*,arc=None,radius=None):
+def _write_stage(stream,paths,levels,p,safe,frame,tick,*,arc=None,radius=None,arc_plan=None):
     from pcb_studio.infrastructure.cam.nc_arc import ARC_MODES,encode_path
     first=frame.to_work(paths[0][0])
     stream.write("\n".join((HEADER,"G21","G90","G94",*(ARC_MODES if arc else ()),
@@ -110,7 +110,7 @@ def _write_stage(stream,paths,levels,p,safe,frame,tick,*,arc=None,radius=None):
     def xyword(xy):
         x,y=frame.to_work(xy)
         return f"X{_number(x)} Y{_number(y)}"
-    for path in paths:
+    for path_index,path in enumerate(paths):
         for level in levels:
             if current!=path[0]:
                 stream.write(f"G0 {xyword(path[0])}\n")
@@ -119,7 +119,9 @@ def _write_stage(stream,paths,levels,p,safe,frame,tick,*,arc=None,radius=None):
             tick()
             current=path[0]
             if arc:
-                for word,covered in encode_path(path,frame,radius,arc,feedxy):
+                words=(arc_plan.words(path_index,feedxy) if arc_plan is not None else
+                       encode_path(path,frame,radius,arc,feedxy))
+                for word,covered in words:
                     stream.write(word+"\n")
                     tick(covered)
                 current=path[-1]
@@ -282,6 +284,7 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
         profile["preflight_seconds"]=perf_counter()-started
     phase_start=perf_counter()
     from pcb_studio.infrastructure.cam.nc_arc import arc_context
+    from pcb_studio.infrastructure.cam.nc_arc_cache import ArcPlanCache
     context=arc_context(job,arc_project,arc_tolerance) if arc_project is not None else None
     if profile is not None:
         profile["context_seconds"]=perf_counter()-phase_start
@@ -303,6 +306,7 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
     root=Path(tempfile.mkdtemp(prefix=".pcb-nc-preview-",dir=directory))
     final=root.with_name(root.name[1:])
     manifest=[]
+    cache_plans=[]
     previous=start_xy
     source_collapsed=0
     stem=re.sub(r"[^A-Za-z0-9_-]+","_",job.project_name).strip("_")[:60] or "PCB"
@@ -311,16 +315,25 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             name=f"{stem}_{job.copper_side}_{i+1:02d}_{stage.operation}_{stage.diameter_mm:g}mm.preview.nc"
             target=root/name
             arc=context if stage.operation=="isolation" else None
+            cache_start=perf_counter()
+            plan=ArcPlanCache(paths,frame,stage.diameter_mm/2,arc) if arc else None
+            if plan is not None:
+                cache_plans.append(plan)
+                if progress:
+                    progress(f"NC compact XY cache: {plan.status}")
+            cache_lookup_seconds=perf_counter()-cache_start
             phase=f"Writing stage {i+1}/{len(plans)}: {stage.operation}"
             phase_start=perf_counter()
             before=(profile["clearance_calls"],profile["clearance_seconds"]) if profile is not None else (0,0.0)
             with target.open("w",encoding="ascii",newline="\n") as stream:
                 if arc:
-                    _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick,arc=arc,radius=stage.diameter_mm/2)
+                    _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick,arc=arc,radius=stage.diameter_mm/2,arc_plan=plan)
                 else:
                     _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick)
             if profile is not None:
-                row=dict(operation=stage.operation,write_seconds=perf_counter()-phase_start,
+                row=dict(operation=stage.operation,cache_lookup_seconds=cache_lookup_seconds,
+                         compact_cache_status=plan.status if plan is not None else "not_applicable",
+                         write_seconds=perf_counter()-phase_start,
                          write_clearance_calls=profile["clearance_calls"]-before[0],
                          write_clearance_seconds=profile["clearance_seconds"]-before[1])
                 before=(profile["clearance_calls"],profile["clearance_seconds"])
@@ -363,8 +376,18 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             profile["publish_seconds"]=perf_counter()-phase_start
             profile["total_seconds"]=perf_counter()-started
     except BaseException:
+        for plan in cache_plans:
+            plan.invalidate()
         shutil.rmtree(root,ignore_errors=True)
         raise
+    cache_started=perf_counter()
+    for plan in cache_plans:
+        plan.save_verified()
+    if profile is not None:
+        profile["compact_cache_save_seconds"]=perf_counter()-cache_started
+        for row,plan in zip((r for r in profile["stages"] if r["operation"]=="isolation"),cache_plans):
+            row["compact_cache_status"]=plan.status
+        profile["total_seconds"]=perf_counter()-started
     if progress:
         progress("NC progress 100% | Export written and independently verified")
     return final

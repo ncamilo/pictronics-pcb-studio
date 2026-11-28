@@ -41,7 +41,7 @@ def test_benchmark_panel_archive(tmp_path):
     assert result["saved_settings"]["cache_status"].startswith("CAM cache skipped")
     assert result["cache_entries"]==2
     print(json.dumps(result,indent=2))
-    fixed=bp.benchmark(bp.read_project(path),mode="fixed",nc=True,arc_study=True,nc_arcs=True)
+    fixed=bp.benchmark(bp.read_project(path),mode="fixed",nc=True,arc_study=True,nc_arcs=True,nc_arc_repeat=True)
     assert fixed["equal_geometry"] and fixed["cam_cache_hit"]
     multi=fixed["saved_settings"]
     assert multi["first_pass_preserved"] and multi["isolation_paths"]>12
@@ -85,6 +85,12 @@ def test_benchmark_panel_archive(tmp_path):
     assert all(s["write_seconds"]>=s["write_clearance_seconds"]>=0 and
                s["readback_seconds"]>=s["readback_clearance_seconds"]>=0 for s in profile["stages"])
     assert nc["phase_profile"]["clearance_calls"]==0
+    warm=fixed["nc_arcs_warm"]
+    assert fixed["nc_arcs_cache_equal"] and circular["files"]==warm["files"]
+    assert circular["phase_profile"]["stages"][0]["compact_cache_status"]=="saved"
+    assert warm["phase_profile"]["stages"][0]["compact_cache_status"]=="hit"
+    assert warm["phase_profile"]["stages"][0]["write_clearance_calls"]==0
+    assert warm["phase_profile"]["stages"][0]["readback_clearance_calls"]>=warm["arc_commands"]
     print(json.dumps(fixed,indent=2))
 
 

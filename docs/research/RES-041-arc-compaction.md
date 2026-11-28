@@ -58,3 +58,16 @@ to handle interior points and holes. Small boundaries use the reference
 distance operation. No change to arc tolerance, path geometry, or the
 default linear exporter. Readback filters distant candidate endpoints before
 rounding but retains exact serialized matching and re-certification.
+
+## Persistent compact XY cache
+
+Content-addressed stage templates reuse only compact XY command words and
+their source-edge counts. Exact canonical coordinates, nominal copper and
+board WKB, work frame, tool radius, tolerance and engine fingerprint bind
+the key. Feed and depth are regenerated. Cache entries share the existing
+local inventory and eviction policy; a stage is capped at 200,000 templates
+and 24 MiB on disk. Every export, including cache hits, must independently
+parse the actual disk file and repeat the rounded geometry and clearance
+checks. Invalid hits are evicted and the export fails closed. No cached
+certificate can bypass verification. --nc-arc-repeat measures cold/warm
+exports and compares SHA-256 for every NC file.
