@@ -225,6 +225,11 @@ class StudioWindow(QWidget):
     def show_task_progress(self,phase):
         if self.busy:
             self.task_status.setText(f"{self._task_name}: {phase}")
+            if self._task_name=="NC export" and phase.startswith("NC progress "):
+                number=phase.split("%",1)[0].removeprefix("NC progress ")
+                if number.isdigit():
+                    self.task_progress.setRange(0,100)
+                    self.task_progress.setValue(min(100,int(number)))
 
     @Slot()
     def update_task_clock(self):

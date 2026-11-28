@@ -146,6 +146,13 @@ def build_stage_nc(job, setup, settings, *, start_xy, frame=WorkFrame(), progres
 
 
 def export_stage_nc(directory, job, setup, settings, *, start_xy, frame=WorkFrame(), progress=None):
+    # Keep the old bounded in-memory builder for small reference tests.
+    # Actual disk exports use the independent streaming implementation.
+    from pcb_studio.infrastructure.cam.nc_stream import export_stream
+    return export_stream(directory,job,setup,settings,start_xy=start_xy,frame=frame,progress=progress)
+
+
+def _legacy_export_stage_nc(directory, job, setup, settings, *, start_xy, frame=WorkFrame(), progress=None):
     # Validate and construct every file before writing anything.
     files=build_stage_nc(job,setup,settings,start_xy=start_xy,frame=frame,progress=progress)
     if progress:

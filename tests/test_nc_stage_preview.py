@@ -101,6 +101,61 @@ def test_nc_dialog_budget_and_invalid_depth(window,monkeypatch):
     assert dialog.export_button.isEnabled()
     monkeypatch.setattr(nc_dialog,"MAX_PREVIEW_EVENTS",1)
     dialog.update_budget()
+    assert dialog.export_button.isEnabled()
+    assert "above in-memory limit" in dialog.budget_label.text()
+    monkeypatch.setattr(nc_dialog,"MAX_STREAM_EVENTS",1)
+    dialog.update_budget()
     assert not dialog.export_button.isEnabled()
-    assert "Exceeds limit" in dialog.budget_label.text()
+    assert "Exceeds streaming resource limit" in dialog.budget_label.text()
     dialog.close()
+
+
+@pytest.mark.parametrize("mirror",["none","x","y"])
+def test_stream_matches_reference_and_bypasses_memory_budget(window,tmp_path,monkeypatch,mirror):
+    from pcb_studio.domain.work_frame import WorkFrame
+    from pcb_studio.infrastructure.cam import motion_preview, nc_stage_preview
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    job=window.cam_job
+    frame=WorkFrame((3.25,-7.5),mirror)
+    start=(-3,-3)
+    reference=build_stage_nc(job,SETUP,PARAMS,start_xy=start,frame=frame)
+    monkeypatch.setattr(motion_preview,"MAX_PREVIEW_EVENTS",1)
+    messages=[]
+    folder=nc_stage_preview.export_stage_nc(tmp_path,job,SETUP,PARAMS,start_xy=start,
+                                            frame=frame,progress=messages.append)
+    for name,text in reference.items():
+        if name=="manifest.json":
+            actual=json.loads((folder/name).read_text())
+            for extra in ("export_mode","estimated_event_upper_bound","stream_event_limit"):
+                actual.pop(extra)
+            assert actual==json.loads(text)
+        else:
+            assert (folder/name).read_text()==text
+    percentages=[int(m.split("%")[0].split()[-1]) for m in messages if m.startswith("NC progress ")]
+    assert percentages==sorted(percentages) and percentages[-1]==100
+    assert any(0<p<100 for p in percentages)
+
+
+def test_stream_corruption_fails_and_removes_temporary_export(window,tmp_path,monkeypatch):
+    from pcb_studio.infrastructure.cam import nc_stream
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    original=nc_stream._write_stage
+    def corrupt(stream,*args):
+        original(stream,*args)
+        stream.write("M3\n")
+    monkeypatch.setattr(nc_stream,"_write_stage",corrupt)
+    with pytest.raises(ValueError,match="final NC envelope"):
+        nc_stream.export_stream(tmp_path,window.cam_job,SETUP,PARAMS,start_xy=(-3,-3))
+    assert not list(tmp_path.iterdir())
+
+
+def test_stream_resource_limit_before_writing(window,tmp_path,monkeypatch):
+    from pcb_studio.infrastructure.cam import nc_stream
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    monkeypatch.setattr(nc_stream,"MAX_STREAM_EVENTS",1)
+    with pytest.raises(ValueError,match="resource limit"):
+        nc_stream.export_stream(tmp_path,window.cam_job,SETUP,PARAMS,start_xy=(-3,-3))
+    assert not list(tmp_path.iterdir())

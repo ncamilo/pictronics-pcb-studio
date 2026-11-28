@@ -1,0 +1,265 @@
+"""Bounded-memory offline NC export with independent disk readback.
+
+Only source CAM geometry is kept in memory. Each file is written and reread
+line by line. A private temporary directory is published only after all
+stages pass validation. No CNC execution or machine authorization.
+"""
+from dataclasses import asdict
+from itertools import pairwise
+from math import ceil, isfinite
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+
+from pcb_studio.domain.depth import DepthSetup, depth_levels, validate_depth
+from pcb_studio.domain.pcb import validate_xy
+from pcb_studio.domain.tools import CuttingTool, ToolLibrary
+from pcb_studio.domain.work_frame import WorkFrame
+from pcb_studio.infrastructure.cam.tool_binding import ToolSelection, bind_job_tools
+from pcb_studio.infrastructure.cam.motion_preview import stage_paths, estimate_motion_budget
+from pcb_studio.infrastructure.cam.motion_validation import _source_paths
+from pcb_studio.infrastructure.cam.gcode_readback import EPS, GRAMMAR, _values
+from pcb_studio.infrastructure.cam.gcode_preview import _number
+from pcb_studio.infrastructure.cam.nc_stage_preview import HEADER, FOOTER
+
+MAX_STREAM_EVENTS=20_000_000
+MAX_LINE=160
+
+
+def require(ok,message):
+    if not ok:
+        raise ValueError(message)
+
+
+def _near(a,b):
+    return len(a)==len(b) and all(abs(x-y)<=EPS for x,y in zip(a,b))
+
+
+def _collapsed(a,b):
+    # Fast exclusion: values more than one decimal quantum apart cannot
+    # collapse when rounded to six decimal places.
+    return a!=b and all(abs(x-y)<=0.000001 for x,y in zip(a,b)) and (
+        tuple(map(_number,a))==tuple(map(_number,b)))
+
+
+def _prepare(job,setup,settings,start_xy,frame):
+    require(isinstance(frame,WorkFrame) and isinstance(setup,DepthSetup),"Invalid frame or depth setup")
+    validate_xy(start_xy)
+    for v in (*start_xy,setup.safe_z_mm):
+        _number(v)
+    require(float(_number(setup.safe_z_mm))>0,"Invalid rounded safe Z")
+    require(any(s.operation=="isolation" for s in job.stages),"NC preview blocked: no isolation paths")
+    require(not any(d.code in ("isolation_pass_rejected","isolation_tool_rejected")
+                    for d in job.diagnostics),"NC preview blocked: rejected isolation pass or tool")
+    settings=tuple(settings)
+    require(len(settings)==len(job.stages),"One process setting per stage")
+    ranks={"isolation":0,"drill":1,"mill_slot":2,"cutout_internal":3,"cutout_external":4}
+    order=[ranks.get(s.operation,-1) for s in job.stages]
+    require(-1 not in order and order==sorted(order) and order[-1]==4 and order.count(4)==1,
+            "Invalid CAM stage order")
+    tools=tuple(CuttingTool(f"virtual-{i}","Virtual preview tool",
+                "drill" if s.operation=="drill" else "end_mill",
+                s.diameter_mm,p.depth_mm) for i,(s,p) in enumerate(zip(job.stages,settings)))
+    bind_job_tools(job,ToolLibrary(tools),tuple(ToolSelection(t.tool_id,p) for t,p in zip(tools,settings)))
+    budget=sum(estimate_motion_budget(job,settings))
+    require(budget<=MAX_STREAM_EVENTS,
+            f"NC stream exceeds resource limit: {budget:,} / {MAX_STREAM_EVENTS:,} estimated events")
+    plans=[]
+    for s,p in zip(job.stages,settings):
+        validate_depth(s.operation,p.depth_mm,setup)
+        levels=depth_levels(p.depth_mm,p.max_stepdown_mm)
+        require(all(float(_number(z))<0 for z in levels),"Invalid rounded cutting depth")
+        require(float(_number(p.plunge_mm_min))>0 and
+                (p.feed_xy_mm_min is None or float(_number(p.feed_xy_mm_min))>0),"Invalid rounded feed")
+        paths=stage_paths(s,job)
+        require(paths==_source_paths(s,job),"Invalid source path metadata")
+        count=0
+        previous=paths[0][0]
+        for path in paths:
+            require(len(path)==1 if s.operation=="drill" else len(path)>=2,"Invalid source path")
+            for xy in path:
+                validate_xy(xy)
+                for value in xy:
+                    _number(value)
+                for value in frame.to_work(xy):
+                    _number(value)
+            edges=sum(a!=b for a,b in pairwise(path))
+            count+=len(levels)*(edges+2)+int(previous!=path[0])+(
+                len(levels)-1)*int(path[-1]!=path[0])
+            previous=path[-1]
+        plans.append((paths,levels,count))
+    return settings,plans,budget
+
+
+def _write_stage(stream,paths,levels,p,safe,frame,tick):
+    first=frame.to_work(paths[0][0])
+    stream.write("\n".join((HEADER,"G21","G90","G94",
+                            f"G0 Z{_number(safe)}",
+                            f"G0 X{_number(first[0])} Y{_number(first[1])}"))+"\n")
+    current=paths[0][0]
+    feedz=_number(p.plunge_mm_min)
+    feedxy=None if p.feed_xy_mm_min is None else _number(p.feed_xy_mm_min)
+    zsafe=_number(safe)
+    def xyword(xy):
+        x,y=frame.to_work(xy)
+        return f"X{_number(x)} Y{_number(y)}"
+    for path in paths:
+        for level in levels:
+            if current!=path[0]:
+                stream.write(f"G0 {xyword(path[0])}\n")
+                tick()
+            stream.write(f"G1 Z{_number(level)} F{feedz}\n")
+            tick()
+            current=path[0]
+            for xy in path[1:]:
+                if xy!=current:
+                    stream.write(f"G1 {xyword(xy)} F{feedxy}\n")
+                    tick()
+                    current=xy
+            stream.write(f"G0 Z{zsafe}\n")
+            tick()
+    stream.write(FOOTER+"\n")
+
+
+def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda:None):
+    """Independently reconstruct expected path order and parse actual disk words.
+
+    No writer helper, accumulated event list or in-memory NC text is used.
+    """
+    paths=_source_paths(stage,job)
+    def line():
+        raw=stream.readline(MAX_LINE+1)
+        require(bool(raw) and len(raw)<=MAX_LINE and raw.endswith("\n"),"Missing or oversized NC line")
+        return raw.rstrip("\r\n")
+    for expected in (HEADER,"G21","G90","G94"):
+        require(line()==expected,"Invalid NC envelope")
+    m=GRAMMAR[3][1].fullmatch(line())
+    require(m is not None,"Invalid initial Z")
+    safe,=_values(m)
+    m=GRAMMAR[0][1].fullmatch(line())
+    require(m is not None,"Invalid initial XY")
+    xy=_values(m)
+    canonical=(*paths[0][0],setup.safe_z_mm)
+    pos=(*xy,safe)
+    require(safe>0 and _near(pos,frame.xyz(canonical)),"NC initial coordinate mismatch")
+    lo=list(frame.to_work(paths[0][0]))
+    hi=lo[:]
+    source_collapsed=int(_collapsed((*previous_xy,setup.safe_z_mm),canonical))
+    collapsed=movements=0
+    def consume(kind,end,feed=None):
+        nonlocal pos,canonical,source_collapsed,collapsed,movements
+        target=frame.xyz(end)
+        require(_near(pos,frame.xyz(canonical)),"NC discontinuity")
+        raw=line()
+        expected_kind,pattern=next(item for item in GRAMMAR if item[0]==kind)
+        match=pattern.fullmatch(raw)
+        require(match is not None,"NC event mismatch")
+        vals=_values(match)
+        actual_feed=None
+        if kind=="rapid_xy":
+            require(pos[2]==safe,"Rapid below safe Z")
+            actual=(*vals,safe)
+        elif kind=="plunge":
+            z,actual_feed=vals
+            require(pos[2]==safe and z<0 and actual_feed>0,"Invalid plunge")
+            actual=(*pos[:2],z)
+        elif kind=="cut_xy":
+            x,y,actual_feed=vals
+            require(pos[2]<0 and actual_feed>0,"Invalid cutting move")
+            actual=(x,y,pos[2])
+        else:
+            z,=vals
+            require(pos[2]<0 and z==safe,"Invalid retract")
+            actual=(*pos[:2],z)
+        require(_near(actual,target),"NC coordinate mismatch")
+        require((actual_feed is None and feed is None) or
+                (actual_feed is not None and feed is not None and abs(actual_feed-feed)<=EPS),
+                "NC feed mismatch")
+        collapsed+=int(frame.xyz(canonical)!=target and pos==actual)
+        source_collapsed+=int(_collapsed(canonical,end))
+        for axis in (0,1):
+            lo[axis]=min(lo[axis],target[axis])
+            hi[axis]=max(hi[axis],target[axis])
+        canonical=end
+        pos=actual
+        movements+=1
+        tick()
+    n=ceil(p.depth_mm/p.max_stepdown_mm)
+    for path in paths:
+        for k in range(1,n+1):
+            z=-p.depth_mm if k==n else -p.depth_mm*(k/n)
+            entry=(*path[0],setup.safe_z_mm)
+            if canonical!=entry:
+                consume("rapid_xy",entry)
+            consume("plunge",(*path[0],z),p.plunge_mm_min)
+            for a,b in pairwise(path):
+                if a!=b:
+                    consume("cut_xy",(*b,z),p.feed_xy_mm_min)
+            consume("retract",(*path[-1],setup.safe_z_mm))
+    require(pos[2]==safe and line()==FOOTER and stream.read(1)=="","Invalid final NC envelope")
+    return dict(movements=movements,collapsed_moves=collapsed,bounds_xy=lo+hi),source_collapsed
+
+
+def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),progress=None):
+    if progress:
+        progress("Preparing NC streaming export")
+    settings,plans,budget=_prepare(job,setup,settings,start_xy,frame)
+    # Exact movement count for writing + readback; explicit initial positioning
+    # and envelope lines are intentionally not counted as path movements.
+    total=2*sum(plan[2] for plan in plans)
+    done=0
+    last=-1
+    phase=""
+    def tick():
+        nonlocal done,last
+        done+=1
+        percent=min(99,100*done//total)
+        if progress and percent!=last:
+            progress(f"NC progress {percent}% | {phase} ({done:,}/{total:,} movement checks)")
+            last=percent
+    root=Path(tempfile.mkdtemp(prefix=".pcb-nc-preview-",dir=directory))
+    final=root.with_name(root.name[1:])
+    manifest=[]
+    previous=start_xy
+    source_collapsed=0
+    stem=re.sub(r"[^A-Za-z0-9_-]+","_",job.project_name).strip("_")[:60] or "PCB"
+    try:
+        for i,(stage,p,(paths,levels,count)) in enumerate(zip(job.stages,settings,plans)):
+            name=f"{stem}_{job.copper_side}_{i+1:02d}_{stage.operation}_{stage.diameter_mm:g}mm.preview.nc"
+            target=root/name
+            phase=f"Writing stage {i+1}/{len(plans)}: {stage.operation}"
+            with target.open("w",encoding="ascii",newline="\n") as stream:
+                _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick)
+            phase=f"Validating stage {i+1}/{len(plans)}: {stage.operation}"
+            with target.open("r",encoding="ascii",newline="") as stream:
+                check,collapsed=verify_stream_stage(stream,job,stage,p,setup,frame,previous,tick)
+            require(check["movements"]==count,"NC movement count mismatch")
+            source_collapsed+=collapsed
+            previous=paths[-1][-1]
+            manifest.append(dict(file=name,operation=stage.operation,diameter_mm=stage.diameter_mm,
+                                 settings=asdict(p),**check))
+        require(done==total,"NC progress count mismatch")
+        (root/"README.txt").write_text(
+            "OFFLINE VISUALIZATION ONLY. DO NOT RUN THESE FILES ON A CNC.\n"
+            "Active G0/G1 moves are for offline viewers such as bCNC. No spindle or tool change.\n"
+            "Virtual tools, explicit work XY transform in manifest, no controller offset, no collision check.\n"
+            "Do not combine top and bottom jobs or use the values as machining recommendations.\n",encoding="utf-8")
+        (root/"manifest.json").write_text(json.dumps(dict(
+            manufacturing_ready=False,format="offline-stage-nc-preview",side=job.copper_side,
+            coordinate_system="work XY from canonical board XY",work_frame=asdict(frame),
+            cut_direction_reversed=frame.mirror!="none",virtual_tools=True,spindle_commands=False,
+            setup=asdict(setup),source_roundtrip_collapsed_moves=source_collapsed,
+            diagnostics=[asdict(d) for d in job.diagnostics],stages=manifest,
+            export_mode="streaming",estimated_event_upper_bound=budget,
+            stream_event_limit=MAX_STREAM_EVENTS),indent=2,allow_nan=False)+"\n",encoding="utf-8")
+        require(not final.exists(),"NC destination already exists")
+        os.rename(root,final)
+    except BaseException:
+        shutil.rmtree(root,ignore_errors=True)
+        raise
+    if progress:
+        progress("NC progress 100% | Export written and independently verified")
+    return final

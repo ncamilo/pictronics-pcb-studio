@@ -3,6 +3,7 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QFormLayout,QLabel,QDoubleSpi
     QSpinBox,QTableWidget,QDialogButtonBox,QHeaderView)
 from pcb_studio.domain.depth import DepthSetup, validate_depth
 from pcb_studio.infrastructure.cam.motion_preview import estimate_motion_budget, MAX_PREVIEW_EVENTS
+from pcb_studio.infrastructure.cam.nc_stream import MAX_STREAM_EVENTS
 from pcb_studio.domain.tools import ProcessSettings
 
 
@@ -89,9 +90,11 @@ class NcDialog(QDialog):
             counts=estimate_motion_budget(self.job,params)
             total=sum(counts)
             parts="; ".join(f"{s.operation}: {n:,}" for s,n in zip(self.job.stages,counts))
-            ok=total<=MAX_PREVIEW_EVENTS
-            self.budget_label.setText(f"Estimated event upper bound: {total:,} / {MAX_PREVIEW_EVENTS:,}. "
-                                      +parts+("" if ok else " | Exceeds limit; bounded export required."))
+            ok=total<=MAX_STREAM_EVENTS
+            mode=(" | Streaming disk export (above in-memory limit)." if total>MAX_PREVIEW_EVENTS
+                  else " | Streaming disk export.")
+            self.budget_label.setText(f"Estimated event upper bound: {total:,} / {MAX_STREAM_EVENTS:,}. "
+                                      +parts+(mode if ok else " | Exceeds streaming resource limit."))
         except ValueError as exc:
             ok=False
             self.budget_label.setText(f"Invalid settings: {exc}")
