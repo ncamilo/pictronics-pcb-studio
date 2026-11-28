@@ -33,7 +33,7 @@ def test_save_seeds_cache_and_reopen_without_parser_or_cam(window,tmp_path,local
     project=window.project
     path=tmp_path/"cache.pcbstudio.json"
     window.write_project(path)
-    assert len(list(local_cache.glob("*.cache")))==1
+    assert len(list(local_cache.glob("*.cache")))==2
     def fail(*a,**kw):
         raise AssertionError("Expensive operation should not run")
     monkeypatch.setattr(pf,"_import_verified",fail)
@@ -53,7 +53,7 @@ def test_cache_miss_corruption_and_setting_changes(window,tmp_path,local_cache):
     assert window.generate_cam(**SETTINGS)
     path=tmp_path/"project.pcbstudio.json"
     window.write_project(path)
-    cache=next(local_cache.glob("*.cache"))
+    cache=local_cache/(pc.cache_key(window.project.name,window.project_sources,pf.cam_settings(window.cam_geometry))+".cache")
     cache.write_bytes(b"truncated")
     assert window.read_project(path)
     assert "recalculated" in window.message.text()
@@ -116,3 +116,47 @@ def test_structurally_invalid_cache_is_rebuilt(window,tmp_path,local_cache):
     entry.write_bytes(sha256(entry.stem.encode()+payload).hexdigest().encode()+b"\n"+payload)
     assert window.read_project(path)
     assert "recalculated" in window.message.text()
+
+
+def test_direct_import_reuses_geometry(window,local_cache,monkeypatch):
+    assert load(window)
+    project=window.project
+    def fail(*a,**kw):
+        raise AssertionError("Parser must not run on import cache hit")
+    monkeypatch.setattr(pf,"_import_verified",fail)
+    assert load(window),window.message.text()
+    assert window.project==project
+
+
+def test_direct_import_invalidates_changed_bytes(window,tmp_path,local_cache,monkeypatch):
+    from test_desktop_import import ROOT
+    source=tmp_path/"bottom.gbr"
+    source.write_bytes((ROOT/"bottom.gbr").read_bytes())
+    assert load(window,bottom=str(source))
+    source.write_bytes(source.read_bytes()+b"\\n")
+    original=pf._import_verified
+    calls=[]
+    def count(*a,**kw):
+        calls.append(True)
+        return original(*a,**kw)
+    monkeypatch.setattr(pf,"_import_verified",count)
+    assert load(window,bottom=str(source))
+    assert len(calls)==1
+    assert load(window,bottom=str(source))
+    assert len(calls)==1
+
+
+def test_cam_miss_reuses_import_geometry(window,tmp_path,local_cache,monkeypatch):
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    path=tmp_path/"changed.pcbstudio.json"
+    window.write_project(path)
+    d=json.loads(path.read_text())
+    d["cam"]["tab_anchors"]=[]
+    path.write_text(json.dumps(d))
+    def fail(*a,**kw):
+        raise AssertionError("CAM settings must not invalidate imported geometry")
+    monkeypatch.setattr(pf,"_import_verified",fail)
+    assert window.read_project(path),window.message.text()
+    assert "recalculated" in window.message.text()
+    assert not window.cam_job.cutout.tab_gaps

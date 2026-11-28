@@ -76,7 +76,33 @@ def verify_sources(name,sources,*,progress=None):
 
 
 def import_sources(name,sources,*,progress=None):
-    return _import_verified(name,verify_sources(name,sources,progress=progress),progress=progress)
+    verified=verify_sources(name,sources,progress=progress)
+    return _import_with_cache(name,sources,verified,progress=progress)
+
+
+def _import_with_cache(name,sources,verified,*,progress=None):
+    """Reuse canonical imported geometry independently of CAM settings."""
+    key=None
+    if cache_directory() is not None:
+        try:
+            if progress:
+                progress("Checking local import cache")
+            key=cache_key(name,sources,None)
+            cached=read_cache(key)
+            if cached is not None:
+                project,job=cached
+                if project.name==name and job is None:
+                    if progress:
+                        progress("Local import cache hit — restoring geometry")
+                    return project
+        except (OSError,ValueError,TypeError,KeyError):
+            pass
+    if progress:
+        progress("Import cache miss — processing source geometry")
+    project=_import_verified(name,verified,progress=progress)
+    if key is not None:
+        write_cache(key,project,None)
+    return project
 
 
 def _import_verified(name,verified,*,progress=None):
@@ -199,7 +225,7 @@ def load_project(path,*,progress=None,with_cache_status=False):
     else:
         if progress:
             progress("Cache miss — importing original geometry")
-        project=_import_verified(d["name"],verified,progress=progress)
+        project=_import_with_cache(d["name"],d["sources"],verified,progress=progress)
         if settings is not None:
             cam,job=plan_geometry_job(project,progress=progress,**settings)
         if key is not None:
