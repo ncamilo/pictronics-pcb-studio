@@ -87,6 +87,7 @@ class IsolationVisual:
         self.visual=visual
         self.lod=lod
         self.key=None
+        self.uploaded_tolerance=None
         self.stats={}
 
     def update(self,view,scale,error):
@@ -96,8 +97,9 @@ class IsolationVisual:
         key=(t,selected)
         if key!=self.key:
             if len(edges):
-                if self.key is None or self.key[0]!=t:
+                if self.uploaded_tolerance!=t:
                     self.visual.set_data(pos=level.pos,connect=edges)
+                    self.uploaded_tolerance=t
                 else:
                     self.visual.set_data(connect=edges)
             self.visual.visible=bool(len(edges))

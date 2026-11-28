@@ -188,6 +188,8 @@ def make_board_canvas(batches,center,*,error=0.,optimize=True):
     view=canvas.central_widget.add_view()
     controllers=[]
     class LodCamera(scene.PanZoomCamera):
+        lod_callback=None
+
         def view_changed(self):
             super().view_changed()
             callback=getattr(self,"lod_callback",None)

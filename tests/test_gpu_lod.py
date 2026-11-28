@@ -50,3 +50,21 @@ def test_visual_reuses_buffers_and_updates_only_selection():
     c.update((20,20,21,21),10,0)
     assert not v.visible
     assert c.stats["submitted_segments"]==0
+
+
+def test_hidden_level_change_reuploads_correct_vertices():
+    p=tuple((cos(2*pi*i/8192),sin(2*pi*i/8192)) for i in range(8192))
+    b=_line_batch("isolation",(p+(p[0],),))
+    class Visual:
+        def __init__(self):
+            self.calls=[]
+        def set_data(self,**kw):
+            self.calls.append(kw)
+    v=Visual()
+    c=IsolationVisual(v,IsolationLOD(b.pos.astype(np.float32),b.indices))
+    c.update((-2,-2,2,2),1,0)
+    assert len(v.calls[-1]["pos"])<len(b.pos)
+    c.update((20,20,21,21),1000,0)
+    assert not v.visible
+    c.update((-2,-2,2,2),1000,0)
+    assert v.visible and len(v.calls[-1]["pos"])==len(b.pos)
