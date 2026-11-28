@@ -6,6 +6,8 @@ from importlib.metadata import version
 import json
 from math import isfinite
 import os
+import re
+import stat
 from pathlib import Path
 import sys
 import tempfile
@@ -20,15 +22,62 @@ MAX_TOTAL = 512 * 1024 * 1024
 CACHE_SCHEMA = 1
 
 
-def cache_directory():
-    if os.environ.get("PCB_STUDIO_DISABLE_CACHE") == "1":
-        return None
+def configured_cache_directory():
+    """Return the configured location, even when cache use is disabled."""
     override = os.environ.get("PCB_STUDIO_CACHE_DIR")
     if override:
         return Path(override)
     root = (os.environ.get("LOCALAPPDATA") if os.name == "nt"
             else os.environ.get("XDG_CACHE_HOME"))
     return (Path(root) if root else Path.home()/".cache")/"PictronicsPCBStudio"/"projects"
+
+
+def cache_directory():
+    return None if os.environ.get("PCB_STUDIO_DISABLE_CACHE") == "1" else configured_cache_directory()
+
+
+def _owned_entries(root):
+    """Only consider regular files matching the content-addressed cache name."""
+    for path in root.iterdir():
+        if re.fullmatch(r"[0-9a-f]{64}\.cache",path.name):
+            try:
+                info=path.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                yield path,info
+
+
+def cache_inventory():
+    root=configured_cache_directory()
+    try:
+        entries=list(_owned_entries(root))
+        return len(entries),sum(info.st_size for _,info in entries)
+    except FileNotFoundError:
+        return 0,0
+
+
+def clear_cache():
+    """Remove only recognized cache files; never recurse or delete the folder."""
+    root=configured_cache_directory()
+    removed=0
+    errors=[]
+    try:
+        entries=list(_owned_entries(root))
+    except FileNotFoundError:
+        return removed,tuple(errors)
+    except OSError as exc:
+        return removed,(str(exc),)
+    for path,_ in entries:
+        try:
+            if stat.S_ISREG(path.lstat().st_mode):
+                path.unlink()
+                removed+=1
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            errors.append(f"{path.name}: {exc}")
+    return removed,tuple(errors)
 
 
 @lru_cache(maxsize=1)
@@ -122,7 +171,7 @@ def _decoder(annotation):
 
 
 def _prune(root):
-    entries=sorted(((p.stat().st_mtime,p.stat().st_size,p) for p in root.glob("*.cache")),
+    entries=sorted(((info.st_mtime,info.st_size,p) for p,info in _owned_entries(root)),
                    key=lambda row:row[0])
     total=sum(size for _,size,_ in entries)
     for _,size,path in entries:

@@ -34,6 +34,8 @@ class StudioWindow(QWidget):
         self._task_apply=None
         self._task_name=''
         self._task_started=0.0
+        self._cam_cache_hits=0
+        self._cam_cache_misses=0
         self._task_timer=QTimer(self)
         self._task_timer.setInterval(200)
         self._task_timer.timeout.connect(self.update_task_clock)
@@ -189,6 +191,9 @@ class StudioWindow(QWidget):
         task_row.addWidget(self.task_status,1)
         task_row.addWidget(self.task_progress)
         task_row.addWidget(self.task_elapsed)
+        self.cache_manager=QPushButton("Cache Manager")
+        self.cache_manager.clicked.connect(self.open_cache_manager)
+        task_row.addWidget(self.cache_manager)
         layout.addLayout(task_row)
         self.refresh()
 
@@ -250,6 +255,12 @@ class StudioWindow(QWidget):
         self._task_apply=None
         worker.deleteLater()
         self.refresh()
+
+    def open_cache_manager(self):
+        if self.busy:
+            return
+        from pcb_studio.presentation.cache_dialog import CacheDialog
+        CacheDialog(self._cam_cache_hits,self._cam_cache_misses,self).exec()
 
     def closeEvent(self,event):
         if self.busy:
@@ -429,6 +440,10 @@ class StudioWindow(QWidget):
     def apply_cached_cam(self,result):
         cam,job,status,seconds=result
         self.apply_cam(cam,job)
+        if status=="CAM cache hit":
+            self._cam_cache_hits+=1
+        elif status.startswith("CAM cache "):
+            self._cam_cache_misses+=1
         self.message.setText(self.message.text()+f" | {status} | Worker {seconds:.2f} s")
 
     def apply_cam(self,result,job):
@@ -600,7 +615,7 @@ class StudioWindow(QWidget):
             self.board.update()
 
     def refresh(self,*_):
-        for button in (self.load,self.import_button,self.open_project_button):
+        for button in (self.load,self.import_button,self.open_project_button,self.cache_manager):
             button.setEnabled(not self.busy)
         self.save_project_button.setEnabled(not self.busy and bool(self.project_sources))
         self.work_setup.setEnabled(not self.busy and self.project is not None and self.project.outline is not None)

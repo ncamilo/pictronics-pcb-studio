@@ -298,3 +298,53 @@ def test_direct_cam_does_not_cache_rejected_plan(window,local_cache,monkeypatch)
     assert "CAM cache skipped" in window.message.text()
     assert not window.save_nc.isEnabled()
     assert len(list(local_cache.glob("*.cache")))==1
+
+
+def test_cache_inventory_clear_preserves_unrelated_files(tmp_path,local_cache,window):
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    count,size=pc.cache_inventory()
+    assert count==2 and size>0
+    unrelated=local_cache/"notes.cache"
+    unrelated.write_text("keep")
+    archive=local_cache/"project.pcbstudio.json"
+    archive.write_text("keep")
+    folder=local_cache/("a"*64+".cache")
+    folder.mkdir()
+    (folder/"keep").write_text("keep")
+    removed,errors=pc.clear_cache()
+    assert removed==2 and not errors
+    assert pc.cache_inventory()==(0,0)
+    assert unrelated.exists() and archive.exists() and (folder/"keep").exists()
+
+
+def test_cache_manager_session_stats_and_confirmation(window,local_cache,monkeypatch):
+    from pcb_studio.presentation.cache_dialog import CacheDialog
+    from PySide6.QtWidgets import QMessageBox
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    assert window.generate_cam(**SETTINGS)
+    dialog=CacheDialog(window._cam_cache_hits,window._cam_cache_misses,window)
+    assert "2 entries" in dialog.storage.text()
+    assert "1 hits / 1 misses" in dialog.stats.text()
+    assert "50.0%" in dialog.stats.text()
+    monkeypatch.setattr(QMessageBox,"question",lambda *a: QMessageBox.StandardButton.No)
+    dialog.confirm_clear()
+    assert pc.cache_inventory()[0]==2
+    monkeypatch.setattr(QMessageBox,"question",lambda *a: QMessageBox.StandardButton.Yes)
+    dialog.confirm_clear()
+    assert pc.cache_inventory()==(0,0)
+    assert "Removed 2" in dialog.notice.text()
+    assert window.cam_job is not None
+    dialog.close()
+
+
+def test_cache_manager_disabled_environment(local_cache,monkeypatch,window):
+    from pcb_studio.presentation.cache_dialog import CacheDialog
+    monkeypatch.setenv("PCB_STUDIO_DISABLE_CACHE","1")
+    dialog=CacheDialog(parent=window)
+    assert "disabled" in dialog.state.text()
+    assert dialog.path.text()==str(local_cache)
+    assert not dialog.clear_button.isEnabled()
+    assert not dialog.folder_button.isEnabled()
+    dialog.close()
