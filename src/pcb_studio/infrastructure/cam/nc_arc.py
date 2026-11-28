@@ -73,7 +73,12 @@ def read_arc(raw,path,first,frame,radius,context,feed):
         raise ValueError("Arc feed mismatch")
     found=[]
     for last in range(first+MIN_EDGES,min(len(path)-1,first+MAX_EDGES)+1):
-        if tuple(map(_rounded,frame.to_work(path[last])))!=(x,y):
+        px,py=frame.to_work(path[last])
+        # Cheap conservative prefilter. A six-decimal match must be
+        # within one grid quantum. Exact rounded equality remains required.
+        if abs(px-x)>0.000001 or abs(py-y)>0.000001:
+            continue
+        if (_rounded(px),_rounded(py))!=(x,y):
             continue
         span=_candidate(path,first,last,context[1])
         if span is None:

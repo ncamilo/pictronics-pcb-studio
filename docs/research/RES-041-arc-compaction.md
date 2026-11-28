@@ -44,3 +44,17 @@ limited to 256 edges. Strict disk readback recovers the covered source
 span from its endpoint and checks every skipped edge. The manifest and
 benchmark separately account for edges covered by arcs and merged lines.
 The ordinary linear G1 export is still the unchanged reference.
+
+## Profiling and indexed boundary distance
+
+Benchmark NC reports now include preflight, context construction, writing,
+independent readback and publication durations, plus clearance-call counts
+and elapsed time per operation. These nested times are not additive to
+the full writing/readback durations. Large polygon exterior/interior rings
+are split into contiguous 64-edge chunks and spatially indexed. Candidate
+chunks are still checked using exact GEOS line distance and the original
+clearance margin. Prepared polygon intersection/coverage tests are retained
+to handle interior points and holes. Small boundaries use the reference
+distance operation. No change to arc tolerance, path geometry, or the
+default linear exporter. Readback filters distant candidate endpoints before
+rounding but retains exact serialized matching and re-certification.

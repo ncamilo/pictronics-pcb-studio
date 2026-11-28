@@ -78,6 +78,13 @@ def test_benchmark_panel_archive(tmp_path):
     assert circular["movements"]<nc["movements"]
     assert sum(s["bytes"] for s in circular["files"])<sum(s["bytes"] for s in nc["files"])
     assert circular["max_arc_error_mm"]<=0.001
+    profile=circular["phase_profile"]
+    assert profile["clearance_calls"]>=2*circular["arc_commands"]
+    assert profile["clearance_seconds"]>=0
+    assert len(profile["stages"])==len(circular["files"])
+    assert all(s["write_seconds"]>=s["write_clearance_seconds"]>=0 and
+               s["readback_seconds"]>=s["readback_clearance_seconds"]>=0 for s in profile["stages"])
+    assert nc["phase_profile"]["clearance_calls"]==0
     print(json.dumps(fixed,indent=2))
 
 

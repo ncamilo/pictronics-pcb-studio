@@ -7,6 +7,7 @@ stages pass validation. No CNC execution or machine authorization.
 from dataclasses import asdict
 from itertools import pairwise
 from math import ceil
+from time import perf_counter
 import json
 import os
 from pathlib import Path
@@ -220,7 +221,9 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n
                         continue
                     raw=line()
                     if raw.startswith(("G2 ","G3 ")):
-                        require(pos[2]<0 and _near(pos,frame.xyz((*path[index],z))),"Invalid arc entry")
+                        require(pos[2]<0 and _near(pos,frame.xyz((*path[index],z))) and
+                                pos[:2]==tuple(float(_number(v)) for v in frame.to_work(path[index])),
+                                "Invalid arc entry")
                         last,check=read_arc(raw,path,index,frame,stage.diameter_mm/2,arc,p.feed_xy_mm_min)
                         # Bounds enclose the original chords plus certified deviation.
                         for k in range(index,last+1):
@@ -267,12 +270,23 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n
 
 
 def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),progress=None,
-                  arc_project=None,arc_tolerance=0.001):
+                  arc_project=None,arc_tolerance=0.001,profile=None):
+    started=perf_counter()
+    if profile is not None:
+        profile.clear()
+        profile.update(stages=[],clearance_calls=0,clearance_seconds=0.0)
     if progress:
         progress("Preparing NC streaming export")
     settings,plans,budget=_prepare(job,setup,settings,start_xy,frame)
+    if profile is not None:
+        profile["preflight_seconds"]=perf_counter()-started
+    phase_start=perf_counter()
     from pcb_studio.infrastructure.cam.nc_arc import arc_context
     context=arc_context(job,arc_project,arc_tolerance) if arc_project is not None else None
+    if profile is not None:
+        profile["context_seconds"]=perf_counter()-phase_start
+        if context:
+            context[0].metrics=profile
     # Exact movement count for writing + readback; explicit initial positioning
     # and envelope lines are intentionally not counted as path movements.
     total=2*sum(plan[2] for plan in plans)
@@ -298,14 +312,27 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             target=root/name
             arc=context if stage.operation=="isolation" else None
             phase=f"Writing stage {i+1}/{len(plans)}: {stage.operation}"
+            phase_start=perf_counter()
+            before=(profile["clearance_calls"],profile["clearance_seconds"]) if profile is not None else (0,0.0)
             with target.open("w",encoding="ascii",newline="\n") as stream:
                 if arc:
                     _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick,arc=arc,radius=stage.diameter_mm/2)
                 else:
                     _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick)
+            if profile is not None:
+                row=dict(operation=stage.operation,write_seconds=perf_counter()-phase_start,
+                         write_clearance_calls=profile["clearance_calls"]-before[0],
+                         write_clearance_seconds=profile["clearance_seconds"]-before[1])
+                before=(profile["clearance_calls"],profile["clearance_seconds"])
+            phase_start=perf_counter()
             phase=f"Validating stage {i+1}/{len(plans)}: {stage.operation}"
             with target.open("r",encoding="ascii",newline="") as stream:
                 check,collapsed=verify_stream_stage(stream,job,stage,p,setup,frame,previous,tick,arc=arc)
+            if profile is not None:
+                row.update(readback_seconds=perf_counter()-phase_start,
+                           readback_clearance_calls=profile["clearance_calls"]-before[0],
+                           readback_clearance_seconds=profile["clearance_seconds"]-before[1])
+                profile["stages"].append(row)
             restored=(check["movements"]+check.get("source_edges_in_arcs",0)-check.get("arc_commands",0)
                       +check.get("source_edges_in_merged_lines",0)-check.get("merged_line_commands",0))
             require(restored==count,"NC movement count mismatch")
@@ -313,6 +340,7 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             previous=paths[-1][-1]
             manifest.append(dict(file=name,operation=stage.operation,diameter_mm=stage.diameter_mm,
                                  settings=asdict(p),**check))
+        phase_start=perf_counter()
         require(done==total,"NC progress count mismatch")
         (root/"README.txt").write_text(
             "OFFLINE VISUALIZATION ONLY. DO NOT RUN THESE FILES ON A CNC.\n" + ("Experimental G0/G1/G2/G3 moves for offline viewers only. No spindle or tool change.\n" if context else
@@ -331,6 +359,9 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             stream_event_limit=MAX_STREAM_EVENTS),indent=2,allow_nan=False)+"\n",encoding="utf-8")
         require(not final.exists(),"NC destination already exists")
         os.rename(root,final)
+        if profile is not None:
+            profile["publish_seconds"]=perf_counter()-phase_start
+            profile["total_seconds"]=perf_counter()-started
     except BaseException:
         shutil.rmtree(root,ignore_errors=True)
         raise

@@ -10,6 +10,7 @@ from math import atan2, hypot, isfinite, pi, ulp
 from time import perf_counter
 
 from shapely.geometry import LineString, box
+from shapely.prepared import prep
 from shapely.strtree import STRtree
 from pcb_studio.domain.work_frame import WorkFrame
 from pcb_studio.infrastructure.cam.arc_study import arc_bound, fit_spans, _settings
@@ -90,6 +91,38 @@ def quantized_bound(path,span,frame,tolerance=0.001):
     return ArcCheck("accepted",bound,mismatch,cw)
 
 
+BOUNDARY_CHUNK_EDGES=64
+INDEX_MIN_VERTICES=256
+
+
+class _BoundaryDistance:
+    """Index complete ring segments, including holes and chunk seams.
+
+    For large boundaries, use exact GEOS distance on nearby line chunks
+    rather than a full scan of the polygon boundary for every arc.
+    Small boundaries retain the original distance operation.
+    """
+    def __init__(self,polygon):
+        self.boundary=polygon.boundary
+        rings=(polygon.exterior,*polygon.interiors)
+        self.tree=None
+        if sum(len(r.coords) for r in rings)>=INDEX_MIN_VERTICES:
+            chunks=[]
+            for ring in rings:
+                coords=list(ring.coords)
+                for start in range(0,len(coords)-1,BOUNDARY_CHUNK_EDGES):
+                    chunks.append(LineString(coords[start:start+BOUNDARY_CHUNK_EDGES+1]))
+            self.tree=STRtree(chunks)
+
+    def within(self,line,margin,envelope):
+        if self.tree is None:
+            return line.distance(self.boundary)<=margin
+        # Expanded bounding box is only a candidate filter; use the same
+        # GEOS distance comparison as the reference for every nearby chunk.
+        return any(line.distance(self.tree.geometries[int(i)])<=margin
+                   for i in self.tree.query(envelope))
+
+
 class SweepCheck:
     """Spatially indexed sufficient clearance test, not a buffer approximation.
 
@@ -105,9 +138,23 @@ class SweepCheck:
             raise ValueError("Copper outside board material")
         self.copper_tree=STRtree(self.copper)
         self.board_tree=STRtree(self.boards)
-        self.boundaries=[p.boundary for p in self.boards]
+        self.boundaries=[_BoundaryDistance(p) for p in self.boards]
+        self.copper_boundaries=[_BoundaryDistance(p) for p in self.copper]
+        self.prepared_copper=[prep(p) for p in self.copper]
+        self.prepared_boards=[prep(p) for p in self.boards]
+        self.metrics=None
 
     def reason(self,path,span,radius,error):
+        if self.metrics is None:
+            return self._reason(path,span,radius,error)
+        start=perf_counter()
+        try:
+            return self._reason(path,span,radius,error)
+        finally:
+            self.metrics["clearance_calls"]+=1
+            self.metrics["clearance_seconds"]+=perf_counter()-start
+
+    def _reason(self,path,span,radius,error):
         if not isfinite(radius) or radius<=0 or not isfinite(error) or error<0:
             raise ValueError("Invalid sweep parameters")
         line=LineString(path[span.first:span.last+1])
@@ -116,11 +163,17 @@ class SweepCheck:
         margin=radius+error+guard
         envelope=box(x0-margin,y0-margin,x1+margin,y1+margin)
         for i in self.copper_tree.query(envelope):
-            if line.distance(self.copper[int(i)])<=margin:
+            i=int(i)
+            boundary=self.copper_boundaries[i]
+            if boundary.tree is None:
+                if line.distance(self.copper[i])<=margin:
+                    return "copper_clearance"
+            elif (self.prepared_copper[i].intersects(line) or
+                  boundary.within(line,margin,envelope)):
                 return "copper_clearance"
         for i in self.board_tree.query(line):
             i=int(i)
-            if self.boards[i].covers(line) and line.distance(self.boundaries[i])>margin:
+            if self.prepared_boards[i].covers(line) and not self.boundaries[i].within(line,margin,envelope):
                 return "accepted"
         return "board_clearance"
 

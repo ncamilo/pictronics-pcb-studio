@@ -97,17 +97,18 @@ def benchmark_nc(job,cam,record,*,measure_memory=False,progress=None,arc_project
         if measure_memory:
             tracemalloc.start()
         start=perf_counter()
+        profile={}
         try:
             folder=export_stream(temp,job,setup,settings,
                                  start_xy=tuple(cam["stock_bounds"][:2]),frame=frame,progress=progress,
-                                 arc_project=arc_project,arc_tolerance=arc_tolerance)
+                                 arc_project=arc_project,arc_tolerance=arc_tolerance,profile=profile)
             seconds=perf_counter()-start
             peak=tracemalloc.get_traced_memory()[1] if measure_memory else None
         finally:
             if measure_memory:
                 tracemalloc.stop()
         manifest=json.loads((folder/"manifest.json").read_text())
-        return dict(seconds=seconds,python_peak_bytes=peak,
+        return dict(seconds=seconds,phase_profile=profile,python_peak_bytes=peak,
                     memory_tracing_enabled=measure_memory,manufacturing_ready=False,
                     export_mode=manifest["export_mode"],
                     interpolation=manifest.get("interpolation","linear"),
