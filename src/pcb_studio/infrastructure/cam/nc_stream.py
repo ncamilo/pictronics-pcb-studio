@@ -47,7 +47,7 @@ def _collapsed(a,b):
         tuple(float(_number(v)) for v in a)==tuple(float(_number(v)) for v in b))
 
 
-def _prepare(job,setup,settings,start_xy,frame):
+def _prepare(job,setup,settings,start_xy,frame,*,vectorized=True):
     require(isinstance(frame,WorkFrame) and isinstance(setup,DepthSetup),"Invalid frame or depth setup")
     validate_xy(start_xy)
     for v in (*start_xy,setup.safe_z_mm):
@@ -83,13 +83,18 @@ def _prepare(job,setup,settings,start_xy,frame):
         previous=paths[0][0]
         for path in paths:
             require(len(path)==1 if s.operation=="drill" else len(path)>=2,"Invalid source path")
-            for xy in path:
-                validate_xy(xy)
-                for value in xy:
-                    _number(value)
-                for value in frame.to_work(xy):
-                    _number(value)
-            edges=sum(a!=b for a,b in pairwise(path))
+            edges=None
+            if vectorized and len(path)>=32:
+                from pcb_studio.infrastructure.cam.nc_vector import preflight
+                edges=preflight(path,frame)
+            if edges is None:
+                for xy in path:
+                    validate_xy(xy)
+                    for value in xy:
+                        _number(value)
+                    for value in frame.to_work(xy):
+                        _number(value)
+                edges=sum(a!=b for a,b in pairwise(path))
             count+=len(levels)*(edges+2)+int(previous!=path[0])+(
                 len(levels)-1)*int(path[-1]!=path[0])
             previous=path[-1]
@@ -136,7 +141,7 @@ def _write_stage(stream,paths,levels,p,safe,frame,tick,*,arc=None,radius=None,ar
     stream.write(FOOTER+"\n")
 
 
-def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n=1:None,*,arc=None):
+def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n=1:None,*,arc=None,vectorized=True):
     """Independently reconstruct expected path order and parse actual disk words.
 
     No writer helper, accumulated event list or in-memory NC text is used.
@@ -205,6 +210,10 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n
         tick(covered)
     n=ceil(p.depth_mm/p.max_stepdown_mm)
     for path in paths:
+        workspace=None
+        if arc and vectorized:
+            from pcb_studio.infrastructure.cam.nc_vector import readback_workspace
+            workspace=readback_workspace(path,frame)
         for k in range(1,n+1):
             z=-p.depth_mm if k==n else -p.depth_mm*(k/n)
             entry=(*path[0],setup.safe_z_mm)
@@ -226,15 +235,23 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n
                         require(pos[2]<0 and _near(pos,frame.xyz((*path[index],z))) and
                                 pos[:2]==tuple(float(_number(v)) for v in frame.to_work(path[index])),
                                 "Invalid arc entry")
-                        last,check=read_arc(raw,path,index,frame,stage.diameter_mm/2,arc,p.feed_xy_mm_min)
+                        last,check=read_arc(raw,path,index,frame,stage.diameter_mm/2,arc,p.feed_xy_mm_min,
+                                            workspace=workspace)
                         # Bounds enclose the original chords plus certified deviation.
-                        for k in range(index,last+1):
-                            target=frame.to_work(path[k])
+                        if workspace is not None:
+                            low,high,count=workspace.span_summary(index,last,check.error_mm)
                             for axis in (0,1):
-                                lo[axis]=min(lo[axis],target[axis]-check.error_mm)
-                                hi[axis]=max(hi[axis],target[axis]+check.error_mm)
-                            if k>index:
-                                source_collapsed+=int(_collapsed((*path[k-1],z),(*path[k],z)))
+                                lo[axis]=min(lo[axis],low[axis])
+                                hi[axis]=max(hi[axis],high[axis])
+                            source_collapsed+=count
+                        else:
+                            for k in range(index,last+1):
+                                target=frame.to_work(path[k])
+                                for axis in (0,1):
+                                    lo[axis]=min(lo[axis],target[axis]-check.error_mm)
+                                    hi[axis]=max(hi[axis],target[axis]+check.error_mm)
+                                if k>index:
+                                    source_collapsed+=int(_collapsed((*path[k-1],z),(*path[k],z)))
                         canonical=(*path[last],z)
                         pos=(*map(lambda v:float(_number(v)),frame.to_work(path[last])),pos[2])
                         arcs+=1
@@ -272,14 +289,15 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n
 
 
 def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),progress=None,
-                  arc_project=None,arc_tolerance=0.001,profile=None):
+                  arc_project=None,arc_tolerance=0.001,profile=None,vectorized=True):
     started=perf_counter()
     if profile is not None:
         profile.clear()
-        profile.update(stages=[],clearance_calls=0,clearance_seconds=0.0)
+        profile.update(stages=[],clearance_calls=0,clearance_seconds=0.0,
+                       vectorized=vectorized)
     if progress:
         progress("Preparing NC streaming export")
-    settings,plans,budget=_prepare(job,setup,settings,start_xy,frame)
+    settings,plans,budget=_prepare(job,setup,settings,start_xy,frame,vectorized=vectorized)
     if profile is not None:
         profile["preflight_seconds"]=perf_counter()-started
     phase_start=perf_counter()
@@ -340,7 +358,8 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             phase_start=perf_counter()
             phase=f"Validating stage {i+1}/{len(plans)}: {stage.operation}"
             with target.open("r",encoding="ascii",newline="") as stream:
-                check,collapsed=verify_stream_stage(stream,job,stage,p,setup,frame,previous,tick,arc=arc)
+                check,collapsed=verify_stream_stage(stream,job,stage,p,setup,frame,previous,tick,arc=arc,
+                                                       vectorized=vectorized)
             if profile is not None:
                 row.update(readback_seconds=perf_counter()-phase_start,
                            readback_clearance_calls=profile["clearance_calls"]-before[0],

@@ -38,3 +38,17 @@ def test_arc_encoder_compacts_straight_runs_without_crossing_arc():
     context=(SweepCheck(box(3,3,3.5,3.5),box(0,0,5,5)),0.001)
     assert list(encode_path(path,WorkFrame(),0.075,context,"100.000000"))==[
         ("G1 X2.000000 Y2.000000 F100.000000",8)]
+
+
+
+def test_vectorized_endpoint_search_preserves_corruption_checks():
+    from pcb_studio.infrastructure.cam.nc_vector import PathReadback
+    path=tuple((2+0.5*cos(pi*k/256),2+0.5*sin(pi*k/256)) for k in range(129))
+    frame=WorkFrame((0.123456789,0.3456789),"x")
+    context=(SweepCheck(box(1,1,1.5,1.5),box(0,0,5,5)),0.001)
+    [(word,count)]=list(encode_path(path,frame,0.075,context,"100.000000"))
+    workspace=PathReadback(path,frame)
+    assert read_arc(word,path,0,frame,0.075,context,100,workspace=workspace)==read_arc(
+        word,path,0,frame,0.075,context,100)
+    with pytest.raises(ValueError):
+        read_arc(word.replace("G2 ","G3 "),path,0,frame,0.075,context,100,workspace=workspace)

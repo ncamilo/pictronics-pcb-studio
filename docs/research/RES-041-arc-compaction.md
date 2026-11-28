@@ -71,3 +71,13 @@ parse the actual disk file and repeat the rounded geometry and clearance
 checks. Invalid hits are evicted and the export fails closed. No cached
 certificate can bypass verification. --nc-arc-repeat measures cold/warm
 exports and compares SHA-256 for every NC file.
+
+## Bounded NumPy readback workspace
+
+The independent verifier prepares float64 work coordinates per path (up to
+262,144 vertices). Endpoint search, conservative bounding boxes and the
+near-coincident edge filter use array operations. Exact serialized matching,
+rare collapsed-edge checks, circular certificates and GEOS clearance are
+unchanged. Larger paths fall back to scalar readback; preflight is chunked.
+The scalar reference is available using vectorized=False on export_stream.
+No float32 or approximate coordinate rounding enters NC verification.

@@ -283,3 +283,19 @@ def test_compact_cache_warm_feed_change_and_invalid_hit(window,tmp_path,monkeypa
         export_stream(tmp_path,job,SETUP,PARAMS,profile=profile,**options)
     assert not entry.exists()
     assert set(tmp_path.iterdir())==before
+
+
+
+@pytest.mark.parametrize("mirror",["none","x","y"])
+def test_vectorized_nc_matches_scalar_reference(window,tmp_path,monkeypatch,mirror):
+    from pcb_studio.domain.work_frame import WorkFrame
+    from pcb_studio.infrastructure.cam.nc_stream import export_stream
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    monkeypatch.setenv("PCB_STUDIO_DISABLE_CACHE","1")
+    options=dict(start_xy=(-3,-3),frame=WorkFrame((0.123456789,-0.3456789),mirror),
+                 arc_project=window.project)
+    scalar=export_stream(tmp_path,window.cam_job,SETUP,PARAMS,vectorized=False,**options)
+    vector=export_stream(tmp_path,window.cam_job,SETUP,PARAMS,vectorized=True,**options)
+    assert {p.name:p.read_bytes() for p in scalar.iterdir()}=={
+        p.name:p.read_bytes() for p in vector.iterdir()}

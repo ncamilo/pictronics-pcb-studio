@@ -56,7 +56,7 @@ def encode_path(path,frame,radius,context,feed):
     yield from lines(first,len(path)-1)
 
 
-def read_arc(raw,path,first,frame,radius,context,feed):
+def read_arc(raw,path,first,frame,radius,context,feed,*,workspace=None):
     """Parse disk words, independently locate the covered source span.
 
     Never trusts writer span metadata or its accepted command count. Each
@@ -72,7 +72,9 @@ def read_arc(raw,path,first,frame,radius,context,feed):
     if f!=_rounded(feed) or f<=0:
         raise ValueError("Arc feed mismatch")
     found=[]
-    for last in range(first+MIN_EDGES,min(len(path)-1,first+MAX_EDGES)+1):
+    low,high=first+MIN_EDGES,min(len(path)-1,first+MAX_EDGES)
+    indices=(workspace.endpoints(low,high,x,y) if workspace is not None else range(low,high+1))
+    for last in indices:
         px,py=frame.to_work(path[last])
         # Cheap conservative prefilter. A six-decimal match must be
         # within one grid quantum. Exact rounded equality remains required.
