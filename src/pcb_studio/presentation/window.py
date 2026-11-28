@@ -134,8 +134,8 @@ class StudioWindow(QWidget):
         self.work_setup.clicked.connect(self.open_work_frame)
         self.pick_zero=QPushButton("Pick XY zero")
         self.pick_zero.setCheckable(True)
-        self.pick_zero.toggled.connect(self.cpu_for_inspection)
         self.pick_zero.toggled.connect(self.board.set_pick_origin)
+        self.pick_zero.toggled.connect(self.update_gpu_inspection)
         self.board.origin_picked.connect(self.pick_work_origin)
         self.board.origin_cancelled.connect(lambda:self.pick_zero.setChecked(False))
         self.pick_zero.setToolTip('Click near a board or stock corner/center to snap; Shift+click for free selection; right click cancels')
@@ -155,9 +155,10 @@ class StudioWindow(QWidget):
         self.grid=QCheckBox("Grid")
         self.grid.setChecked(True)
         self.grid.toggled.connect(self.board.set_grid)
+        self.grid.toggled.connect(self.update_gpu_inspection)
         self.measure=QCheckBox("Measure")
-        self.measure.toggled.connect(self.cpu_for_inspection)
         self.measure.toggled.connect(self.board.set_measure)
+        self.measure.toggled.connect(self.update_gpu_inspection)
         self.cursor=QLabel("Cursor: —")
         self.measurement=QLabel("Measurement: —")
         self.board.cursor_changed.connect(self.cursor.setText)
@@ -302,10 +303,9 @@ class StudioWindow(QWidget):
         else:
             self.board.fit_view()
 
-    def cpu_for_inspection(self,checked):
-        if checked and self._gpu_view is not None:
-            self.leave_gpu_view()
-            self.message.setText("QPainter active for measurement and origin selection.")
+    def update_gpu_inspection(self,*_):
+        if self._gpu_view is not None:
+            self._gpu_view.inspection.refresh()
 
     def leave_gpu_view(self):
         view=self._gpu_view
@@ -328,21 +328,20 @@ class StudioWindow(QWidget):
         if self.busy or self.project is None or self.cam_geometry is None:
             self.leave_gpu_view()
             return
-        self.pick_zero.setChecked(False)
-        self.measure.setChecked(False)
         from pcb_studio.presentation.embedded_gpu import EmbeddedGPUView
         try:
             self._gpu_view=EmbeddedGPUView(self.views,self.project,self.cam_geometry,
-                                           self.work_frame,self.board.hidden_layers)
+                                           self.work_frame,self.board.hidden_layers,
+                                           board=self.board)
         except Exception as exc:
             self.leave_gpu_view()
             self.message.setText(f"OpenGL unavailable: {exc}. QPainter remains active.")
             return
         self.gpu_mode.setText("Return to QPainter")
-        self.grid.setEnabled(False)
-        self.cursor.setText("OpenGL: navigation only")
-        self.measurement.setText("Measurement: use QPainter")
-        self.message.setText("Experimental embedded OpenGL | OFFLINE ONLY | QPainter for precise inspection")
+        self.grid.setEnabled(True)
+        self.cursor.setText("Work X —  Y —")
+        self.update_gpu_inspection()
+        self.message.setText("Experimental embedded OpenGL | OFFLINE ONLY")
 
     def sync_gpu_view(self):
         if self._gpu_view is not None:
@@ -490,8 +489,8 @@ class StudioWindow(QWidget):
         self.sync_gpu_view()
 
     def pick_work_origin(self,xy):
-        self.set_work_frame(WorkFrame(tuple(xy),self.work_frame.mirror))
         self.pick_zero.setChecked(False)
+        self.set_work_frame(WorkFrame(tuple(xy),self.work_frame.mirror))
         self.message.setText("Selected point is work X0 Y0 | View refitted | Re-export JSON and NC")
 
     def open_work_frame(self):

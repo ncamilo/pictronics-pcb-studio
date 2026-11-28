@@ -90,3 +90,14 @@ Python/Qt context failures restore the CPU view, but a native driver crash
 inside the embedded process cannot be caught. The native Xvfb/Mesa
 integration test exercises switching, fit, visibility, work frame, and
 inspection fallback. No hardware GPU or manufacturing validation is implied.
+
+## Native OpenGL inspection
+The embedded view now shares BoardWidget's canonical origin snap and
+measurement state. A float64 inverse camera mapping returns work/source
+coordinates without reading rounded GPU vertex buffers. The same ten
+logical pixel snap radius, Shift free selection and right-click cancel
+are supported. Grid and work axes are view-dependent GL line visuals;
+measurement and snap markers are overlays. The existing status labels
+report coordinates and distance. Origin changes refit/rebuild the scene
+outside the native input event. Grid text labels and exact visual parity
+with QPainter remain pending. Native driver crash isolation is unchanged.

@@ -5,7 +5,7 @@ from pcb_studio.presentation.gpu_board import prepare_board,make_board_canvas
 
 
 class EmbeddedGPUView:
-    def __init__(self,stack,project,cam,frame,hidden):
+    def __init__(self,stack,project,cam,frame,hidden,*,board):
         if find_spec("vispy") is None:
             raise RuntimeError('install optional dependencies with pip install -e ".[gpu]"')
         if QApplication.platformName() in ("offscreen","minimal"):
@@ -13,6 +13,7 @@ class EmbeddedGPUView:
         self.stack=stack
         self.canvas=None
         self.native=None
+        self.inspection=None
         self.frame=frame
         self.hidden=frozenset(hidden)
         self.batches,self.center,self.error=prepare_board(project,cam,frame,hidden)
@@ -31,6 +32,13 @@ class EmbeddedGPUView:
                 raise RuntimeError("OpenGL framebuffer capture failed")
             r=self.view.camera.rect
             self.fit_rect=(r.left,r.bottom,r.width,r.height)
+            # Match the CPU fit bounds, including the work origin and stock.
+            if board.viewport is not None:
+                a,b,c,d=board.viewport.bounds
+                self.fit_rect=(a-float(self.center[0]),b-float(self.center[1]),c-a,d-b)
+            from pcb_studio.presentation.gpu_inspection import GPUInspection
+            self.inspection=GPUInspection(self,board)
+            self.fit()
         except Exception:
             self.close()
             raise
@@ -41,6 +49,9 @@ class EmbeddedGPUView:
 
     def close(self):
         canvas,native=self.canvas,self.native
+        if self.inspection is not None:
+            self.inspection.close()
+            self.inspection=None
         self.canvas=self.native=None
         if native is not None:
             self.stack.removeWidget(native)

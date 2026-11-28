@@ -102,7 +102,9 @@ class BoardWidget(QWidget):
         return self.viewport.world((pixel.x(),pixel.y()),self.plot_rect())
 
     def origin_candidate(self,pixel,free=False):
-        xy=self.world_at(pixel)
+        return self.snap_origin(self.world_at(pixel),10/self.viewport.scale(self.plot_rect()),free)
+
+    def snap_origin(self,xy,tolerance,free=False):
         if free:
             return xy
         candidates=[]
@@ -116,7 +118,7 @@ class BoardWidget(QWidget):
         if self.cam:
             candidates.extend(reference_points(self.cam["stock_bounds"]))
         # Object references have priority, as in FlatCAM; free click otherwise.
-        return snap_reference(xy,candidates,10/self.viewport.scale(self.plot_rect()))
+        return snap_reference(xy,candidates,tolerance)
 
     def set_cam(self,data):
         self.cam=data
