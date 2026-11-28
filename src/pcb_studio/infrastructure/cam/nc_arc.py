@@ -1,0 +1,81 @@
+"""Experimental arc serialization and strict source-span readback.
+
+Only XY isolation arcs in an offline preview. G17 and incremental I/J
+are explicit. The rounded mathematical model is not controller validation.
+"""
+import re
+from pcb_studio.infrastructure.cam.arc_study import fit_spans, _candidate, MIN_EDGES, MAX_EDGES, _settings
+from pcb_studio.infrastructure.cam.arc_validation import (quantized_bound,SweepCheck,
+    _rounded,geometry_from_copper,geometry_from_outline)
+from pcb_studio.infrastructure.cam.gcode_readback import NUM, _values
+
+ARC_WORD=re.compile(r"G([23]) X"+NUM+r" Y"+NUM+r" I"+NUM+r" J"+NUM+r" F"+NUM)
+ARC_MODES=("G17","G91.1")
+
+
+def arc_context(job,project,tolerance):
+    _settings(tolerance)
+    layers=[p for p in project.copper if p.side==job.copper_side]
+    if project.name!=job.project_name or len(layers)!=1 or project.outline is None:
+        raise ValueError("Project/job geometry mismatch")
+    return SweepCheck(geometry_from_copper(layers[0]),geometry_from_outline(project.outline)),tolerance
+
+
+def _check(path,span,frame,radius,context):
+    sweep,tolerance=context
+    check=quantized_bound(path,span,frame,tolerance)
+    if check.reason=="accepted" and sweep.reason(path,span,radius,check.error_mm)=="accepted":
+        return check
+    return None
+
+
+def _words(path,span,frame,check):
+    a=frame.to_work(path[span.first])
+    b=frame.to_work(path[span.last])
+    c=frame.to_work(span.center)
+    return (2 if check.clockwise else 3,*map(_rounded,b),
+            _rounded(c[0]-a[0]),_rounded(c[1]-a[1]))
+
+
+def encode_path(path,frame,radius,context,feed):
+    """Yield text and number of covered nonduplicate source edges."""
+    for span in fit_spans(path,context[1]):
+        check=_check(path,span,frame,radius,context) if span.center is not None else None
+        if check is not None:
+            g,x,y,i,j=_words(path,span,frame,check)
+            yield f"G{g} X{x:.6f} Y{y:.6f} I{i:.6f} J{j:.6f} F{feed}",span.last-span.first
+        else:
+            for k in range(span.first+1,span.last+1):
+                if path[k-1]!=path[k]:
+                    x,y=frame.to_work(path[k])
+                    yield f"G1 X{x:.6f} Y{y:.6f} F{feed}",1
+
+
+def read_arc(raw,path,first,frame,radius,context,feed):
+    """Parse disk words, independently locate the covered source span.
+
+    Never trusts writer span metadata or its accepted command count. Each
+    candidate must independently reproduce the parsed center, direction,
+    endpoint and feed and pass rounded geometry and tool envelope checks.
+    """
+    match=ARC_WORD.fullmatch(raw)
+    if match is None:
+        raise ValueError("Invalid arc word")
+    g=int(match[1])
+    x,y,i,j,f=_values(re.fullmatch(NUM+r" "+NUM+r" "+NUM+r" "+NUM+r" "+NUM,
+                                  " ".join(match.groups()[1:])))
+    if f!=_rounded(feed) or f<=0:
+        raise ValueError("Arc feed mismatch")
+    found=[]
+    for last in range(first+MIN_EDGES,min(len(path)-1,first+MAX_EDGES)+1):
+        if tuple(map(_rounded,frame.to_work(path[last])))!=(x,y):
+            continue
+        span=_candidate(path,first,last,context[1])
+        if span is None:
+            continue
+        check=_check(path,span,frame,radius,context)
+        if check is not None and _words(path,span,frame,check)==(g,x,y,i,j):
+            found.append((last,check))
+    if len(found)!=1:
+        raise ValueError("Arc does not uniquely match a certified source span")
+    return found[0]

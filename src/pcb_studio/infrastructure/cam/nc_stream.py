@@ -96,9 +96,10 @@ def _prepare(job,setup,settings,start_xy,frame):
     return settings,plans,budget
 
 
-def _write_stage(stream,paths,levels,p,safe,frame,tick):
+def _write_stage(stream,paths,levels,p,safe,frame,tick,*,arc=None,radius=None):
+    from pcb_studio.infrastructure.cam.nc_arc import ARC_MODES,encode_path
     first=frame.to_work(paths[0][0])
-    stream.write("\n".join((HEADER,"G21","G90","G94",
+    stream.write("\n".join((HEADER,"G21","G90","G94",*(ARC_MODES if arc else ()),
                             f"G0 Z{_number(safe)}",
                             f"G0 X{_number(first[0])} Y{_number(first[1])}"))+"\n")
     current=paths[0][0]
@@ -116,27 +117,34 @@ def _write_stage(stream,paths,levels,p,safe,frame,tick):
             stream.write(f"G1 Z{_number(level)} F{feedz}\n")
             tick()
             current=path[0]
-            for _,xy in pairwise(path):
-                if xy!=current:
-                    stream.write(f"G1 {xyword(xy)} F{feedxy}\n")
-                    tick()
-                    current=xy
+            if arc:
+                for word,covered in encode_path(path,frame,radius,arc,feedxy):
+                    stream.write(word+"\n")
+                    tick(covered)
+                current=path[-1]
+            else:
+                for _,xy in pairwise(path):
+                    if xy!=current:
+                        stream.write(f"G1 {xyword(xy)} F{feedxy}\n")
+                        tick()
+                        current=xy
             stream.write(f"G0 Z{zsafe}\n")
             tick()
     stream.write(FOOTER+"\n")
 
 
-def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda:None):
+def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n=1:None,*,arc=None):
     """Independently reconstruct expected path order and parse actual disk words.
 
     No writer helper, accumulated event list or in-memory NC text is used.
     """
+    from pcb_studio.infrastructure.cam.nc_arc import ARC_MODES,read_arc
     paths=_source_paths(stage,job)
     def line():
         raw=stream.readline(MAX_LINE+1)
         require(bool(raw) and len(raw)<=MAX_LINE and raw.endswith("\n"),"Missing or oversized NC line")
         return raw.rstrip("\r\n")
-    for expected in (HEADER,"G21","G90","G94"):
+    for expected in (HEADER,"G21","G90","G94",*(ARC_MODES if arc else ())):
         require(line()==expected,"Invalid NC envelope")
     m=GRAMMAR[3][1].fullmatch(line())
     require(m is not None,"Invalid initial Z")
@@ -150,12 +158,13 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda:N
     lo=list(frame.to_work(paths[0][0]))
     hi=lo[:]
     source_collapsed=int(_collapsed((*previous_xy,setup.safe_z_mm),canonical))
-    collapsed=movements=0
-    def consume(kind,end,feed=None):
+    collapsed=movements=arcs=covered_edges=0
+    max_arc_error=0.0
+    def consume(kind,end,feed=None,raw=None):
         nonlocal pos,canonical,source_collapsed,collapsed,movements
         target=frame.xyz(end)
         require(_near(pos,frame.xyz(canonical)),"NC discontinuity")
-        raw=line()
+        raw=line() if raw is None else raw
         pattern=PATTERNS[kind]
         match=pattern.fullmatch(raw)
         require(match is not None,"NC event mismatch")
@@ -197,27 +206,64 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda:N
             if canonical!=entry:
                 consume("rapid_xy",entry)
             consume("plunge",(*path[0],z),p.plunge_mm_min)
-            for a,b in pairwise(path):
-                if a!=b:
-                    consume("cut_xy",(*b,z),p.feed_xy_mm_min)
+            if not arc:
+                for a,b in pairwise(path):
+                    if a!=b:
+                        consume("cut_xy",(*b,z),p.feed_xy_mm_min)
+            else:
+                index=0
+                while index<len(path)-1:
+                    if path[index]==path[index+1]:
+                        index+=1
+                        continue
+                    raw=line()
+                    if raw.startswith(("G2 ","G3 ")):
+                        require(pos[2]<0 and _near(pos,frame.xyz((*path[index],z))),"Invalid arc entry")
+                        last,check=read_arc(raw,path,index,frame,stage.diameter_mm/2,arc,p.feed_xy_mm_min)
+                        # Bounds enclose the original chords plus certified deviation.
+                        for k in range(index,last+1):
+                            target=frame.to_work(path[k])
+                            for axis in (0,1):
+                                lo[axis]=min(lo[axis],target[axis]-check.error_mm)
+                                hi[axis]=max(hi[axis],target[axis]+check.error_mm)
+                            if k>index:
+                                source_collapsed+=int(_collapsed((*path[k-1],z),(*path[k],z)))
+                        canonical=(*path[last],z)
+                        pos=(*map(lambda v:float(_number(v)),frame.to_work(path[last])),pos[2])
+                        arcs+=1
+                        covered_edges+=last-index
+                        max_arc_error=max(max_arc_error,check.error_mm)
+                        movements+=1
+                        tick(last-index)
+                        index=last
+                    else:
+                        index+=1
+                        consume("cut_xy",(*path[index],z),p.feed_xy_mm_min,raw)
             consume("retract",(*path[-1],setup.safe_z_mm))
     require(pos[2]==safe and line()==FOOTER and stream.read(1)=="","Invalid final NC envelope")
-    return dict(movements=movements,collapsed_moves=collapsed,bounds_xy=lo+hi),source_collapsed
+    result=dict(movements=movements,collapsed_moves=collapsed,bounds_xy=lo+hi)
+    if arc:
+        result.update(arc_commands=arcs,source_edges_in_arcs=covered_edges,max_arc_error_mm=max_arc_error,
+                      bounds_are_conservative=True)
+    return result,source_collapsed
 
 
-def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),progress=None):
+def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),progress=None,
+                  arc_project=None,arc_tolerance=0.001):
     if progress:
         progress("Preparing NC streaming export")
     settings,plans,budget=_prepare(job,setup,settings,start_xy,frame)
+    from pcb_studio.infrastructure.cam.nc_arc import arc_context
+    context=arc_context(job,arc_project,arc_tolerance) if arc_project is not None else None
     # Exact movement count for writing + readback; explicit initial positioning
     # and envelope lines are intentionally not counted as path movements.
     total=2*sum(plan[2] for plan in plans)
     done=0
     last=-1
     phase=""
-    def tick():
+    def tick(n=1):
         nonlocal done,last
-        done+=1
+        done+=n
         percent=min(99,100*done//total)
         if progress and percent!=last:
             progress(f"NC progress {percent}% | {phase} ({done:,}/{total:,} movement checks)")
@@ -232,21 +278,26 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
         for i,(stage,p,(paths,levels,count)) in enumerate(zip(job.stages,settings,plans)):
             name=f"{stem}_{job.copper_side}_{i+1:02d}_{stage.operation}_{stage.diameter_mm:g}mm.preview.nc"
             target=root/name
+            arc=context if stage.operation=="isolation" else None
             phase=f"Writing stage {i+1}/{len(plans)}: {stage.operation}"
             with target.open("w",encoding="ascii",newline="\n") as stream:
-                _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick)
+                if arc:
+                    _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick,arc=arc,radius=stage.diameter_mm/2)
+                else:
+                    _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick)
             phase=f"Validating stage {i+1}/{len(plans)}: {stage.operation}"
             with target.open("r",encoding="ascii",newline="") as stream:
-                check,collapsed=verify_stream_stage(stream,job,stage,p,setup,frame,previous,tick)
-            require(check["movements"]==count,"NC movement count mismatch")
+                check,collapsed=verify_stream_stage(stream,job,stage,p,setup,frame,previous,tick,arc=arc)
+            restored=check["movements"]+check.get("source_edges_in_arcs",0)-check.get("arc_commands",0)
+            require(restored==count,"NC movement count mismatch")
             source_collapsed+=collapsed
             previous=paths[-1][-1]
             manifest.append(dict(file=name,operation=stage.operation,diameter_mm=stage.diameter_mm,
                                  settings=asdict(p),**check))
         require(done==total,"NC progress count mismatch")
         (root/"README.txt").write_text(
-            "OFFLINE VISUALIZATION ONLY. DO NOT RUN THESE FILES ON A CNC.\n"
-            "Active G0/G1 moves are for offline viewers such as bCNC. No spindle or tool change.\n"
+            "OFFLINE VISUALIZATION ONLY. DO NOT RUN THESE FILES ON A CNC.\n" + ("Experimental G0/G1/G2/G3 moves for offline viewers only. No spindle or tool change.\n" if context else
+             "Active G0/G1 moves are for offline viewers such as bCNC. No spindle or tool change.\n") +
             "Virtual tools, explicit work XY transform in manifest, no controller offset, no collision check.\n"
             "Do not combine top and bottom jobs or use the values as machining recommendations.\n",encoding="utf-8")
         (root/"manifest.json").write_text(json.dumps(dict(
@@ -255,6 +306,8 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             cut_direction_reversed=frame.mirror!="none",virtual_tools=True,spindle_commands=False,
             setup=asdict(setup),source_roundtrip_collapsed_moves=source_collapsed,
             diagnostics=[asdict(d) for d in job.diagnostics],stages=manifest,
+            **(dict(interpolation="experimental_arcs",arc_tolerance_mm=arc_tolerance,
+                    controller_validated=False) if context else {}),
             export_mode="streaming",estimated_event_upper_bound=budget,
             stream_event_limit=MAX_STREAM_EVENTS),indent=2,allow_nan=False)+"\n",encoding="utf-8")
         require(not final.exists(),"NC destination already exists")

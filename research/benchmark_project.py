@@ -86,7 +86,7 @@ def _summary(cam,job,status,seconds):
                                  if d.code in ("isolation_pass_rejected","isolation_tool_rejected")])
 
 
-def benchmark_nc(job,cam,record,*,measure_memory=False,progress=None):
+def benchmark_nc(job,cam,record,*,measure_memory=False,progress=None,arc_project=None,arc_tolerance=0.001):
     """Export actual NC to a disposable directory; retain only aggregate metrics."""
     import tracemalloc
     frame_data=record.get("work_frame")
@@ -99,7 +99,8 @@ def benchmark_nc(job,cam,record,*,measure_memory=False,progress=None):
         start=perf_counter()
         try:
             folder=export_stream(temp,job,setup,settings,
-                                 start_xy=tuple(cam["stock_bounds"][:2]),frame=frame,progress=progress)
+                                 start_xy=tuple(cam["stock_bounds"][:2]),frame=frame,progress=progress,
+                                 arc_project=arc_project,arc_tolerance=arc_tolerance)
             seconds=perf_counter()-start
             peak=tracemalloc.get_traced_memory()[1] if measure_memory else None
         finally:
@@ -109,6 +110,10 @@ def benchmark_nc(job,cam,record,*,measure_memory=False,progress=None):
         return dict(seconds=seconds,python_peak_bytes=peak,
                     memory_tracing_enabled=measure_memory,manufacturing_ready=False,
                     export_mode=manifest["export_mode"],
+                    interpolation=manifest.get("interpolation","linear"),
+                    arc_commands=sum(s.get("arc_commands",0) for s in manifest["stages"]),
+                    source_edges_in_arcs=sum(s.get("source_edges_in_arcs",0) for s in manifest["stages"]),
+                    max_arc_error_mm=max(s.get("max_arc_error_mm",0) for s in manifest["stages"]),
                     estimated_events=manifest["estimated_event_upper_bound"],
                     movements=sum(s["movements"] for s in manifest["stages"]),
                     files=[dict(operation=s["operation"],movements=s["movements"],
@@ -117,7 +122,7 @@ def benchmark_nc(job,cam,record,*,measure_memory=False,progress=None):
 
 
 def benchmark(record,*,single_only=False,progress=None,mode=None,nc=False,nc_memory=False,
-              arc_study=False,arc_tolerance=0.001):
+              arc_study=False,arc_tolerance=0.001,nc_arcs=False):
     name,sources=record["name"],record["sources"]
     saved=dict(record["cam"])
     if mode is not None:
@@ -195,9 +200,13 @@ def benchmark(record,*,single_only=False,progress=None,mode=None,nc=False,nc_mem
                     frame=WorkFrame(tuple(frame_data["origin"]),frame_data["mirror"]) if frame_data else WorkFrame()
                     announce("Rounded arc and nominal tool envelope study")
                     report["arc_validation"]=validate_arc_candidates(nc_job,warm,frame,arc_tolerance,progress)
-                if nc or nc_memory:
+                if nc or nc_memory or nc_arcs:
                     announce("Streaming NC export and independent disk validation")
                     report["nc_export"]=benchmark_nc(nc_job,nc_cam,record,measure_memory=nc_memory,progress=progress)
+                if nc_arcs:
+                    announce("Experimental circular NC export and independent disk validation")
+                    report["nc_arcs"]=benchmark_nc(nc_job,nc_cam,record,measure_memory=nc_memory,
+                        progress=progress,arc_project=warm,arc_tolerance=arc_tolerance)
                 count,size=cache_inventory()
                 report["cache_entries"]=count
                 report["cache_bytes"]=size
@@ -211,13 +220,14 @@ def main():
     parser.add_argument("--mode",choices=("fixed","adaptive","legacy"),default=None)
     parser.add_argument("--arc-study",action="store_true",help="Study circular arc candidates; no NC output")
     parser.add_argument("--arc-tolerance",type=float,default=0.001,help="Research centerline tolerance in mm")
+    parser.add_argument("--nc-arcs",action="store_true",help="Compare linear and experimental circular NC exports")
     parser.add_argument("--nc",action="store_true",help="Benchmark actual offline NC disk export")
     parser.add_argument("--nc-memory",action="store_true",help="Also measure incremental Python heap (slower; not total RSS)")
     parser.add_argument("--single-only",action="store_true",help="Skip saved multipass diagnostic")
     args=parser.parse_args()
     record=read_project(args.project)
     report=benchmark(record,single_only=args.single_only,mode=args.mode,nc=args.nc,nc_memory=args.nc_memory,
-                     arc_study=args.arc_study,arc_tolerance=args.arc_tolerance,
+                     arc_study=args.arc_study,arc_tolerance=args.arc_tolerance,nc_arcs=args.nc_arcs,
                      progress=lambda message:print(message,file=sys.stderr,flush=True))
     payload=json.dumps(report,indent=2,allow_nan=False)
     print(payload)

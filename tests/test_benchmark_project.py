@@ -41,7 +41,7 @@ def test_benchmark_panel_archive(tmp_path):
     assert result["saved_settings"]["cache_status"].startswith("CAM cache skipped")
     assert result["cache_entries"]==2
     print(json.dumps(result,indent=2))
-    fixed=bp.benchmark(bp.read_project(path),mode="fixed",nc=True,arc_study=True)
+    fixed=bp.benchmark(bp.read_project(path),mode="fixed",nc=True,arc_study=True,nc_arcs=True)
     assert fixed["equal_geometry"] and fixed["cam_cache_hit"]
     multi=fixed["saved_settings"]
     assert multi["first_pass_preserved"] and multi["isolation_paths"]>12
@@ -71,6 +71,12 @@ def test_benchmark_panel_archive(tmp_path):
     assert nc["estimated_events"]==multi["nc_default_event_upper_bound"]
     assert sum(s["bytes"] for s in nc["files"])>0
     assert nc["python_peak_bytes"] is None
+    circular=fixed["nc_arcs"]
+    assert circular["arc_commands"]==validated["accepted_arcs"]>0
+    assert circular["movements"]+circular["source_edges_in_arcs"]-circular["arc_commands"]==nc["movements"]
+    assert circular["movements"]<nc["movements"]
+    assert sum(s["bytes"] for s in circular["files"])<sum(s["bytes"] for s in nc["files"])
+    assert circular["max_arc_error_mm"]<=0.001
     print(json.dumps(fixed,indent=2))
 
 
