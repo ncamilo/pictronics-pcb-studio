@@ -21,6 +21,7 @@ from pcb_studio.domain.tools import ProcessSettings
 from pcb_studio.domain.depth import DepthSetup
 from pcb_studio.domain.work_frame import WorkFrame
 from pcb_studio.infrastructure.cam.nc_stream import MAX_STREAM_EVENTS, export_stream
+from pcb_studio.infrastructure.cam.arc_study import study_isolation
 
 
 def read_project(path):
@@ -114,7 +115,8 @@ def benchmark_nc(job,cam,record,*,measure_memory=False,progress=None):
                                 collapsed_moves=s["collapsed_moves"]) for s in manifest["stages"]])
 
 
-def benchmark(record,*,single_only=False,progress=None,mode=None,nc=False,nc_memory=False):
+def benchmark(record,*,single_only=False,progress=None,mode=None,nc=False,nc_memory=False,
+              arc_study=False,arc_tolerance=0.001):
     name,sources=record["name"],record["sources"]
     saved=dict(record["cam"])
     if mode is not None:
@@ -185,6 +187,9 @@ def benchmark(record,*,single_only=False,progress=None,mode=None,nc=False,nc_mem
                         if again!=multi or jagain!=jm:
                             raise AssertionError("Cached multipass CAM differs")
                         report["saved_settings_warm"]=_summary(again,jagain,sagain,tagain)
+                if arc_study:
+                    announce("Geometry-only circular arc study")
+                    report["arc_study"]=study_isolation(nc_job,arc_tolerance,progress)
                 if nc or nc_memory:
                     announce("Streaming NC export and independent disk validation")
                     report["nc_export"]=benchmark_nc(nc_job,nc_cam,record,measure_memory=nc_memory,progress=progress)
@@ -199,12 +204,15 @@ def main():
     parser.add_argument("project",type=Path)
     parser.add_argument("--output",type=Path,help="Write the metrics-only JSON report")
     parser.add_argument("--mode",choices=("fixed","adaptive","legacy"),default=None)
+    parser.add_argument("--arc-study",action="store_true",help="Study circular arc candidates; no NC output")
+    parser.add_argument("--arc-tolerance",type=float,default=0.001,help="Research centerline tolerance in mm")
     parser.add_argument("--nc",action="store_true",help="Benchmark actual offline NC disk export")
     parser.add_argument("--nc-memory",action="store_true",help="Also measure incremental Python heap (slower; not total RSS)")
     parser.add_argument("--single-only",action="store_true",help="Skip saved multipass diagnostic")
     args=parser.parse_args()
     record=read_project(args.project)
     report=benchmark(record,single_only=args.single_only,mode=args.mode,nc=args.nc,nc_memory=args.nc_memory,
+                     arc_study=args.arc_study,arc_tolerance=args.arc_tolerance,
                      progress=lambda message:print(message,file=sys.stderr,flush=True))
     payload=json.dumps(report,indent=2,allow_nan=False)
     print(payload)

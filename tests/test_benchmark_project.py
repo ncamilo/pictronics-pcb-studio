@@ -41,7 +41,7 @@ def test_benchmark_panel_archive(tmp_path):
     assert result["saved_settings"]["cache_status"].startswith("CAM cache skipped")
     assert result["cache_entries"]==2
     print(json.dumps(result,indent=2))
-    fixed=bp.benchmark(bp.read_project(path),mode="fixed",nc=True)
+    fixed=bp.benchmark(bp.read_project(path),mode="fixed",nc=True,arc_study=True)
     assert fixed["equal_geometry"] and fixed["cam_cache_hit"]
     multi=fixed["saved_settings"]
     assert multi["first_pass_preserved"] and multi["isolation_paths"]>12
@@ -53,6 +53,11 @@ def test_benchmark_panel_archive(tmp_path):
     assert multi["nc_default_budget_ok"]
     assert multi["nc_default_event_upper_bound"]==sum(multi["nc_stage_event_upper_bounds"])
     assert multi["isolation_path_details"][-1]["open_paths"]>0
+    study=fixed["arc_study"]
+    assert study["source_edges"]>=study["proposed_commands"]>0
+    assert study["max_error_mm"]<=study["tolerance_mm"]
+    assert study["paths"]==multi["isolation_paths"]
+    assert study["arcs"]>0 and not study["nc_exported"]
     nc=fixed["nc_export"]
     assert nc["export_mode"]=="streaming" and not nc["manufacturing_ready"]
     assert nc["movements"]>0 and nc["movements"]<=nc["estimated_events"]
