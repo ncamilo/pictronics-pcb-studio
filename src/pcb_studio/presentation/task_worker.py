@@ -23,9 +23,13 @@ class TaskWorker(QThread):
                 self.metrics[PHASES[label]]=float(value[:-2])
             except ValueError:
                 pass
-        if message.startswith(("Local import cache hit","Import cache miss","Import cache unavailable",
-                               "Local cache hit","Cache miss","Project cache unavailable")):
+        if message.startswith(("Local cache hit","Cache miss","Project cache unavailable")):
             self.cache_status=message.split(" — ")[0]
+        elif message.startswith(("Local import cache hit","Import cache miss","Import cache unavailable")):
+            # Opening a project can miss the CAM cache but hit the import
+            # cache. Preserve the outer project status rather than overwrite it.
+            if self.cache_status not in ("Local cache hit","Cache miss","Project cache unavailable"):
+                self.cache_status=message.split(" — ")[0]
         self.progress.emit(message)
 
     def run(self):

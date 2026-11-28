@@ -130,3 +130,25 @@ def test_history_limit_and_failed_task(window,monkeypatch,tmp_path):
     latest=perf.read_history()[0]
     assert latest["outcome"]=="failed" and latest["view_update_s"] is None
     assert latest["isolation_paths"] is None
+
+
+def test_project_cache_status_not_overwritten_by_import_hit(window,tmp_path,monkeypatch):
+    import json
+    from pcb_studio.infrastructure.persistence import performance as perf
+    monkeypatch.setenv("PCB_STUDIO_CACHE_DIR",str(tmp_path/"cache"))
+    monkeypatch.delenv("PCB_STUDIO_DISABLE_CACHE",raising=False)
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    path=tmp_path/"project.pcbstudio.json"
+    window.write_project(path)
+    archive=json.loads(path.read_text())
+    archive["cam"]["tab_anchors"]=[]
+    path.write_text(json.dumps(archive))
+    assert window.start_open_project(path)
+    wait_until(lambda:not window.busy)
+    latest=perf.read_history()[0]
+    assert latest["operation"]=="Project open"
+    assert latest["cache_status"]=="Cache miss"
+    assert latest["project_cache_s"] is not None
+    assert latest["import_cache_s"] is not None
+    assert latest["isolation_s"] is not None
