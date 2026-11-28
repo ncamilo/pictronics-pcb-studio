@@ -93,3 +93,14 @@ quantized_bound is mandatory. The original scalar search remains available
 via vectorized=False. Scalar and vectorized proposals have separate cache
 keys, so a comparison cannot accidentally reuse vector-generated templates.
 The proposal accelerator is not a substitute for the scalar certificate.
+
+## Hybrid default after the real 555 benchmark
+
+Scalar arc proposals are the export default; vectorized preflight and
+readback remain enabled. The real panel's vector proposal writer was
+slower than the scalar writer (28.62 vs 24.34 s), despite the faster full
+vector export. Proposal and readback switches are now independent.
+The cache key depends on the proposal algorithm only, so the scalar
+readback comparison reuses the same XY templates. The experimental
+vector proposal comparison has a separate cache key and is available
+with --nc-vector-proposal-compare.

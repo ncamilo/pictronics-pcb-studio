@@ -289,12 +289,13 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n
 
 
 def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),progress=None,
-                  arc_project=None,arc_tolerance=0.001,profile=None,vectorized=True):
+                  arc_project=None,arc_tolerance=0.001,profile=None,vectorized=True,
+                  proposal_vectorized=False):
     started=perf_counter()
     if profile is not None:
         profile.clear()
         profile.update(stages=[],clearance_calls=0,clearance_seconds=0.0,
-                       vectorized=vectorized)
+                       vectorized=vectorized,proposal_vectorized=proposal_vectorized)
     if progress:
         progress("Preparing NC streaming export")
     settings,plans,budget=_prepare(job,setup,settings,start_xy,frame,vectorized=vectorized)
@@ -334,7 +335,7 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             target=root/name
             arc=context if stage.operation=="isolation" else None
             cache_start=perf_counter()
-            plan=ArcPlanCache(paths,frame,stage.diameter_mm/2,arc,vectorized=vectorized) if arc else None
+            plan=ArcPlanCache(paths,frame,stage.diameter_mm/2,arc,vectorized=proposal_vectorized) if arc else None
             if plan is not None:
                 cache_plans.append(plan)
                 if progress:
@@ -345,7 +346,7 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             before=(profile["clearance_calls"],profile["clearance_seconds"]) if profile is not None else (0,0.0)
             with target.open("w",encoding="ascii",newline="\n") as stream:
                 if arc:
-                    _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick,arc=arc,radius=stage.diameter_mm/2,arc_plan=plan,vectorized=vectorized)
+                    _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick,arc=arc,radius=stage.diameter_mm/2,arc_plan=plan,vectorized=proposal_vectorized)
                 else:
                     _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick)
             if profile is not None:

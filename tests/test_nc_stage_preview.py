@@ -299,3 +299,32 @@ def test_vectorized_nc_matches_scalar_reference(window,tmp_path,monkeypatch,mirr
     vector=export_stream(tmp_path,window.cam_job,SETUP,PARAMS,vectorized=True,**options)
     assert {p.name:p.read_bytes() for p in scalar.iterdir()}=={
         p.name:p.read_bytes() for p in vector.iterdir()}
+
+
+def test_hybrid_default_and_proposal_cache_separation(window,tmp_path,monkeypatch):
+    from pcb_studio.infrastructure.cam.nc_stream import export_stream
+    from pcb_studio.infrastructure.cam import nc_arc_cache as cache
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    monkeypatch.setenv("PCB_STUDIO_CACHE_DIR",str(tmp_path/"cache"))
+    monkeypatch.setenv("PCB_STUDIO_DISABLE_CACHE","0")
+    original=cache.encode_path
+    calls=[]
+    def tracked(*a,**kw):
+        calls.append(kw["vectorized"])
+        yield from original(*a,**kw)
+    monkeypatch.setattr(cache,"encode_path",tracked)
+    profile={}
+    options=dict(start_xy=(-3,-3),arc_project=window.project,profile=profile)
+    a=export_stream(tmp_path,window.cam_job,SETUP,PARAMS,**options)
+    assert calls and not any(calls)
+    assert profile["vectorized"] and not profile["proposal_vectorized"]
+    calls.clear()
+    b=export_stream(tmp_path,window.cam_job,SETUP,PARAMS,vectorized=False,**options)
+    assert not calls
+    assert profile["stages"][0]["compact_cache_status"]=="hit"
+    c=export_stream(tmp_path,window.cam_job,SETUP,PARAMS,proposal_vectorized=True,**options)
+    assert calls and all(calls)
+    assert profile["stages"][0]["compact_cache_status"]=="saved"
+    for p in a.glob("*.nc"):
+        assert p.read_bytes()==(b/p.name).read_bytes()==(c/p.name).read_bytes()
