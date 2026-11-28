@@ -208,3 +208,36 @@ def test_desktop_circular_export_preserves_other_operations(window,tmp_path):
         assert (linear/stage["file"]).read_bytes()==(circular/stage["file"]).read_bytes()
     assert window.cam_job is original and window.nc_settings==(SETUP,PARAMS)
     assert "Experimental G1/G2/G3" in window.message.text()
+
+
+def test_stream_compacts_densified_straight_edge_and_preserves_counts(window,tmp_path):
+    from dataclasses import replace
+    from math import dist
+    from pcb_studio.infrastructure.cam.nc_stream import export_stream
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    job=window.cam_job
+    iso=job.isolation.stages[0]
+    ri,i=next((ri,i) for ri,r in enumerate(iso.rings)
+              for i,(a,b) in enumerate(zip(r.coordinates,r.coordinates[1:]))
+              if (a[0]==b[0] or a[1]==b[1]) and dist(a,b)>0.05)
+    ring=iso.rings[ri]
+    path=ring.coordinates
+    a,b=path[i:i+2]
+    points=tuple((a[0]+(b[0]-a[0])*k/64,a[1]+(b[1]-a[1])*k/64)
+                 for k in range(1,64))
+    newpath=path[:i+1]+points+path[i+1:]
+    rings=iso.rings[:ri]+(replace(ring,coordinates=newpath),)+iso.rings[ri+1:]
+    job=replace(job,isolation=replace(job.isolation,stages=(replace(iso,rings=rings),)))
+    linear=export_stream(tmp_path,job,SETUP,PARAMS,start_xy=(-3,-3))
+    progress=[]
+    compact=export_stream(tmp_path,job,SETUP,PARAMS,start_xy=(-3,-3),
+                          arc_project=window.project,progress=progress.append)
+    before=json.loads((linear/"manifest.json").read_text())["stages"][0]
+    after=json.loads((compact/"manifest.json").read_text())["stages"][0]
+    assert after["merged_line_commands"]>0
+    assert after["source_edges_in_merged_lines"]>=32
+    assert (after["movements"]+after["source_edges_in_arcs"]-after["arc_commands"]
+            +after["source_edges_in_merged_lines"]-after["merged_line_commands"])==before["movements"]
+    assert after["collapsed_moves"]==before["collapsed_moves"]==0
+    assert progress[-1].startswith("NC progress 100%")
