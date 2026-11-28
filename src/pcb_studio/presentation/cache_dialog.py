@@ -3,9 +3,11 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QProgressBar, QMessageBox,
+    QProgressBar, QMessageBox, QFileDialog,
 )
 from pcb_studio.infrastructure.cam import project_cache as cache
+from pcb_studio.infrastructure.persistence import performance
+import sqlite3
 
 
 class CacheDialog(QDialog):
@@ -25,10 +27,13 @@ class CacheDialog(QDialog):
         self.usage.setRange(0,100)
         self.stats=QLabel()
         self.stats.setWordWrap(True)
-        self.notice=QLabel("Only disposable cache files are removed. Projects, Gerbers and NC exports are preserved.")
+        self.history=QLabel()
+        self.history.setWordWrap(True)
+        self.history.setTextFormat(Qt.TextFormat.PlainText)
+        self.notice=QLabel("Only disposable cache files are removed. Projects, Gerbers, NC exports and performance history are preserved.")
         self.notice.setWordWrap(True)
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
-        for widget in (self.state,self.path,self.storage,self.usage,self.stats,self.notice):
+        for widget in (self.state,self.path,self.storage,self.usage,self.stats,self.history,self.notice):
             layout.addWidget(widget)
         row=QHBoxLayout()
         self.folder_button=QPushButton("Open folder")
@@ -37,9 +42,11 @@ class CacheDialog(QDialog):
         self.refresh_button.clicked.connect(self.refresh)
         self.clear_button=QPushButton("Clear cache")
         self.clear_button.clicked.connect(self.confirm_clear)
+        self.export_button=QPushButton("Export timing CSV")
+        self.export_button.clicked.connect(self.export_history)
         self.close_button=QPushButton("Close")
         self.close_button.clicked.connect(self.accept)
-        for button in (self.folder_button,self.refresh_button,self.clear_button,self.close_button):
+        for button in (self.folder_button,self.refresh_button,self.clear_button,self.export_button,self.close_button):
             row.addWidget(button)
         layout.addLayout(row)
         self.refresh()
@@ -63,6 +70,28 @@ class CacheDialog(QDialog):
         total=self.hits+self.misses
         rate=f"{100*self.hits/total:.1f}%" if total else "—"
         self.stats.setText(f"Direct CAM cache, this session: {self.hits} hits / {self.misses} misses | Hit rate: {rate}")
+
+        try:
+            records=performance.read_history()
+            self.export_button.setEnabled(bool(records))
+            latest=records[0] if records else None
+            text=f"Local performance history: {len(records)}/{performance.MAX_RECORDS} runs"
+            if latest:
+                text+=f" | Latest: {latest['operation']} / {latest['outcome']} / {latest['total_s']:.2f} s"
+            self.history.setText(text)
+        except (OSError,sqlite3.Error,ValueError,TypeError):
+            self.history.setText("Performance history unavailable")
+            self.export_button.setEnabled(False)
+
+    def export_history(self):
+        path,_=QFileDialog.getSaveFileName(self,"Export local performance history",
+                                            "pcb-studio-performance.csv","CSV (*.csv)")
+        if path:
+            try:
+                count=performance.export_csv(path)
+                self.notice.setText(f"Exported {count} performance records.")
+            except (OSError,sqlite3.Error,ValueError,TypeError) as exc:
+                self.notice.setText(f"Performance export failed: {exc}")
 
     def open_folder(self):
         root=cache.configured_cache_directory()

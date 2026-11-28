@@ -90,7 +90,10 @@ def _import_with_cache(name,sources,verified,*,progress=None):
             if progress:
                 progress("Checking local import cache")
             key=cache_key(name,sources,None)
+            tick=perf_counter()
             cached=read_cache(key)
+            if progress:
+                progress(f"Import cache lookup: {perf_counter()-tick:.6f} s")
             if cached is not None:
                 project,job=cached
                 if project.name==name and job is None:
@@ -100,7 +103,8 @@ def _import_with_cache(name,sources,verified,*,progress=None):
         except (OSError,ValueError,TypeError,KeyError):
             pass
     if progress:
-        progress("Import cache miss — processing source geometry")
+        progress("Import cache miss — processing source geometry" if key is not None else
+                 "Import cache unavailable — processing source geometry")
     project=_import_verified(name,verified,progress=progress)
     if key is not None:
         write_cache(key,project,None)
@@ -174,7 +178,10 @@ def plan_cached_cam(project,sources,*,side,diameter,target,passes,overlap,cutter
             if progress:
                 progress("Checking local CAM cache")
             key=cache_key(project.name,sources,settings)
+            tick=perf_counter()
             cached=read_cache(key)
+            if progress:
+                progress(f"CAM cache lookup: {perf_counter()-tick:.6f} s")
             if cached is not None:
                 cached_project,job=cached
                 if cached_project==project and job is not None and _cacheable_job(job):
@@ -265,7 +272,10 @@ def load_project(path,*,progress=None,with_cache_status=False):
             progress("Checking local geometry and CAM cache")
         try:
             key=cache_key(d["name"],d["sources"],settings)
+            tick=perf_counter()
             cached=read_cache(key)
+            if progress:
+                progress(f"Project cache lookup: {perf_counter()-tick:.6f} s")
         except (OSError,ValueError,TypeError,KeyError):
             pass
     cam,job,nc=None,None,None
@@ -287,7 +297,8 @@ def load_project(path,*,progress=None,with_cache_status=False):
             progress("Local cache hit — restoring geometry and CAM")
     else:
         if progress:
-            progress("Cache miss — importing original geometry")
+            progress("Cache miss — importing original geometry" if key is not None else
+                     "Project cache unavailable — importing original geometry")
         project=_import_with_cache(d["name"],d["sources"],verified,progress=progress)
         if settings is not None:
             cam,job=plan_geometry_job(project,progress=progress,**settings)

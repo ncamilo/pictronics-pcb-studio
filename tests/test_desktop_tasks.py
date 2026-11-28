@@ -80,3 +80,53 @@ def test_async_import_open_cam_export_and_failure(window,tmp_path):
     assert "Import failed" in window.message.text()
     assert window.task_progress.value()==0
     assert window.plan_cam.isEnabled()
+
+
+def test_persistent_performance_history(window,tmp_path,monkeypatch):
+    import csv
+    from pcb_studio.infrastructure.persistence import performance as perf
+    from pcb_studio.presentation.cache_dialog import CacheDialog
+    monkeypatch.setenv("PCB_STUDIO_CACHE_DIR",str(tmp_path/"cache"))
+    monkeypatch.delenv("PCB_STUDIO_DISABLE_CACHE",raising=False)
+    monkeypatch.delenv("PCB_STUDIO_DISABLE_PERF_HISTORY",raising=False)
+    assert window.start_import(name="private name",bottom=str(ROOT/"bottom.gbr"),
+                               drills=(str(ROOT/"drills.drl"),),outline=str(ROOT/"outline.gbr"))
+    wait_until(lambda:not window.busy)
+    for _ in range(2):
+        assert window.start_cam(**SETTINGS)
+        wait_until(lambda:not window.busy)
+    rows=perf.read_history()
+    assert [r["operation"] for r in rows]==["CAM","CAM","Import"]
+    assert rows[0]["cache_status"]=="CAM cache hit"
+    assert rows[0]["isolation_s"] is None
+    assert rows[1]["isolation_s"] is not None
+    assert rows[0]["isolation_paths"]==rows[1]["isolation_paths"]>0
+    assert all(r["worker_s"]>=0 and r["view_update_s"]>=0 for r in rows)
+    assert rows[0]["cam_cache_s"] is not None
+    assert "private name" not in str(rows)
+    dialog=CacheDialog(parent=window)
+    assert "3/" in dialog.history.text() and dialog.export_button.isEnabled()
+    dialog.close()
+    target=tmp_path/"history.csv"
+    assert perf.export_csv(target)==3
+    with target.open(encoding="utf-8-sig",newline="") as stream:
+        assert len(list(csv.DictReader(stream)))==3
+    from pcb_studio.infrastructure.cam.project_cache import clear_cache
+    clear_cache()
+    assert len(perf.read_history())==3
+    monkeypatch.setenv("PCB_STUDIO_DISABLE_PERF_HISTORY","1")
+    assert not perf.record_run(operation="CAM")
+    assert len(perf.read_history())==3
+
+
+def test_history_limit_and_failed_task(window,monkeypatch,tmp_path):
+    from pcb_studio.infrastructure.persistence import performance as perf
+    monkeypatch.setattr(perf,"MAX_RECORDS",2)
+    for i in range(3):
+        assert perf.record_run(operation="Import",total_s=i)
+    assert [r["total_s"] for r in perf.read_history()]==[2,1]
+    assert window.start_import(name="bad",bottom=str(tmp_path/"missing.gbr"))
+    wait_until(lambda:not window.busy)
+    latest=perf.read_history()[0]
+    assert latest["outcome"]=="failed" and latest["view_update_s"] is None
+    assert latest["isolation_paths"] is None

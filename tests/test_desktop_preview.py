@@ -18,7 +18,8 @@ def app():
 
 
 @pytest.fixture
-def window(app):
+def window(app,monkeypatch,tmp_path):
+    monkeypatch.setenv('PCB_STUDIO_PERF_HISTORY',str(tmp_path/'performance.sqlite3'))
     w=create_window(MachineService(SimulatedMachine()))
     w.show()
     w.load.click()

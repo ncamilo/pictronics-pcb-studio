@@ -236,14 +236,37 @@ class StudioWindow(QWidget):
         if worker is None:
             return
         error=worker.error
+        view_started=monotonic()
         try:
             if error is None:
                 self.task_status.setText(f"{self._task_name}: updating view...")
                 self._task_apply(worker.result)
         except Exception as exc:
             error=str(exc) or type(exc).__name__
+        view_seconds=monotonic()-view_started
         self._task_timer.stop()
         self.update_task_clock()
+        total_seconds=monotonic()-self._task_started
+        if self._task_name in ("Import","CAM","Project open","Project save","NC export","CAM JSON export"):
+            from pcb_studio.infrastructure.persistence.performance import record_run
+            outcome="failed" if error is not None else "complete"
+            cache_status=worker.cache_status
+            counts={}
+            if error is None and self._task_name in ("CAM","Project open"):
+                if self._task_name=="CAM":
+                    cache_status=worker.result[2]
+                if self.cam_job is not None:
+                    codes={d.code for d in self.cam_job.diagnostics}
+                    if "no_isolation_paths" in codes:
+                        outcome="no_isolation"
+                    elif codes & {"isolation_pass_rejected","isolation_tool_rejected"}:
+                        outcome="partial"
+                    counts=dict(stages=len(self.cam_job.stages),
+                                isolation_paths=sum(s.feature_count for s in self.cam_job.stages
+                                                    if s.operation=="isolation"))
+            record_run(operation=self._task_name,outcome=outcome,cache_status=cache_status,
+                       worker_s=worker.seconds,view_update_s=view_seconds if error is None else None,
+                       total_s=total_seconds,**worker.metrics,**counts)
         self.task_progress.setRange(0,100)
         self.task_progress.setValue(0 if error is not None else 100)
         if error is not None:
