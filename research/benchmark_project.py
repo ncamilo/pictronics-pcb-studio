@@ -1,0 +1,146 @@
+"""Private project benchmark: no Qt, no CNC, no uploaded PCB data.
+
+Run from the repository: python research/benchmark_project.py project.pcbstudio.json
+or supply a ZIP containing exactly one project archive.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+from time import perf_counter
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from pcb_studio.infrastructure.cam import project_file as pf
+from pcb_studio.infrastructure.cam.project_cache import cache_inventory
+from pcb_studio.infrastructure.persistence.performance import system_info
+
+
+def read_project(path):
+    path=Path(path)
+    if path.suffix.lower()==".zip":
+        with ZipFile(path) as archive:
+            members=[m for m in archive.infolist()
+                     if not m.is_dir() and m.filename.lower().endswith(".pcbstudio.json")]
+            if len(members)!=1:
+                raise ValueError("ZIP must contain exactly one .pcbstudio.json")
+            if members[0].file_size>pf.MAX_PROJECT:
+                raise ValueError("Project exceeds archive size limit")
+            with archive.open(members[0]) as stream:
+                raw=stream.read(pf.MAX_PROJECT+1)
+    else:
+        with path.open("rb") as stream:
+            raw=stream.read(pf.MAX_PROJECT+1)
+    if len(raw)>pf.MAX_PROJECT:
+        raise ValueError("Project exceeds archive size limit")
+    record=json.loads(raw)
+    if (record.get("format")!="pictronics-pcb-studio"
+            or type(record.get("schema_version")) is not int
+            or record["schema_version"]!=1
+            or record.get("manufacturing_ready") is not False
+            or not isinstance(record.get("cam"),dict)):
+        raise ValueError("Expected a supported project with saved CAM settings")
+    pf.verify_sources(record["name"],record["sources"])
+    return record
+
+
+def _summary(cam,job,status,seconds):
+    return dict(seconds=seconds,cache_status=status,
+                operations=[dict(operation=s.operation,diameter_mm=s.diameter_mm,
+                                 features=s.feature_count,cutting_xy_mm=s.cutting_xy_mm)
+                            for s in job.stages],
+                isolation_paths=sum(s.feature_count for s in job.stages if s.operation=="isolation"),
+                residual_mm2=cam["isolation_residual_mm2"],
+                diagnostics=[d.code for d in job.diagnostics],
+                rejected_passes=[d.detail for d in job.diagnostics
+                                 if d.code in ("isolation_pass_rejected","isolation_tool_rejected")])
+
+
+def benchmark(record,*,single_only=False,progress=None):
+    name,sources=record["name"],record["sources"]
+    saved=dict(record["cam"])
+    saved["tab_anchors"]=tuple(tuple(xy) for xy in saved["tab_anchors"])
+    baseline=saved|{"passes":1,"overlap":0.2}
+    def announce(message):
+        if progress:
+            progress(message)
+
+    def import_once():
+        start=perf_counter()
+        project=pf.import_sources(name,sources,progress=progress)
+        return project,perf_counter()-start
+
+    def cam_once(project,settings):
+        return pf.plan_cached_cam(project,sources,progress=progress,**settings)
+
+    # Use a disposable cache. Do not alter the user's normal cache, project
+    # archive, performance history, zero XY, or saved NC settings.
+    with tempfile.TemporaryDirectory(prefix="pcb-benchmark-") as directory:
+        with patch.dict(os.environ,{"PCB_STUDIO_CACHE_DIR":directory,
+                                    "PCB_STUDIO_DISABLE_CACHE":"1"}):
+            announce("Baseline: import with cache disabled")
+            original,t0=import_once()
+            announce("Baseline: calculate single-pass CAM without cache")
+            a,ja,sa,ta=cam_once(original,baseline)
+            with patch.dict(os.environ,{"PCB_STUDIO_DISABLE_CACHE":"0"}):
+                announce("Cold cache: import and seed geometry")
+                cold,ti=import_once()
+                announce("Cold cache: calculate single-pass CAM and store")
+                b,jb,sb,tb=cam_once(cold,baseline)
+                announce("Warm cache: repeat import")
+                warm,tw=import_once()
+                announce("Warm cache: repeat single-pass CAM")
+                c,jc,sc,tc=cam_once(warm,baseline)
+                if original!=cold or cold!=warm or a!=b or b!=c or ja!=jb or jb!=jc:
+                    raise AssertionError("Cached and uncached geometry/CAM results differ")
+                if not any(s.operation=="isolation" for s in ja.stages):
+                    raise AssertionError("Single-pass reference has no isolation paths")
+                report=dict(system=system_info(),
+                            import_seconds=dict(disabled=t0,cold=ti,warm=tw),
+                            single_pass=dict(disabled=_summary(a,ja,sa,ta),
+                                             cold=_summary(b,jb,sb,tb),
+                                             warm=_summary(c,jc,sc,tc)),
+                            equal_geometry=True,cam_cache_hit=sc=="CAM cache hit",
+                            cam_speedup=ta/tc if tc>0 and sc=="CAM cache hit" else None)
+                if saved!=baseline and not single_only:
+                    announce("Saved CAM settings: independent multipass diagnostic")
+                    multi,jm,sm,tm=cam_once(warm,saved)
+                    result=_summary(multi,jm,sm,tm)
+                    # Compare the first-pass contours, independent of later
+                    # passes. Never treat a partial result as a cache speedup.
+                    first=[r.coordinates for s in ja.isolation.stages for r in s.rings
+                           if r.pass_index==0]
+                    actual=[r.coordinates for s in jm.isolation.stages for r in s.rings
+                            if r.pass_index==0]
+                    result["first_pass_preserved"]=(first==actual)
+                    result["passes_requested"]=saved["passes"]
+                    if not result["first_pass_preserved"]:
+                        raise AssertionError("Saved settings changed the first-pass contours")
+                    report["saved_settings"]=result
+                count,size=cache_inventory()
+                report["cache_entries"]=count
+                report["cache_bytes"]=size
+                return report
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project",type=Path)
+    parser.add_argument("--output",type=Path,help="Write the metrics-only JSON report")
+    parser.add_argument("--single-only",action="store_true",help="Skip saved multipass diagnostic")
+    args=parser.parse_args()
+    record=read_project(args.project)
+    report=benchmark(record,single_only=args.single_only,
+                     progress=lambda message:print(message,file=sys.stderr,flush=True))
+    payload=json.dumps(report,indent=2,allow_nan=False)
+    print(payload)
+    if args.output:
+        # Exclusive creation: do not overwrite a project or another report.
+        with args.output.open("x",encoding="utf-8") as stream:
+            stream.write(payload+"\n")
+
+
+if __name__=="__main__":
+    main()

@@ -1,0 +1,52 @@
+"""Exercise the private-project benchmark on a generated 12-board panel."""
+import json
+from pathlib import Path
+from zipfile import ZipFile
+import sys
+import pytest
+pytest.importorskip("gerbonara")
+pytest.importorskip("shapely")
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"research"))
+import benchmark_project as bp
+from pcb_studio.infrastructure.cam.project_file import capture_sources
+
+
+def rect(x,y):
+    return "\n".join(f"X{a}Y{b}D{op:02d}*" for a,b,op in (
+        (x,y,2),(x+10000000,y,1),(x+10000000,y+6000000,1),
+        (x,y+6000000,1),(x,y,1)))
+
+
+def test_benchmark_panel_archive(tmp_path):
+    header="%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.05*%\nD10*\n"
+    points=[(col*14000000,row*10000000) for row in range(2) for col in range(6)]
+    outline=tmp_path/"outline.gbr"
+    copper=tmp_path/"bottom.gbr"
+    outline.write_text(header+"\n".join(rect(x,y) for x,y in points)+"\nM02*\n")
+    copper.write_text(header+"\n".join(f"X{x+225000}Y{y+3000000}D03*" for x,y in points)+"\nM02*\n")
+    record=dict(format="pictronics-pcb-studio",schema_version=1,manufacturing_ready=False,
+                name="synthetic panel",sources=capture_sources(bottom=str(copper),outline=str(outline)),
+                cam=dict(side="bottom",diameter=0.15,target=0.15,passes=5,overlap=0.1,
+                         cutter=1,stock_margin=3,tab_anchors=[],tab_width=2))
+    path=tmp_path/"panel.zip"
+    with ZipFile(path,"w") as archive:
+        archive.writestr("panel.pcbstudio.json",json.dumps(record))
+    result=bp.benchmark(bp.read_project(path))
+    assert result["equal_geometry"] and result["cam_cache_hit"]
+    assert result["single_pass"]["warm"]["isolation_paths"]==12
+    assert result["single_pass"]["warm"]["cache_status"]=="CAM cache hit"
+    assert result["saved_settings"]["first_pass_preserved"]
+    assert result["saved_settings"]["isolation_paths"]==12
+    assert "isolation_pass_rejected" in result["saved_settings"]["diagnostics"]
+    assert result["saved_settings"]["cache_status"].startswith("CAM cache skipped")
+    assert result["cache_entries"]==2
+    print(json.dumps(result,indent=2))
+
+
+def test_zip_with_multiple_projects_rejected(tmp_path):
+    path=tmp_path/"ambiguous.zip"
+    with ZipFile(path,"w") as archive:
+        archive.writestr("one.pcbstudio.json","{}")
+        archive.writestr("two.pcbstudio.json","{}")
+    with pytest.raises(ValueError,match="exactly one"):
+        bp.read_project(path)
