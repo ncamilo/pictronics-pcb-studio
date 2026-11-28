@@ -14,6 +14,7 @@ from pcb_studio.domain.depth import DepthSetup, validate_depth
 from pcb_studio.domain.tools import ProcessSettings
 from pcb_studio.infrastructure.cam.gerbonara_adapter import GerbonaraImporter
 from pcb_studio.infrastructure.cam.geometry_job import plan_geometry_job, describe_geometry_job
+from pcb_studio.infrastructure.cam.job_preview import JobDiagnostic
 from pcb_studio.infrastructure.cam.project_cache import cache_key,read_cache,write_cache,cache_directory
 
 MAX_FILE=32*1024*1024
@@ -161,7 +162,8 @@ def save_project(path,project,sources,frame,cam,nc,*,job=None,progress=None):
             "manufacturing_ready":False,"name":project.name,"sources":sources,
             "work_frame":asdict(frame),"cam":cam_settings(cam),
             "nc":None if nc is None else {"setup":asdict(nc[0]),
-                         "settings":[asdict(p) for p in nc[1]]}}
+                         "settings":[asdict(p) for p in nc[1]],
+                         "stages":None if job is None else [[s.operation,s.diameter_mm] for s in job.stages]}}
     verify_sources(project.name,sources,progress=progress)
     payload=json.dumps(record,allow_nan=False,indent=2).encode("utf-8")
     if len(payload)>MAX_PROJECT:
@@ -245,12 +247,24 @@ def load_project(path,*,progress=None,with_cache_status=False):
             progress("Checking saved NC settings")
         setup=DepthSetup(**d["nc"]["setup"])
         params=tuple(ProcessSettings(**p) for p in d["nc"]["settings"])
-        if job is None or len(params)!=len(job.stages):
-            raise ValueError("NC settings do not match CAM stages")
-        for s,p in zip(job.stages,params):
-            validate_depth(s.operation,p.depth_mm,setup)
-            if (p.feed_xy_mm_min is None)!=(s.operation=="drill"):
-                raise ValueError("NC feed does not match operation")
-        nc=(setup,params)
+        if job is None:
+            raise ValueError("NC settings without CAM")
+        identity=[[s.operation,s.diameter_mm] for s in job.stages]
+        saved_identity=d["nc"].get("stages")
+        if (not _cacheable_job(job) or len(params)!=len(job.stages)
+                or (saved_identity is not None and saved_identity!=identity)):
+            # A revised planner can restore stages missing in legacy archives.
+            # Never shift saved machining settings onto a different tool.
+            detail="Saved NC settings discarded: CAM stages changed or isolation rejected; review all NC settings"
+            if progress:
+                progress(detail)
+            job=replace(job,diagnostics=job.diagnostics+(JobDiagnostic("saved_nc_settings_discarded",detail),))
+            cam=describe_geometry_job(project,job,**settings)
+        else:
+            for s,p in zip(job.stages,params):
+                validate_depth(s.operation,p.depth_mm,setup)
+                if (p.feed_xy_mm_min is None)!=(s.operation=="drill"):
+                    raise ValueError("NC feed does not match operation")
+            nc=(setup,params)
     result=(project,d["sources"],frame,cam,job,nc)
     return (*result,hit) if with_cache_status else result

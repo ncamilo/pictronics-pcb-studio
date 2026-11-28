@@ -97,3 +97,33 @@ def test_synthetic_board_integration():
     assert LineString(p.paths[0]).is_ring
     print(f"synthetic isolation: {len(p.paths[0])} vertices, "
           f"{LineString(p.paths[0]).length:.6f} mm centerline")
+
+
+def test_panel_sweeps_match_union_reference():
+    from math import cos,pi
+    from shapely.ops import unary_union
+    board=unary_union([box(30*x,65*y,30*x+27,65*y+60)
+                       for x in range(6) for y in range(2)])
+    copper=unary_union([box(30*x+2+5*i,65*y+3+8*j,30*x+4+5*i,65*y+4+8*j)
+                        for x in range(6) for y in range(2)
+                        for i in range(4) for j in range(4)])
+    [preview]=generate_isolation_preview(copper,board,0.15)
+    assert len(preview.paths)==192
+    radius=0.075/cos(pi/256)
+    reference=unary_union([LineString(path).buffer(radius,quad_segs=64)
+                           for path in preview.paths])
+    assert reference.disjoint(copper) and board.covers(reference)
+
+
+def test_panel_rejected_later_pass_keeps_all_prior_contours():
+    from shapely.ops import unary_union
+    board=unary_union([box(30*x,65*y,30*x+27,65*y+60)
+                       for x in range(6) for y in range(2)])
+    copper=unary_union([box(30*x+0.2,65*y+3,30*x+4,65*y+7)
+                        for x in range(6) for y in range(2)])
+    rejected=[]
+    previews=generate_isolation_preview(copper,board,0.15,passes=5,overlap=0.1,
+                                      on_rejected_pass=lambda i,why: rejected.append((i,why)))
+    assert len(previews)==1 and len(previews[0].paths)==12
+    assert rejected==[(1,"Preview swept tool leaves board material")]
+    assert previews==generate_isolation_preview(copper,board,0.15)

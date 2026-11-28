@@ -6,10 +6,9 @@ Independent implementation using Shapely; no upstream source copied.
 from dataclasses import dataclass
 from math import isfinite, radians, tan
 
-from shapely import get_coordinates
+from shapely import get_coordinates, prepare
 from shapely.geometry import LineString, Polygon, MultiPolygon
 from shapely.geometry.polygon import orient
-from shapely.ops import unary_union
 
 
 @dataclass(frozen=True)
@@ -67,6 +66,11 @@ def generate_isolation_preview(copper, board, diameter_mm, *, passes=1,
     # 64-segment-per-quadrant circular chords contain the ideal disk.
     from math import cos, pi
     swept_radius = radius / cos(pi / 256)
+    # A union is disjoint from copper and covered by the board iff every
+    # constituent sweep is. Prepared predicates avoid constructing a huge
+    # temporary union across all boards, without reducing buffer precision.
+    prepare(copper)
+    prepare(board)
     results = []
     for i in range(passes):
         offset = radius + clearance_mm + i * diameter_mm * (1 - overlap)
@@ -77,12 +81,16 @@ def generate_isolation_preview(copper, board, diameter_mm, *, passes=1,
             ordered = orient(poly, sign=-1.0 if clockwise else 1.0)
             for ring in (ordered.exterior, *ordered.interiors):
                 paths.append(tuple((float(x), float(y)) for x, y in ring.coords))
-        swept = unary_union([LineString(path).buffer(swept_radius, quad_segs=64)
-                             for path in paths])
         reason = None
-        if not swept.disjoint(copper):
-            reason = "Preview swept tool intersects copper"
-        elif not board.covers(swept):
+        outside = False
+        for path in paths:
+            swept = LineString(path).buffer(swept_radius, quad_segs=64)
+            if not copper.disjoint(swept):
+                reason = "Preview swept tool intersects copper"
+                break
+            if not outside and not board.covers(swept):
+                outside = True
+        if reason is None and outside:
             reason = "Preview swept tool leaves board material"
         if reason is not None:
             if on_rejected_pass is None:

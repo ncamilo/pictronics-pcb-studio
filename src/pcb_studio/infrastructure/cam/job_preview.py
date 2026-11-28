@@ -1,6 +1,7 @@
 """Compose the experimental CAM engines without creating executable instructions."""
 from dataclasses import dataclass
 from math import isfinite
+from time import perf_counter
 from typing import Literal
 
 from shapely.geometry import LineString, Point
@@ -88,22 +89,32 @@ def plan_job_preview(project: PCBProject, stock: BoardOutline, *,
     tabs = tuple(tabs)
     if progress:
         progress('Preparing board and copper geometry')
+    tick=perf_counter()
     board = geometry_from_outline(project.outline)
     copper = geometry_from_copper(project.copper[0])
+    if progress:
+        progress(f'Board and copper geometry: {perf_counter()-tick:.2f} s')
     # Validate stock and all cutout paths up front. No partial object is returned.
     if progress:
         progress('Calculating compensated cutout and holding tabs')
+    tick=perf_counter()
     cutout = plan_cutout_preview(project.outline, stock, cutout_diameter_mm,
                                   tabs=tabs, margin_mm=clearance_mm)
     if progress:
+        progress(f'Cutout and tabs: {perf_counter()-tick:.2f} s')
         progress('Grouping and optimizing drilling paths')
+    tick=perf_counter()
     drilling = plan_drilling_preview(project.drills, project.outline,
                                       start=start, edge_clearance_mm=clearance_mm)
     if progress:
+        progress(f'Drilling paths: {perf_counter()-tick:.2f} s')
         progress('Calculating isolation and residual coverage')
+    tick=perf_counter()
     isolation = plan_multi_tool_preview(
         copper, board, isolation_tools, target_width_mm=target_width_mm,
         clearance_mm=clearance_mm, critical_points=critical_points)
+    if progress:
+        progress(f'Isolation and residual coverage: {perf_counter()-tick:.2f} s')
     stages = []
     diagnostics = []
     for i, s in enumerate(isolation.stages):

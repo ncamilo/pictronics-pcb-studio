@@ -558,6 +558,8 @@ class StudioWindow(QWidget):
         codes={d.code for d in job.diagnostics} if job is not None else set()
         warning=(" | CAM failed: no isolation paths" if "no_isolation_paths" in codes else
                  " | CAM partial: rejected isolation pass/tool" if codes & {"isolation_pass_rejected","isolation_tool_rejected"} else "")
+        if "saved_nc_settings_discarded" in codes:
+            warning+=" | Saved NC settings discarded; review tools"
         self.message.setText("Project restored | "+("Local cache hit" if hit else "Geometry/CAM recalculated")+warning+" | OFFLINE ONLY")
 
     def save_project_dialog(self):

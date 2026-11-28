@@ -193,3 +193,33 @@ def test_cam_cache_matches_disabled_cache(window,tmp_path,local_cache,monkeypatc
     cold=pf.load_project(path,with_cache_status=True)
     assert not cold[-1]
     assert warm[:-1]==cold[:-1]
+
+
+def test_legacy_project_with_missing_nc_stage_reopens(window,tmp_path,local_cache):
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    assert window.write_nc_previews(tmp_path,SETUP,PARAMS)
+    path=tmp_path/"legacy.pcbstudio.json"
+    window.write_project(path)
+    d=json.loads(path.read_text())
+    d["nc"].pop("stages",None)
+    d["nc"]["settings"]=d["nc"]["settings"][1:]
+    path.write_text(json.dumps(d))
+    assert window.read_project(path),window.message.text()
+    assert window.nc_settings is None
+    assert any(s.operation=="isolation" for s in window.cam_job.stages)
+    assert "Saved NC settings discarded" in window.message.text()
+
+
+def test_saved_nc_stage_identity_mismatch_does_not_reassign_settings(window,tmp_path,local_cache):
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    assert window.write_nc_previews(tmp_path,SETUP,PARAMS)
+    path=tmp_path/"identity.pcbstudio.json"
+    window.write_project(path)
+    d=json.loads(path.read_text())
+    d["nc"]["stages"][0][1]=99
+    path.write_text(json.dumps(d))
+    assert window.read_project(path),window.message.text()
+    assert window.nc_settings is None
+    assert "Saved NC settings discarded" in window.message.text()
