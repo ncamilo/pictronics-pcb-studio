@@ -63,13 +63,22 @@ def benchmark(vertices,frames,*,visual_lod=True,visual_culling=True):
     for label,zoom,mirror in (("fit",1.,"none"),("zoom_8x",8.,"none"),("mirrored_fit",1.,"x"),("zoom_64x",64.,"none")):
         widget.set_work_frame(WorkFrame((124.,0.) if mirror=="x" else (0.,0.),mirror))
         widget.viewport.zoom=zoom
+        if label=="zoom_64x":
+            # Center on the first actual isolation vertex, not an empty gap.
+            from PySide6.QtCore import QRectF
+            target=QRectF(*widget.plot_rect()).center()
+            current=widget.screen_at(cam["stages"][0]["paths"][0][0])
+            widget.viewport.translate(target.x()-current.x(),target.y()-current.y())
+        pan=widget.viewport.pan
         times=[]
         for i in range(frames):
-            widget.viewport.pan=(float(i*2),float(i))
+            widget.viewport.pan=(pan[0]+float(i*2),pan[1]+float(i))
             start=perf_counter()
             image=widget.grab()
             times.append(perf_counter()-start)
             assert not image.isNull() and image.width()>=1200
+        if label=="zoom_64x" and visual_lod and visual_culling:
+            assert widget.last_render_stats[0]["visible_paths"]>0
         results.append(dict(view=label,frames=frames,first_seconds=times[0],
                             median_seconds=median(times),max_seconds=max(times),
                             render_stats=widget.last_render_stats))

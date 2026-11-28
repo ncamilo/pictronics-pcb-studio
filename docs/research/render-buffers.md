@@ -26,3 +26,18 @@ splitting or joining geometry. A fully visible stage uses the original
 cached compound path. The benchmark includes LOD-only and LOD+culling
 and a 64x view; reported visible vertex counts refer to the selected LOD.
 The additional Qt path cache consumes memory not included in array bytes.
+
+## Experimental VisPy/OpenGL isolation snapshot
+The optional gpu extra pins VisPy 0.15.2. The desktop button launches a
+separate child process, using a temporary local NPZ containing only the
+visible isolation paths in the current work frame. The snapshot does not
+follow later edits and is not a replacement for the board view. Float64
+coordinates are centered before conversion to float32; path connectivity
+uses uint32 pairs with no cross-path connections. Conversion errors above
+0.0001 mm are refused. The GPU preview is full-resolution centerlines
+only, with independent zoom and pan; no copper fills, measurements, drill
+markers, toolpath execution or manufacturing authorization. Missing package,
+unsupported Qt platform and child failure leave the raster view available.
+The separate Ubuntu workflow exercises a real GL context via Xvfb/Mesa
+software rendering. It does not establish hardware GPU performance.
+The raster 64x benchmark now centers on an actual trajectory.

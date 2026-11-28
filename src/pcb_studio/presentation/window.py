@@ -142,6 +142,9 @@ class StudioWindow(QWidget):
         right.insertWidget(3,self.work_label)
         self.tab_count=QLabel("Tabs: CAM not planned")
         right.insertWidget(4,self.tab_count)
+        self.gpu_preview=QPushButton("GPU preview (experimental)")
+        self.gpu_preview.clicked.connect(self.open_gpu_preview)
+        self.gpu_preview.setToolTip("Separate read-only isolation snapshot; requires optional VisPy/OpenGL")
         self.grid=QCheckBox("Grid")
         self.grid.setChecked(True)
         self.grid.toggled.connect(self.board.set_grid)
@@ -151,7 +154,7 @@ class StudioWindow(QWidget):
         self.measurement=QLabel("Measurement: —")
         self.board.cursor_changed.connect(self.cursor.setText)
         self.board.measurement_changed.connect(self.measurement.setText)
-        for widget in (self.fit,self.work_setup,self.pick_zero,self.grid,self.measure,self.cursor,self.measurement):
+        for widget in (self.fit,self.work_setup,self.pick_zero,self.grid,self.measure,self.gpu_preview,self.cursor,self.measurement):
             inspect.addWidget(widget)
         inspect.addStretch()
         layout.addWidget(self.inspect_bar)
@@ -283,6 +286,12 @@ class StudioWindow(QWidget):
         self._task_apply=None
         worker.deleteLater()
         self.refresh()
+
+    def open_gpu_preview(self):
+        if self.busy or self.cam_geometry is None:
+            return
+        from pcb_studio.presentation.gpu_launcher import open_gpu_snapshot
+        self.message.setText(open_gpu_snapshot(self))
 
     def open_cache_manager(self):
         if self.busy:
@@ -670,6 +679,8 @@ class StudioWindow(QWidget):
         self.plan_cam.setEnabled(self.project is not None and self.project.outline is not None)
         self.pick_zero.setEnabled(self.project is not None and self.project.outline is not None)
         self.save_cam.setEnabled(not self.busy and self.cam_geometry is not None)
+        self.gpu_preview.setEnabled(not self.busy and self.cam_geometry is not None and
+                                    any(s["operation"]=="isolation" for s in self.cam_geometry["stages"]))
         nc_allowed=(self.cam_job is not None and
                     any(s.operation=="isolation" for s in self.cam_job.stages) and
                     not any(d.code in ("isolation_pass_rejected","isolation_tool_rejected")
