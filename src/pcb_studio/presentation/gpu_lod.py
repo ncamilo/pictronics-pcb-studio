@@ -1,0 +1,109 @@
+"""Display-only LOD and viewport selection for indexed isolation lines."""
+from dataclasses import dataclass
+from math import isfinite,sqrt
+import numpy as np
+from pcb_studio.presentation.render_buffers import (PathBuffer,LOD_TOLERANCES,
+    PIXEL_TOLERANCE,MIN_STAGE_VERTICES,path_bounds,visible_indices)
+
+
+@dataclass(frozen=True)
+class Level:
+    pos: np.ndarray
+    edges: np.ndarray
+    bounds: np.ndarray
+    edge_offsets: np.ndarray
+
+    @classmethod
+    def from_buffer(cls,buffer):
+        starts=np.arange(len(buffer.vertices)-1,dtype=np.uint32)
+        keep=np.ones(len(starts),dtype=bool)
+        keep[buffer.offsets[1:-1]-1]=False
+        starts=starts[keep]
+        offsets=buffer.offsets-np.arange(len(buffer.offsets))
+        return cls(buffer.vertices.astype(np.float32),np.column_stack((starts,starts+1)),
+                   path_bounds(buffer),offsets)
+
+    def select(self,view):
+        selected=visible_indices(self.bounds,view)
+        if len(selected)==len(self.bounds):
+            edges=self.edges
+        elif len(selected):
+            edges=np.concatenate([self.edges[self.edge_offsets[i]:self.edge_offsets[i+1]]
+                                  for i in selected],axis=0)
+        else:
+            edges=self.edges[:0]
+        return tuple(map(int,selected)),edges
+
+
+def camera_view(rect,size,pixel_ratio):
+    """Aspect=1 PanZoomCamera: expand requested rect to viewbox aspect.
+
+    Return padded local-coordinate bounds and physical pixel scale.
+    Use the same uniform scale as VisPy, including letterbox expansion.
+    """
+    x,y,w,h=map(float,rect)
+    sw,sh=map(float,size)
+    if not all(isfinite(v) for v in (x,y,w,h,sw,sh,pixel_ratio)) or min(w,h,sw,sh,pixel_ratio)<=0:
+        return None
+    scale=min(sw/w,sh/h)
+    vw,vh=sw/scale,sh/scale
+    cx,cy=x+w/2,y+h/2
+    pad=8/scale
+    return (cx-vw/2-pad,cy-vh/2-pad,cx+vw/2+pad,cy+vh/2+pad),scale*pixel_ratio
+
+
+class IsolationLOD:
+    def __init__(self,pos,edges,*,extra_budget=262144):
+        # Recover exact independent path boundaries from validated line pairs.
+        starts=np.asarray(edges[:,0],dtype=np.int64)
+        gaps=np.flatnonzero(np.diff(starts)>1)
+        breaks=starts[gaps]+2
+        offsets=np.concatenate(([0],breaks,[len(pos)]))
+        if starts[0]!=0 or starts[-1]!=len(pos)-2 or np.any(np.diff(offsets)<2):
+            raise ValueError("Invalid isolation path connectivity")
+        buffer=PathBuffer.from_paths(tuple(pos[a:b] for a,b in zip(offsets[:-1],offsets[1:])))
+        self.levels={0.:Level.from_buffer(buffer)}
+        if not np.array_equal(self.levels[0.].edges,edges):
+            raise ValueError("Invalid isolation path connectivity")
+        if len(pos)>=MIN_STAGE_VERTICES:
+            # Coarse levels first. Bound extra geometry, not just the input.
+            for t in reversed(LOD_TOLERANCES):
+                simplified=buffer.simplified(t)
+                n=len(simplified.vertices)
+                if n<len(pos) and n<=extra_budget:
+                    self.levels[t]=Level.from_buffer(simplified)
+                    extra_budget-=n
+
+    def choose(self,scale,coordinate_error):
+        # Float32 snapshot error is per axis; include its Euclidean bound.
+        # No simplification if the pixel budget is exhausted. At extreme
+        # zoom the full snapshot still has its original float32 precision.
+        budget=PIXEL_TOLERANCE/scale-sqrt(2)*coordinate_error
+        return max((t for t in self.levels if t<=budget),default=0.)
+
+
+class IsolationVisual:
+    def __init__(self,visual,lod):
+        self.visual=visual
+        self.lod=lod
+        self.key=None
+        self.stats={}
+
+    def update(self,view,scale,error):
+        t=self.lod.choose(scale,error)
+        level=self.lod.levels[t]
+        selected,edges=level.select(view)
+        key=(t,selected)
+        if key!=self.key:
+            if len(edges):
+                if self.key is None or self.key[0]!=t:
+                    self.visual.set_data(pos=level.pos,connect=edges)
+                else:
+                    self.visual.set_data(connect=edges)
+            self.visual.visible=bool(len(edges))
+            self.key=key
+        # Indices reference the chosen level's persistent vertex buffer.
+        self.stats=dict(tolerance_mm=t,total_paths=len(level.bounds),
+                        visible_paths=len(selected),buffer_vertices=len(level.pos),
+                        submitted_segments=len(edges),
+                        full_segments=len(self.lod.levels[0.].edges))

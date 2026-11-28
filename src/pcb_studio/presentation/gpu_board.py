@@ -11,6 +11,7 @@ from shapely import constrained_delaunay_triangles
 from shapely.geometry import Polygon, Point, LineString
 from pcb_studio.domain.pcb import outline_boards
 from pcb_studio.presentation.render_buffers import PathBuffer
+from pcb_studio.presentation.gpu_lod import IsolationLOD,IsolationVisual,camera_view
 from pcb_studio.presentation.gpu_preview import MAX_VERTICES, MAX_SNAPSHOT_BYTES, MAX_FLOAT32_ERROR_MM
 
 # Fixed primitive/color vocabulary; batches appear in original draw order.
@@ -178,14 +179,22 @@ def read_board(path):
     return batches,center,float(error)
 
 
-def make_board_canvas(batches,center):
+def make_board_canvas(batches,center,*,error=0.,optimize=True):
     import vispy
     vispy.use(app="pyside6")
     from vispy import scene
     canvas=scene.SceneCanvas(title="Pictronics — experimental layered GPU snapshot (offline)",
                              size=(1200,800),keys="interactive",show=True,bgcolor="#182638")
     view=canvas.central_widget.add_view()
-    view.camera=scene.PanZoomCamera(aspect=1)
+    controllers=[]
+    class LodCamera(scene.PanZoomCamera):
+        def view_changed(self):
+            super().view_changed()
+            callback=getattr(self,"lod_callback",None)
+            if callback is not None:
+                callback()
+    view.camera=LodCamera(aspect=1)
+    extra_budget=262144
     for order,b in enumerate(batches):
         kind,color=STYLES[b.style]
         if kind=="mesh":
@@ -196,6 +205,10 @@ def make_board_canvas(batches,center):
         else:
             visual=scene.visuals.Markers(parent=view.scene)
             visual.set_data(b.pos,face_color=color,edge_color=color,size=7)
+        if optimize and b.style=="isolation":
+            lod=IsolationLOD(b.pos,b.indices,extra_budget=extra_budget)
+            extra_budget-=sum(len(level.pos) for t,level in lod.levels.items() if t)
+            controllers.append(IsolationVisual(visual,lod))
         visual.order=order
         visual.set_gl_state(depth_test=False,blend=True,blend_func=("src_alpha","one_minus_src_alpha"))
     lo=np.min([b.pos.min(axis=0) for b in batches],axis=0)
@@ -210,7 +223,16 @@ def make_board_canvas(batches,center):
     lo=lo-extent*0.06
     hi=hi+extent*0.06
     view.camera.rect=(*map(float,lo),*map(float,hi-lo))
-    return canvas
+    def update_lod():
+        r=view.camera.rect
+        info=camera_view((r.left,r.bottom,r.width,r.height),view.size,canvas.pixel_scale)
+        if info:
+            bounds,scale=info
+            for controller in controllers:
+                controller.update(bounds,scale,error)
+    view.camera.lod_callback=update_lod
+    update_lod()
+    return canvas,view,controllers,update_lod
 
 
 def main():
@@ -218,15 +240,17 @@ def main():
     parser.add_argument("snapshot",type=Path)
     parser.add_argument("--smoke",action="store_true")
     parser.add_argument("--frames",type=int,default=3)
+    parser.add_argument("--full-resolution",action="store_true",help="Disable visual LOD and culling")
     args=parser.parse_args()
     if not 1<=args.frames<=20:
         parser.error("frames must be between 1 and 20")
     batches,center,error=read_board(args.snapshot)
     from vispy import app
     start=perf_counter()
-    canvas=make_board_canvas(batches,center)
+    canvas,view,controllers,update_lod=make_board_canvas(batches,center,error=error,optimize=not args.full_resolution)
     try:
         app.process_events()
+        update_lod()
         image=canvas.render()
         first=perf_counter()-start
         # Exact palette checks: independent colors must actually reach the framebuffer.
@@ -240,14 +264,37 @@ def main():
             for style in ("board","bottom","isolation","hole_edge","cutout_external","tabs"):
                 if style in pixels and not pixels[style]:
                     raise RuntimeError(f"Layer {style} did not render")
-        times=[]
-        for _ in range(args.frames):
-            t=perf_counter()
-            canvas.render()
-            times.append(perf_counter()-t)
+        results=[]
+        r=view.camera.rect
+        fit=(r.left,r.bottom,r.width,r.height)
+        iso=next((b for b in batches if b.style=="isolation"),None)
+        target=iso.pos[0] if iso is not None else np.array([fit[0]+fit[2]/2,fit[1]+fit[3]/2])
+        for zoom in (1,8,64) if args.smoke else (1,):
+            if zoom==1:
+                view.camera.rect=fit
+            else:
+                w,h=fit[2]/zoom,fit[3]/zoom
+                view.camera.rect=(float(target[0])-w/2,float(target[1])-h/2,w,h)
+            update_lod()
+            times=[]
+            for _ in range(args.frames):
+                t=perf_counter()
+                capture=canvas.render()
+                times.append(perf_counter()-t)
+            stats=[dict(c.stats) for c in controllers]
+            if args.smoke and iso is not None:
+                if not np.any((capture[:,:,1].astype(np.int16)-capture[:,:,0]>60)&
+                              (capture[:,:,1].astype(np.int16)-capture[:,:,2]>20)):
+                    raise RuntimeError("Isolation missing in zoom capture")
+                if controllers and not sum(s["submitted_segments"] for s in stats):
+                    raise RuntimeError("Visible isolation was culled")
+            results.append(dict(zoom=zoom,median_seconds=median(times),isolation=stats))
+        view.camera.rect=fit
+        update_lod()
         print("GPU BOARD "+json.dumps(dict(batches=len(batches),vertices=sum(len(b.pos) for b in batches),
               styles=list(pixels),pixels=pixels,float32_error_mm=error,
-              first_capture_seconds=first,median_capture_seconds=median(times),
+              first_capture_seconds=first,median_capture_seconds=results[0]['median_seconds'],
+              optimized=not args.full_resolution,views=results,
               manufacturing_ready=False)),flush=True)
         if not args.smoke:
             app.run()

@@ -33,7 +33,7 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" glxinfo -B
           xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" python research/probe_qt_opengl.py
-      - run: python -m pytest tests/test_gpu_preview.py tests/test_gpu_board.py -v
+      - run: python -m pytest tests/test_gpu_preview.py tests/test_gpu_board.py tests/test_gpu_lod.py -v
       - name: Create one-million-vertex isolation snapshot
         run: python -c "import sys; sys.path.insert(0,'research'); from benchmark_board_render import fixture; from pcb_studio.presentation.gpu_preview import write_snapshot; from pcb_studio.domain.work_frame import WorkFrame; _,c=fixture(1000000); write_snapshot('gpu.npz',c['stages'][0]['paths'],WorkFrame())"
       - name: Render with actual Mesa OpenGL context
@@ -43,3 +43,5 @@ jobs:
         run: python research/benchmark_gpu_board.py gpu-board.npz
       - name: Render board, copper, drills, cutouts and tabs with Mesa
         run: xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" python -m pcb_studio.presentation.gpu_board gpu-board.npz --smoke
+      - name: Compare full-resolution layered OpenGL
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" python -m pcb_studio.presentation.gpu_board gpu-board.npz --smoke --full-resolution

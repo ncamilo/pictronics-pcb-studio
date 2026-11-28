@@ -63,3 +63,16 @@ budgets include mesh vertices. Copper is opaque and circles/capsules are
 tessellated for display (64 segments per quadrant); tabs lack text labels.
 No live synchronization, grid, measurement, tool execution or GPU LOD
 is implemented in this viewer. QPainter remains the full working view.
+
+## OpenGL isolation LOD and culling
+The child process reconstructs independent isolation polylines from the
+validated indexed snapshot. It builds bounded display-only simplification
+levels from the float32 snapshot, with a shared 262144-extra-vertex budget.
+The camera's aspect-correct visible area and physical pixel scale select
+the LOD; the 0.25-pixel simplification budget includes the original snapshot's
+coordinate quantization bound. Full resolution is used when no LOD fits.
+Eight logical pixels of padding retain border lines. Index subsets cull
+whole paths without altering the vertex buffer; unchanged selections
+do not update the visual. Other layers are not simplified or culled.
+The --full-resolution switch and fit/8x/64x captures compare both modes.
+Extreme zoom still has the float32 snapshot's original precision limit.
