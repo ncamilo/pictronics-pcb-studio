@@ -555,7 +555,10 @@ class StudioWindow(QWidget):
             self.apply_cam(cam,job)
         self.nc_settings=nc
         self.refresh()
-        self.message.setText("Project restored | "+("Local cache hit" if hit else "Geometry/CAM recalculated")+" | OFFLINE ONLY")
+        codes={d.code for d in job.diagnostics} if job is not None else set()
+        warning=(" | CAM failed: no isolation paths" if "no_isolation_paths" in codes else
+                 " | CAM partial: rejected isolation pass/tool" if codes & {"isolation_pass_rejected","isolation_tool_rejected"} else "")
+        self.message.setText("Project restored | "+("Local cache hit" if hit else "Geometry/CAM recalculated")+warning+" | OFFLINE ONLY")
 
     def save_project_dialog(self):
         if not self.project_sources:
@@ -597,7 +600,11 @@ class StudioWindow(QWidget):
         self.plan_cam.setEnabled(self.project is not None and self.project.outline is not None)
         self.pick_zero.setEnabled(self.project is not None and self.project.outline is not None)
         self.save_cam.setEnabled(not self.busy and self.cam_geometry is not None)
-        self.save_nc.setEnabled(not self.busy and self.cam_job is not None)
+        nc_allowed=(self.cam_job is not None and
+                    any(s.operation=="isolation" for s in self.cam_job.stages) and
+                    not any(d.code in ("isolation_pass_rejected","isolation_tool_rejected")
+                            for d in self.cam_job.diagnostics))
+        self.save_nc.setEnabled(not self.busy and nc_allowed)
         self.previous.setEnabled(self.data is not None and self.slider.value()>0)
         self.next.setEnabled(self.data is not None and self.slider.value()<self.slider.maximum())
         for control in (self.slider,self.stage,self.rapid):

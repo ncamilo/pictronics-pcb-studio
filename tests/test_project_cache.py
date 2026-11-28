@@ -160,3 +160,36 @@ def test_cam_miss_reuses_import_geometry(window,tmp_path,local_cache,monkeypatch
     assert window.read_project(path),window.message.text()
     assert "recalculated" in window.message.text()
     assert not window.cam_job.cutout.tab_gaps
+
+
+def test_incomplete_cam_not_cached(window,tmp_path,local_cache,monkeypatch):
+    from dataclasses import replace
+    from pcb_studio.infrastructure.cam.job_preview import JobDiagnostic
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    job=window.cam_job
+    rejected=replace(job,diagnostics=job.diagnostics+(JobDiagnostic(
+        "isolation_pass_rejected","Pass 2/5: leaves board"),))
+    path=tmp_path/"incomplete.pcbstudio.json"
+    pf.save_project(path,window.project,window.project_sources,window.work_frame,
+                    window.cam_geometry,None,job=rejected)
+    key=pc.cache_key(window.project.name,window.project_sources,pf.cam_settings(window.cam_geometry))
+    assert not (local_cache/(key+".cache")).exists()
+    # Even a correctly encoded incomplete CAM record must not count as a hit.
+    assert pc.write_cache(key,window.project,rejected)
+    result=pf.load_project(path,with_cache_status=True)
+    assert not result[-1]
+    assert result[4]==job
+
+
+def test_cam_cache_matches_disabled_cache(window,tmp_path,local_cache,monkeypatch):
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    path=tmp_path/"compare.pcbstudio.json"
+    window.write_project(path)
+    warm=pf.load_project(path,with_cache_status=True)
+    assert warm[-1]
+    monkeypatch.setenv("PCB_STUDIO_DISABLE_CACHE","1")
+    cold=pf.load_project(path,with_cache_status=True)
+    assert not cold[-1]
+    assert warm[:-1]==cold[:-1]
