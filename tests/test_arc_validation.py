@@ -93,3 +93,45 @@ def test_boundary_chunk_seams_and_holes():
             p=ring.coords[k]
             line=LineString((p,(p[0]*1.01,p[1]*1.01)))
             assert index.within(line,1e-8,line.buffer(1e-8).envelope)
+
+
+def test_dense_clearance_benchmark():
+    """Measure both predicates on identical dense geometry, without timing assertions."""
+    from math import ulp
+    from time import perf_counter
+    import json
+    from shapely.geometry import Point,LineString
+    from pcb_studio.infrastructure.cam.arc_study import Span
+    copper=Point(0,0).buffer(2,quad_segs=2048)
+    board=Point(0,0).buffer(4,quad_segs=2048)
+    radius=0.075
+    error=0.001
+    paths=[]
+    for i in range(512):
+        # Alternate clear and too-close centerlines around the entire ring.
+        r=2.077 if i%2==0 else 2.074
+        theta=i*2*pi/512
+        paths.append(tuple((r*cos(theta+k/4096),r*sin(theta+k/4096)) for k in range(65)))
+    started=perf_counter()
+    reference=[]
+    for path in paths:
+        line=LineString(path)
+        margin=radius+error+1e-9+64*max(ulp(v) for v in (*line.bounds,radius,error))
+        reference.append("copper_clearance" if line.distance(copper)<=margin else
+                         "accepted" if board.covers(line) and line.distance(board.boundary)>margin
+                         else "board_clearance")
+    reference_seconds=perf_counter()-started
+    started=perf_counter()
+    sweep=SweepCheck(copper,board)
+    build_seconds=perf_counter()-started
+    span=Span(0,64,(0,0),False)
+    started=perf_counter()
+    indexed=[sweep.reason(path,span,radius,error) for path in paths]
+    indexed_seconds=perf_counter()-started
+    assert indexed==reference
+    assert set(indexed)=={"accepted","copper_clearance"}
+    print("ARC CLEARANCE BENCHMARK "+json.dumps(dict(
+        queries=len(paths),copper_vertices=len(copper.exterior.coords),
+        board_vertices=len(board.exterior.coords),reference_seconds=reference_seconds,
+        index_build_seconds=build_seconds,indexed_seconds=indexed_seconds,
+        speedup=reference_seconds/indexed_seconds,identical=True)),flush=True)
