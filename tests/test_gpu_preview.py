@@ -33,3 +33,22 @@ def test_gpu_precision_limit_and_invalid_buffers(tmp_path):
              center=np.zeros(2),error=np.asarray(0.0))
     with pytest.raises(ValueError):
         read_snapshot(path)
+
+
+def test_gpu_launcher_missing_dependency(monkeypatch):
+    pytest.importorskip("PySide6")
+    from pcb_studio.presentation import gpu_launcher
+    monkeypatch.setattr(gpu_launcher,"find_spec",lambda name:None)
+    assert "QPainter remains active" in gpu_launcher.open_gpu_snapshot(None)
+
+
+def test_gpu_launcher_headless_fallback(monkeypatch):
+    pytest.importorskip("PySide6")
+    from pcb_studio.presentation import gpu_launcher
+    monkeypatch.setattr(gpu_launcher,"find_spec",lambda name:object())
+    class Headless:
+        @staticmethod
+        def platformName():
+            return "offscreen"
+    monkeypatch.setattr(gpu_launcher,"QApplication",Headless)
+    assert "requires a native windowing backend" in gpu_launcher.open_gpu_snapshot(None)

@@ -41,3 +41,13 @@ unsupported Qt platform and child failure leave the raster view available.
 The separate Ubuntu workflow exercises a real GL context via Xvfb/Mesa
 software rendering. It does not establish hardware GPU performance.
 The raster 64x benchmark now centers on an actual trajectory.
+
+## Qt/OpenGL initialization diagnostics
+The first Mesa job passed the four numeric buffer tests but aborted before
+rendering because Qt could not initialize its xcb platform plugin (exit 134).
+The workflow now pins Ubuntu 24.04, installs additional XCB dependencies,
+checks the installed PySide6 plugin with ldd, and separately verifies the
+native Qt OpenGL context before running VisPy. The smoke test records the
+first capture, repeated capture median/max, and green isolation pixel count.
+These timings include software GL and framebuffer readback; they do not
+measure a hardware GPU's presentation frame rate. CPU fallback is unchanged.

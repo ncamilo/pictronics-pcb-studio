@@ -38,14 +38,17 @@ def open_gpu_snapshot(window):
             process.start()
             if not process.waitForStarted(3000):
                 return "GPU preview could not start. QPainter remains active."
+            stopped=False
             try:
                 if process.state()!=QProcess.ProcessState.NotRunning:
                     dialog.exec()
             finally:
                 if process.state()!=QProcess.ProcessState.NotRunning:
+                    stopped=True
                     process.kill()
                     process.waitForFinished(3000)
-                    return "GPU preview closed. QPainter remains active."
+            if stopped:
+                return "GPU preview closed. QPainter remains active."
             if process.exitStatus()!=QProcess.ExitStatus.NormalExit or process.exitCode()!=0:
                 details=bytes(process.readAllStandardOutput()).decode(errors="replace").strip().splitlines()
                 return "GPU preview failed; QPainter remains active. "+(details[-1][:250] if details else "OpenGL initialization or rendering failure.")

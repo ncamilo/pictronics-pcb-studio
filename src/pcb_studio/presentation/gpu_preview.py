@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 from time import perf_counter
+from statistics import median
 import numpy as np
 from pcb_studio.presentation.render_buffers import PathBuffer
 
@@ -84,7 +85,10 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot",type=Path)
     parser.add_argument("--smoke",action="store_true")
+    parser.add_argument("--frames",type=int,default=1,help="Number of captures for the smoke benchmark (1–20)")
     args=parser.parse_args()
+    if not 1<=args.frames<=20:
+        parser.error('--frames must be between 1 and 20')
     pos,edges,center,error=read_snapshot(args.snapshot)
     from vispy import app
     start=perf_counter()
@@ -93,14 +97,30 @@ def main():
         app.process_events()
         # Force a real context and shader draw, rather than trusting import.
         image=canvas.render()
-        if image.ndim!=3 or not np.any(np.ptp(image[:,:,:3],axis=2)>50):
+        first_capture=perf_counter()-start
+        if image.ndim!=3 or image.shape[2]<3:
+            raise RuntimeError("Invalid GPU capture")
+        # Identify the green isolation lines, not just a nonuniform image
+        # or the white origin marker.
+        rgb=image[:,:,:3].astype(np.int16)
+        line_pixels=int(np.count_nonzero((rgb[:,:,1]-rgb[:,:,0]>60)&
+                                         (rgb[:,:,1]-rgb[:,:,2]>20)))
+        if not line_pixels:
             raise RuntimeError("GPU preview did not render isolation lines")
+        capture_times=[]
+        for _ in range(args.frames):
+            capture_start=perf_counter()
+            canvas.render()
+            capture_times.append(perf_counter()-capture_start)
+        canvas.set_current()
         from vispy.gloo import gl
         def info(token):
             value=gl.glGetParameter(token)
             return value.decode(errors="replace") if isinstance(value,bytes) else str(value)
         print("GPU PREVIEW "+json.dumps(dict(vertices=len(pos),segments=len(edges),
-              float32_error_mm=error,first_capture_seconds=perf_counter()-start,
+              float32_error_mm=error,first_capture_seconds=first_capture,
+              line_pixels=line_pixels,capture_frames=args.frames,
+              median_capture_seconds=median(capture_times),max_capture_seconds=max(capture_times),
               gl_version=info(gl.GL_VERSION),renderer=info(gl.GL_RENDERER),
               vendor=info(gl.GL_VENDOR),manufacturing_ready=False)),flush=True)
         if not args.smoke:
