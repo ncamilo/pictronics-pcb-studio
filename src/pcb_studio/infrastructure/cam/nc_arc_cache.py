@@ -19,12 +19,13 @@ MAX_BYTES=24*1024*1024
 WORD=re.compile(r"(?:G1 X"+NUM+r" Y"+NUM+r"|G[23] X"+NUM+r" Y"+NUM+r" I"+NUM+r" J"+NUM+r")")
 
 
-def stage_key(paths,frame,radius,context):
+def stage_key(paths,frame,radius,context,*,vectorized=True):
     h=sha256()
     def add(data):
         h.update(pack(">Q",len(data)))
         h.update(data)
     add(b"nc-xy-templates-v1")
+    add(b"vector-proposal" if vectorized else b"scalar-proposal")
     add(pc.engine_fingerprint().encode())
     add(pack(">dddd",*frame.origin,radius,context[1]))
     add(frame.mirror.encode())
@@ -68,7 +69,8 @@ def _valid(record,paths):
 
 
 class ArcPlanCache:
-    def __init__(self,paths,frame,radius,context):
+    def __init__(self,paths,frame,radius,context,*,vectorized=True):
+        self.vectorized=vectorized
         self.key=None
         self.rows={}
         self.total=0
@@ -83,7 +85,7 @@ class ArcPlanCache:
             self.status="resource_limit"
         elif pc.cache_directory() is not None:
             try:
-                self.key=stage_key(paths,frame,radius,context)
+                self.key=stage_key(paths,frame,radius,context,vectorized=vectorized)
                 record=pc.read_cache_payload(self.key,limit=MAX_BYTES)
                 if _valid(record,paths):
                     self.rows=dict(enumerate(record["rows"]))
@@ -101,7 +103,8 @@ class ArcPlanCache:
                 yield f"{word} F{feed}",count
             return
         row=[]
-        for word,count in encode_path(self.paths[index],self.frame,self.radius,self.context,"1.000000"):
+        for word,count in encode_path(self.paths[index],self.frame,self.radius,self.context,"1.000000",
+                                      vectorized=self.vectorized):
             template=word.rsplit(" F",1)[0]
             if self.collect:
                 if self.total+len(row)>=MAX_COMMANDS:

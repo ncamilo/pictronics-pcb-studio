@@ -102,7 +102,7 @@ def _prepare(job,setup,settings,start_xy,frame,*,vectorized=True):
     return settings,plans,budget
 
 
-def _write_stage(stream,paths,levels,p,safe,frame,tick,*,arc=None,radius=None,arc_plan=None):
+def _write_stage(stream,paths,levels,p,safe,frame,tick,*,arc=None,radius=None,arc_plan=None,vectorized=True):
     from pcb_studio.infrastructure.cam.nc_arc import ARC_MODES,encode_path
     first=frame.to_work(paths[0][0])
     stream.write("\n".join((HEADER,"G21","G90","G94",*(ARC_MODES if arc else ()),
@@ -125,7 +125,7 @@ def _write_stage(stream,paths,levels,p,safe,frame,tick,*,arc=None,radius=None,ar
             current=path[0]
             if arc:
                 words=(arc_plan.words(path_index,feedxy) if arc_plan is not None else
-                       encode_path(path,frame,radius,arc,feedxy))
+                       encode_path(path,frame,radius,arc,feedxy,vectorized=vectorized))
                 for word,covered in words:
                     stream.write(word+"\n")
                     tick(covered)
@@ -334,7 +334,7 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             target=root/name
             arc=context if stage.operation=="isolation" else None
             cache_start=perf_counter()
-            plan=ArcPlanCache(paths,frame,stage.diameter_mm/2,arc) if arc else None
+            plan=ArcPlanCache(paths,frame,stage.diameter_mm/2,arc,vectorized=vectorized) if arc else None
             if plan is not None:
                 cache_plans.append(plan)
                 if progress:
@@ -345,7 +345,7 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             before=(profile["clearance_calls"],profile["clearance_seconds"]) if profile is not None else (0,0.0)
             with target.open("w",encoding="ascii",newline="\n") as stream:
                 if arc:
-                    _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick,arc=arc,radius=stage.diameter_mm/2,arc_plan=plan)
+                    _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick,arc=arc,radius=stage.diameter_mm/2,arc_plan=plan,vectorized=vectorized)
                 else:
                     _write_stage(stream,paths,levels,p,setup.safe_z_mm,frame,tick)
             if profile is not None:

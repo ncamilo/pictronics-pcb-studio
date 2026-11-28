@@ -81,3 +81,15 @@ rare collapsed-edge checks, circular certificates and GEOS clearance are
 unchanged. Larger paths fall back to scalar readback; preflight is chunked.
 The scalar reference is available using vectorized=False on export_stream.
 No float32 or approximate coordinate rounding enters NC verification.
+
+## Vectorized long-arc proposals and single readback certificate
+
+Long candidate spans (64–256 edges) may use NumPy radial/angle screening
+with scalar fallback near decision boundaries. The chosen candidate is
+scalar-certified before publication, and quantized_bound still verifies
+each serialized arc. The independent reader reconstructs the candidate
+center without a redundant preliminary arc_bound; its existing full
+quantized_bound is mandatory. The original scalar search remains available
+via vectorized=False. Scalar and vectorized proposals have separate cache
+keys, so a comparison cannot accidentally reuse vector-generated templates.
+The proposal accelerator is not a substitute for the scalar certificate.

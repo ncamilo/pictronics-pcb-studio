@@ -52,3 +52,19 @@ def test_vectorized_endpoint_search_preserves_corruption_checks():
         word,path,0,frame,0.075,context,100)
     with pytest.raises(ValueError):
         read_arc(word.replace("G2 ","G3 "),path,0,frame,0.075,context,100,workspace=workspace)
+
+
+def test_readback_certifies_candidate_once(monkeypatch):
+    from pcb_studio.infrastructure.cam import arc_validation
+    path=tuple((2+0.5*cos(pi*k/256),2+0.5*sin(pi*k/256)) for k in range(129))
+    frame=WorkFrame()
+    context=(SweepCheck(box(1,1,1.5,1.5),box(0,0,5,5)),0.001)
+    [(word,count)]=list(encode_path(path,frame,0.075,context,"100.000000"))
+    original=arc_validation.arc_bound
+    calls=[]
+    def counted(*a,**kw):
+        calls.append(1)
+        return original(*a,**kw)
+    monkeypatch.setattr(arc_validation,"arc_bound",counted)
+    assert read_arc(word,path,0,frame,0.075,context,100)[0]==128
+    assert len(calls)==1

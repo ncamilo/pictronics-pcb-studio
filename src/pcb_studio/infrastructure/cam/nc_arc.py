@@ -4,7 +4,7 @@ Only XY isolation arcs in an offline preview. G17 and incremental I/J
 are explicit. The rounded mathematical model is not controller validation.
 """
 import re
-from pcb_studio.infrastructure.cam.arc_study import fit_spans, _candidate, MIN_EDGES, MAX_EDGES, _settings
+from pcb_studio.infrastructure.cam.arc_study import fit_spans, _candidate_geometry, MIN_EDGES, MAX_EDGES, _settings
 from pcb_studio.infrastructure.cam.arc_validation import (quantized_bound,SweepCheck,
     _rounded,geometry_from_copper,geometry_from_outline)
 from pcb_studio.infrastructure.cam.gcode_readback import NUM, _values
@@ -38,7 +38,7 @@ def _words(path,span,frame,check):
             _rounded(c[0]-a[0]),_rounded(c[1]-a[1]))
 
 
-def encode_path(path,frame,radius,context,feed):
+def encode_path(path,frame,radius,context,feed,*,vectorized=True):
     """Yield text and number of covered nonduplicate source edges."""
     def lines(first,last):
         for a,b in linear_spans(path,first,last,frame):
@@ -46,7 +46,7 @@ def encode_path(path,frame,radius,context,feed):
             yield f"G1 X{x:.6f} Y{y:.6f} F{feed}",b-a
 
     first=0
-    for span in fit_spans(path,context[1]):
+    for span in fit_spans(path,context[1],vectorized=vectorized):
         check=_check(path,span,frame,radius,context) if span.center is not None else None
         if check is not None:
             yield from lines(first,span.first)
@@ -82,7 +82,10 @@ def read_arc(raw,path,first,frame,radius,context,feed,*,workspace=None):
             continue
         if (_rounded(px),_rounded(py))!=(x,y):
             continue
-        span=_candidate(path,first,last,context[1])
+        # Only reconstruct the candidate center here. _check performs the
+        # full scalar arc_bound inside quantized_bound; doing it twice
+        # does not improve the independent disk verification.
+        span=_candidate_geometry(path,first,last)
         if span is None:
             continue
         check=_check(path,span,frame,radius,context)

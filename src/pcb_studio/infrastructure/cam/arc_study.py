@@ -71,6 +71,7 @@ def arc_bound(path,first,last,center,clockwise,tolerance):
         return None
     sweep=0.0
     worst=0.0
+    previous_radius=radius
     sign=-1 if clockwise else 1
     for i in range(first+1,last+1):
         u,v=path[i][0]-cx,path[i][1]-cy
@@ -86,30 +87,55 @@ def arc_bound(path,first,last,center,clockwise,tolerance):
             return None
         t=max(0.0,min(1.0,-(x*dx+y*dy)/d2))
         low=hypot(x+t*dx,y+t*dy)
-        high=max(hypot(x,y),hypot(u,v))
+        next_radius=hypot(u,v)
+        high=max(previous_radius,next_radius)
         worst=max(worst,abs(low-radius),abs(high-radius))
         if worst+guard>tolerance:
             return None
         x,y=u,v
+        previous_radius=next_radius
     # Endpoints must belong to the same ideal circle, not just be near it.
-    if abs(hypot(x,y)-radius)>guard or sweep<MIN_SWEEP:
+    if abs(previous_radius-radius)>guard or sweep<MIN_SWEEP:
         return None
     return worst+guard
 
 
-def _candidate(path,first,last,tolerance):
+def _candidate_geometry(path,first,last):
     center=_center(path[first],path[(first+last)//2],path[last])
     if center is None:
         return None
     a,b=path[first],path[first+1]
     cross=(a[0]-center[0])*(b[1]-center[1])-(a[1]-center[1])*(b[0]-center[0])
     cw=cross<0
-    if arc_bound(path,first,last,center,cw,tolerance) is None:
-        return None
     return Span(first,last,center,cw)
 
 
-def fit_spans(path,tolerance=0.001):
+def _candidate(path,first,last,tolerance,workspace=None):
+    span=_candidate_geometry(path,first,last)
+    if span is None:
+        return None
+    decision=(workspace.fits(path,first,last,span.center,span.clockwise,tolerance)
+              if workspace is not None else None)
+    if decision is None:
+        decision=arc_bound(path,first,last,span.center,span.clockwise,tolerance) is not None
+    return span if decision else None
+
+
+def _best_span(path,first,limit,tolerance,workspace=None):
+    best=None
+    size=MIN_EDGES
+    while size<=limit:
+        candidate=_candidate(path,first,first+size,tolerance,workspace)
+        if candidate is None:
+            break
+        best=candidate
+        if size==limit:
+            break
+        size=min(size*2,limit)
+    return best
+
+
+def fit_spans(path,tolerance=0.001,*,vectorized=True):
     """Greedy, deterministic, bounded-window proposal. Preserve endpoints.
 
     Unfittable edges remain individual lines; no path joining, smoothing
@@ -120,20 +146,23 @@ def fit_spans(path,tolerance=0.001):
         raise ValueError("Expected at least two path vertices")
     for p in path:
         validate_xy(p)
+    workspace=None
+    if vectorized:
+        try:
+            from pcb_studio.infrastructure.cam.arc_vector import proposal_workspace
+        except ImportError:
+            pass
+        else:
+            workspace=proposal_workspace(path)
     i=0
     end=len(path)-1
     while i<end:
         limit=min(end-i,MAX_EDGES)
-        best=None
-        size=MIN_EDGES
-        while size<=limit:
-            candidate=_candidate(path,i,i+size,tolerance)
-            if candidate is None:
-                break
-            best=candidate
-            if size==limit:
-                break
-            size=min(size*2,limit)
+        best=_best_span(path,i,limit,tolerance,workspace)
+        if (workspace is not None and best is not None and best.last-i>=64 and
+                arc_bound(path,i,best.last,best.center,best.clockwise,tolerance) is None):
+            # A proposal can never bypass the scalar certificate.
+            best=_best_span(path,i,limit,tolerance)
         if best is None:
             best=Span(i,i+1)
         yield best
