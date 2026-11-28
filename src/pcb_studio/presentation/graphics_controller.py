@@ -28,6 +28,7 @@ class GraphicsProbe(QObject):
         if QApplication.platformName() in ("offscreen","minimal"):
             self.completed.emit(None,"Native windowing backend unavailable")
             return
+        self.process.readAllStandardOutput()
         self.running=True
         self.process.setProgram(sys.executable)
         self.process.setArguments(["-m","pcb_studio.presentation.graphics_probe"])
@@ -61,8 +62,8 @@ class GraphicsProbe(QObject):
     def timeout(self):
         if self.running:
             # Mark complete before killing; finished cannot deliver twice.
-            self.deliver(None,"OpenGL probe timed out")
             self.process.kill()
+            self.deliver(None,"OpenGL probe timed out")
 
     def close(self):
         self.running=False

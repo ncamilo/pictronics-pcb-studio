@@ -83,3 +83,31 @@ def test_embedded_gpu_unavailable_preserves_board(window,app,monkeypatch):
     assert window.graphics_mode.currentData()=="gpu"
     assert window.cam_geometry is source and window._gpu_view is None
     assert "QPainter remains active" in window.message.text()
+
+
+def test_auto_small_cam_and_stale_probe_result(window,monkeypatch):
+    from pcb_studio.presentation.graphics_policy import Capabilities
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    source=window.cam_geometry
+    calls=[]
+    monkeypatch.setattr(window.graphics_probe,"start",lambda:calls.append("probe"))
+    window.graphics_mode.setCurrentIndex(1)
+    assert not calls and "Small CAM" in window.graphics_status.text()
+    window.graphics_mode.setCurrentIndex(2)
+    assert calls==["probe"] and "Checking OpenGL" in window.graphics_status.text()
+    window.graphics_mode.setCurrentIndex(0)
+    window.graphics_probe_finished(Capabilities("4.5","test hardware","test vendor",0.01),"passed")
+    assert window._gpu_view is None and window.views.currentWidget() is window.board
+    assert window.graphics_mode.currentData()=="cpu" and window.cam_geometry is source
+
+
+def test_gpu_failed_probe_remains_cpu(window,monkeypatch):
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    monkeypatch.setattr(window.graphics_probe,"start",
+                        lambda:window.graphics_probe_finished(None,"test probe failed"))
+    window.graphics_mode.setCurrentIndex(2)
+    assert window._graphics_checked and window._gpu_view is None
+    assert "test probe failed" in window.graphics_status.text()
+    assert window.views.currentWidget() is window.board

@@ -19,7 +19,8 @@ def test_embedded_gpu_switch_fit_layers_frame_and_inspection(window,app):
     source=window.cam_geometry
     original=window.cam_job
     window.graphics_mode.setCurrentIndex(2)
-    assert wait_until(lambda:window._gpu_view is not None),window.graphics_status.text()
+    wait_until(lambda:window._graphics_checked)
+    assert window._gpu_view is not None,window.graphics_status.text()
     app.processEvents()
     assert window.graphics_mode.currentData()=="gpu",window.message.text()
     gpu=window._gpu_view
@@ -56,7 +57,8 @@ def test_native_gpu_inspection_events(window,app):
     assert load(window)
     assert window.generate_cam(**SETTINGS)
     window.graphics_mode.setCurrentIndex(2)
-    assert wait_until(lambda:window._gpu_view is not None),window.graphics_status.text()
+    wait_until(lambda:window._graphics_checked)
+    assert window._gpu_view is not None,window.graphics_status.text()
     app.processEvents()
     gpu=window._gpu_view
     assert gpu is not None,window.message.text()
