@@ -4,8 +4,6 @@ from pcb_studio.domain.work_frame import WorkFrame
 import json
 from pathlib import Path
 import re
-import shutil
-import tempfile
 
 from pcb_studio.domain.tools import CuttingTool, ToolLibrary
 from pcb_studio.infrastructure.cam.tool_binding import ToolSelection, bind_job_tools
@@ -151,17 +149,3 @@ def export_stage_nc(directory, job, setup, settings, *, start_xy, frame=WorkFram
     from pcb_studio.infrastructure.cam.nc_stream import export_stream
     return export_stream(directory,job,setup,settings,start_xy=start_xy,frame=frame,progress=progress)
 
-
-def _legacy_export_stage_nc(directory, job, setup, settings, *, start_xy, frame=WorkFrame(), progress=None):
-    # Validate and construct every file before writing anything.
-    files=build_stage_nc(job,setup,settings,start_xy=start_xy,frame=frame,progress=progress)
-    if progress:
-        progress('Writing validated NC preview files')
-    folder=Path(tempfile.mkdtemp(prefix="pcb-nc-preview-",dir=directory))
-    try:
-        for name,content in files.items():
-            (folder/name).write_text(content,encoding="ascii" if name.endswith(".nc") else "utf-8")
-    except Exception:
-        shutil.rmtree(folder)
-        raise
-    return folder

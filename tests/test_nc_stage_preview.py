@@ -159,3 +159,9 @@ def test_stream_resource_limit_before_writing(window,tmp_path,monkeypatch):
     with pytest.raises(ValueError,match="resource limit"):
         nc_stream.export_stream(tmp_path,window.cam_job,SETUP,PARAMS,start_xy=(-3,-3))
     assert not list(tmp_path.iterdir())
+
+
+def test_stream_collapsed_rounding_near_signed_zero():
+    from pcb_studio.infrastructure.cam.nc_stream import _collapsed
+    assert _collapsed((-0.0000001,0,0),(0.0000001,0,0))
+    assert not _collapsed((0,0,0),(0.000001,0,0))

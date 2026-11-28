@@ -18,6 +18,9 @@ from pcb_studio.infrastructure.cam.project_cache import cache_inventory
 from pcb_studio.infrastructure.persistence.performance import system_info
 from pcb_studio.infrastructure.cam.motion_preview import MAX_PREVIEW_EVENTS, estimate_motion_budget
 from pcb_studio.domain.tools import ProcessSettings
+from pcb_studio.domain.depth import DepthSetup
+from pcb_studio.domain.work_frame import WorkFrame
+from pcb_studio.infrastructure.cam.nc_stream import MAX_STREAM_EVENTS, export_stream
 
 
 def read_project(path):
@@ -48,11 +51,14 @@ def read_project(path):
     return record
 
 
-def _summary(cam,job,status,seconds):
-    defaults=tuple(ProcessSettings(0.1,0.1,30,10000,100) if s.operation=="isolation"
+def _default_process(job):
+    return tuple(ProcessSettings(0.1,0.1,30,10000,100) if s.operation=="isolation"
                    else ProcessSettings(1.6,0.8,30,10000,None if s.operation=="drill" else 100)
                    for s in job.stages)
-    counts=estimate_motion_budget(job,defaults)
+
+
+def _summary(cam,job,status,seconds):
+    counts=estimate_motion_budget(job,_default_process(job))
     per_pass=[]
     for s in job.isolation.stages:
         for p in s.pass_reports:
@@ -63,6 +69,8 @@ def _summary(cam,job,status,seconds):
     return dict(seconds=seconds,cache_status=status,
                 nc_default_event_upper_bound=sum(counts),nc_event_limit=MAX_PREVIEW_EVENTS,
                 nc_default_budget_ok=sum(counts)<=MAX_PREVIEW_EVENTS,
+                nc_stream_event_limit=MAX_STREAM_EVENTS,
+                nc_stream_budget_ok=sum(counts)<=MAX_STREAM_EVENTS,
                 nc_stage_event_upper_bounds=list(counts),isolation_path_details=per_pass,
                 operations=[dict(operation=s.operation,diameter_mm=s.diameter_mm,
                                  features=s.feature_count,cutting_xy_mm=s.cutting_xy_mm)
@@ -76,7 +84,37 @@ def _summary(cam,job,status,seconds):
                                  if d.code in ("isolation_pass_rejected","isolation_tool_rejected")])
 
 
-def benchmark(record,*,single_only=False,progress=None,mode=None):
+def benchmark_nc(job,cam,record,*,measure_memory=False,progress=None):
+    """Export actual NC to a disposable directory; retain only aggregate metrics."""
+    import tracemalloc
+    frame_data=record.get("work_frame")
+    frame=WorkFrame(tuple(frame_data["origin"]),frame_data["mirror"]) if frame_data else WorkFrame()
+    setup=DepthSetup(1.6,3,0.1)
+    settings=_default_process(job)
+    with tempfile.TemporaryDirectory(prefix="pcb-nc-benchmark-") as temp:
+        if measure_memory:
+            tracemalloc.start()
+        start=perf_counter()
+        try:
+            folder=export_stream(temp,job,setup,settings,
+                                 start_xy=tuple(cam["stock_bounds"][:2]),frame=frame,progress=progress)
+            seconds=perf_counter()-start
+            peak=tracemalloc.get_traced_memory()[1] if measure_memory else None
+        finally:
+            if measure_memory:
+                tracemalloc.stop()
+        manifest=json.loads((folder/"manifest.json").read_text())
+        return dict(seconds=seconds,python_peak_bytes=peak,
+                    memory_tracing_enabled=measure_memory,manufacturing_ready=False,
+                    export_mode=manifest["export_mode"],
+                    estimated_events=manifest["estimated_event_upper_bound"],
+                    movements=sum(s["movements"] for s in manifest["stages"]),
+                    files=[dict(operation=s["operation"],movements=s["movements"],
+                                bytes=(folder/s["file"]).stat().st_size,
+                                collapsed_moves=s["collapsed_moves"]) for s in manifest["stages"]])
+
+
+def benchmark(record,*,single_only=False,progress=None,mode=None,nc=False,nc_memory=False):
     name,sources=record["name"],record["sources"]
     saved=dict(record["cam"])
     if mode is not None:
@@ -124,6 +162,7 @@ def benchmark(record,*,single_only=False,progress=None,mode=None):
                                              warm=_summary(c,jc,sc,tc)),
                             equal_geometry=True,cam_cache_hit=sc=="CAM cache hit",
                             cam_speedup=ta/tc if tc>0 and sc=="CAM cache hit" else None)
+                nc_job,nc_cam=jc,c
                 if saved!=baseline and not single_only:
                     announce("Saved CAM settings: independent multipass diagnostic")
                     multi,jm,sm,tm=cam_once(warm,saved)
@@ -139,12 +178,16 @@ def benchmark(record,*,single_only=False,progress=None,mode=None):
                     if not result["first_pass_preserved"]:
                         raise AssertionError("Saved settings changed the first-pass contours")
                     report["saved_settings"]=result
+                    nc_job,nc_cam=jm,multi
                     if sm=="CAM cache saved":
                         announce("Warm cache: repeat saved multipass CAM")
                         again,jagain,sagain,tagain=cam_once(warm,saved)
                         if again!=multi or jagain!=jm:
                             raise AssertionError("Cached multipass CAM differs")
                         report["saved_settings_warm"]=_summary(again,jagain,sagain,tagain)
+                if nc or nc_memory:
+                    announce("Streaming NC export and independent disk validation")
+                    report["nc_export"]=benchmark_nc(nc_job,nc_cam,record,measure_memory=nc_memory,progress=progress)
                 count,size=cache_inventory()
                 report["cache_entries"]=count
                 report["cache_bytes"]=size
@@ -156,10 +199,12 @@ def main():
     parser.add_argument("project",type=Path)
     parser.add_argument("--output",type=Path,help="Write the metrics-only JSON report")
     parser.add_argument("--mode",choices=("fixed","adaptive","legacy"),default=None)
+    parser.add_argument("--nc",action="store_true",help="Benchmark actual offline NC disk export")
+    parser.add_argument("--nc-memory",action="store_true",help="Also measure incremental Python heap (slower; not total RSS)")
     parser.add_argument("--single-only",action="store_true",help="Skip saved multipass diagnostic")
     args=parser.parse_args()
     record=read_project(args.project)
-    report=benchmark(record,single_only=args.single_only,mode=args.mode,
+    report=benchmark(record,single_only=args.single_only,mode=args.mode,nc=args.nc,nc_memory=args.nc_memory,
                      progress=lambda message:print(message,file=sys.stderr,flush=True))
     payload=json.dumps(report,indent=2,allow_nan=False)
     print(payload)

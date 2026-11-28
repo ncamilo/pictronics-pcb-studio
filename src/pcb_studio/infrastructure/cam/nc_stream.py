@@ -6,7 +6,7 @@ stages pass validation. No CNC execution or machine authorization.
 """
 from dataclasses import asdict
 from itertools import pairwise
-from math import ceil, isfinite
+from math import ceil
 import json
 import os
 from pathlib import Path
@@ -27,6 +27,7 @@ from pcb_studio.infrastructure.cam.nc_stage_preview import HEADER, FOOTER
 
 MAX_STREAM_EVENTS=20_000_000
 MAX_LINE=160
+PATTERNS=dict(GRAMMAR)
 
 
 def require(ok,message):
@@ -42,7 +43,7 @@ def _collapsed(a,b):
     # Fast exclusion: values more than one decimal quantum apart cannot
     # collapse when rounded to six decimal places.
     return a!=b and all(abs(x-y)<=0.000001 for x,y in zip(a,b)) and (
-        tuple(map(_number,a))==tuple(map(_number,b)))
+        tuple(float(_number(v)) for v in a)==tuple(float(_number(v)) for v in b))
 
 
 def _prepare(job,setup,settings,start_xy,frame):
@@ -77,6 +78,7 @@ def _prepare(job,setup,settings,start_xy,frame):
         paths=stage_paths(s,job)
         require(paths==_source_paths(s,job),"Invalid source path metadata")
         count=0
+        require(bool(paths[0]),"Invalid source path")
         previous=paths[0][0]
         for path in paths:
             require(len(path)==1 if s.operation=="drill" else len(path)>=2,"Invalid source path")
@@ -114,7 +116,7 @@ def _write_stage(stream,paths,levels,p,safe,frame,tick):
             stream.write(f"G1 Z{_number(level)} F{feedz}\n")
             tick()
             current=path[0]
-            for xy in path[1:]:
+            for _,xy in pairwise(path):
                 if xy!=current:
                     stream.write(f"G1 {xyword(xy)} F{feedxy}\n")
                     tick()
@@ -154,7 +156,7 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda:N
         target=frame.xyz(end)
         require(_near(pos,frame.xyz(canonical)),"NC discontinuity")
         raw=line()
-        expected_kind,pattern=next(item for item in GRAMMAR if item[0]==kind)
+        pattern=PATTERNS[kind]
         match=pattern.fullmatch(raw)
         require(match is not None,"NC event mismatch")
         vals=_values(match)
