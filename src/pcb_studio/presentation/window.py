@@ -144,7 +144,7 @@ class StudioWindow(QWidget):
         right.insertWidget(4,self.tab_count)
         self.gpu_preview=QPushButton("GPU preview (experimental)")
         self.gpu_preview.clicked.connect(self.open_gpu_preview)
-        self.gpu_preview.setToolTip("Separate read-only isolation snapshot; requires optional VisPy/OpenGL")
+        self.gpu_preview.setToolTip("Separate read-only board/CAM snapshot; requires optional VisPy/OpenGL")
         self.grid=QCheckBox("Grid")
         self.grid.setChecked(True)
         self.grid.toggled.connect(self.board.set_grid)

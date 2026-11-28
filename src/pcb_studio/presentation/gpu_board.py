@@ -1,0 +1,258 @@
+"""Optional layered offline GPU snapshot. No canonical geometry is modified."""
+from dataclasses import dataclass
+from pathlib import Path
+from time import perf_counter
+from statistics import median
+from zipfile import ZipFile
+import argparse
+import json
+import numpy as np
+from shapely import constrained_delaunay_triangles
+from shapely.geometry import Polygon, Point, LineString
+from pcb_studio.domain.pcb import outline_boards
+from pcb_studio.presentation.render_buffers import PathBuffer
+from pcb_studio.presentation.gpu_preview import MAX_VERTICES, MAX_SNAPSHOT_BYTES, MAX_FLOAT32_ERROR_MM
+
+# Fixed primitive/color vocabulary; batches appear in original draw order.
+STYLES={
+    "board":("mesh","#304c43"),"outline":("line","#9ab7a5"),
+    "bottom":("mesh","#dfb85d"),"top":("mesh","#df895c"),
+    "hole":("mesh","#182638"),"hole_edge":("line","#69b9ff"),
+    "slot":("mesh","#69b9ff"),"isolation":("line","#56e0b2"),
+    "drill":("marker","#69b9ff"),"mill_slot":("line","#c69bff"),
+    "cutout_internal":("line","#f1b66e"),"cutout_external":("line","#f1b66e"),
+    "tabs":("line","#ff668c"),
+}
+MAX_BATCHES=4096
+
+
+@dataclass(frozen=True)
+class Batch:
+    style: str
+    pos: np.ndarray
+    indices: np.ndarray
+
+
+def _line_batch(style,paths):
+    paths=tuple(p for p in paths if len(p)>=2)
+    if not paths:
+        return None
+    if sum(map(len,paths))>MAX_VERTICES:
+        raise ValueError("GPU scene vertex budget exceeded")
+    b=PathBuffer.from_paths(paths)
+    starts=np.arange(len(b.vertices)-1,dtype=np.uint32)
+    keep=np.ones(len(starts),dtype=bool)
+    keep[b.offsets[1:-1]-1]=False
+    starts=starts[keep]
+    return Batch(style,b.vertices,np.column_stack((starts,starts+1)))
+
+
+def _mesh_batch(style,polygons):
+    chunks=[]
+    count=0
+    for p in polygons:
+        if p.is_empty or not p.is_valid or p.geom_type!="Polygon":
+            raise ValueError("Invalid polygon for GPU preview; use QPainter")
+        # Constrained triangulation preserves exterior and hole boundaries.
+        triangles=constrained_delaunay_triangles(p)
+        for triangle in triangles.geoms:
+            xy=np.asarray(triangle.exterior.coords,dtype=np.float64)[:3]
+            count+=3
+            if count>MAX_VERTICES:
+                raise ValueError("GPU scene vertex budget exceeded")
+            chunks.append(xy)
+    if not chunks:
+        return None
+    pos=np.concatenate(chunks,axis=0)
+    return Batch(style,pos,np.arange(len(pos),dtype=np.uint32).reshape(-1,3))
+
+
+def prepare_board(project,cam,frame,hidden=()):
+    hidden=set(hidden)
+    batches=[]
+    count=0
+    def add(batch):
+        nonlocal count
+        if batch is not None:
+            count+=len(batch.pos)
+            if count>MAX_VERTICES or len(batches)>=MAX_BATCHES:
+                raise ValueError("GPU scene vertex/batch budget exceeded")
+            batches.append(batch)
+    if ("outline",0) not in hidden:
+        boards=outline_boards(project.outline)
+        add(_mesh_batch("board",(Polygon(b.exterior,b.holes) for b in boards)))
+        add(_line_batch("outline",(r for b in boards for r in (b.exterior,*b.holes))))
+    for i,layer in enumerate(project.copper):
+        if ("copper",i) not in hidden:
+            add(_mesh_batch(layer.side,(Polygon(p.exterior,p.holes) for p in layer.polygons)))
+    for i,layer in enumerate(project.drills):
+        if ("drill",i) in hidden:
+            continue
+        # Display-only circle/capsule tessellation at 64 segments per quadrant.
+        holes=[Point(d.center).buffer(d.diameter_mm/2,quad_segs=64) for d in layer.drills]
+        add(_mesh_batch("hole",holes))
+        add(_line_batch("hole_edge",(p.exterior.coords for p in holes)))
+        add(_mesh_batch("slot",(LineString((s.start,s.end)).buffer(s.diameter_mm/2,quad_segs=64)
+                                for s in layer.slots)))
+    for i,stage in enumerate(cam["stages"]):
+        if ("cam",i) in hidden:
+            continue
+        paths=stage["paths"]
+        operation=stage["operation"]
+        if operation=="drill":
+            points=np.asarray([p[0] for p in paths if len(p)==1],dtype=np.float64)
+            if len(points):
+                add(Batch("drill",points,np.empty((0,0),dtype=np.uint32)))
+        else:
+            add(_line_batch(operation,paths))
+    add(_line_batch("tabs",((g[0],g[-1]) for g in cam["tab_gaps"])))
+    if not batches:
+        raise ValueError("No visible geometry for GPU preview")
+    origin=np.asarray(frame.origin,dtype=np.float64)
+    signs=np.asarray(frame.signs,dtype=np.float64)
+    work=[(b.pos-origin)*signs for b in batches]
+    lo=np.min([p.min(axis=0) for p in work],axis=0)
+    hi=np.max([p.max(axis=0) for p in work],axis=0)
+    center=lo+(hi-lo)/2
+    result=[]
+    error=0.
+    for b,p in zip(batches,work):
+        local=p-center
+        pos=local.astype(np.float32)
+        error=max(error,float(np.max(np.abs(pos.astype(np.float64)-local))))
+        if not np.isfinite(pos).all() or error>MAX_FLOAT32_ERROR_MM:
+            raise ValueError("GPU display precision limit exceeded; use QPainter")
+        result.append(Batch(b.style,pos,b.indices))
+    return result,center,error
+
+
+def write_board(path,project,cam,frame,hidden=()):
+    batches,center,error=prepare_board(project,cam,frame,hidden)
+    arrays=dict(styles=np.asarray([b.style for b in batches],dtype="U16"),
+                center=center,error=np.asarray(error))
+    for i,b in enumerate(batches):
+        arrays[f"p{i}"]=b.pos
+        arrays[f"i{i}"]=b.indices
+    np.savez(path,**arrays)
+    if Path(path).stat().st_size>MAX_SNAPSHOT_BYTES:
+        raise ValueError("GPU scene snapshot size exceeded")
+
+
+def read_board(path):
+    if Path(path).stat().st_size>MAX_SNAPSHOT_BYTES:
+        raise ValueError("GPU scene snapshot size exceeded")
+    with ZipFile(path) as z:
+        if sum(i.file_size for i in z.infolist())>MAX_SNAPSHOT_BYTES:
+            raise ValueError("GPU scene uncompressed size exceeded")
+    with np.load(path,allow_pickle=False) as data:
+        styles=data["styles"]
+        center=data["center"]
+        error=data["error"]
+        if (styles.ndim!=1 or not 1<=len(styles)<=MAX_BATCHES or
+                styles.dtype.kind!="U" or center.shape!=(2,) or
+                not np.isfinite(center).all() or error.shape!=() or
+                not 0<=float(error)<=MAX_FLOAT32_ERROR_MM):
+            raise ValueError("Invalid GPU scene metadata")
+        expected={"styles","center","error"}|{f"{prefix}{i}" for i in range(len(styles)) for prefix in ("p","i")}
+        if set(data.files)!=expected:
+            raise ValueError("Invalid GPU scene arrays")
+        batches=[]
+        total=0
+        for i,style in enumerate(styles):
+            if style not in STYLES:
+                raise ValueError("Unknown GPU scene style")
+            pos,indices=data[f"p{i}"],data[f"i{i}"]
+            total+=len(pos)
+            kind=STYLES[style][0]
+            width={"mesh":3,"line":2,"marker":0}[kind]
+            if (pos.dtype!=np.float32 or pos.ndim!=2 or pos.shape[1]!=2 or
+                    not 1<=len(pos) or total>MAX_VERTICES or not np.isfinite(pos).all() or
+                    indices.dtype!=np.uint32 or indices.ndim!=2 or indices.shape[1]!=width or
+                    (kind=="marker" and indices.shape!=(0,0)) or
+                    (kind!="marker" and (not len(indices) or np.any(indices>=len(pos))))):
+                raise ValueError("Invalid GPU scene batch")
+            if kind=="line" and (not np.all(indices[:,1]==indices[:,0]+1) or
+                                  not np.all(indices[1:,0]>indices[:-1,0])):
+                raise ValueError("Invalid GPU scene connectivity")
+            batches.append(Batch(str(style),pos,indices))
+    return batches,center,float(error)
+
+
+def make_board_canvas(batches,center):
+    import vispy
+    vispy.use(app="pyside6")
+    from vispy import scene
+    canvas=scene.SceneCanvas(title="Pictronics — experimental layered GPU snapshot (offline)",
+                             size=(1200,800),keys="interactive",show=True,bgcolor="#182638")
+    view=canvas.central_widget.add_view()
+    view.camera=scene.PanZoomCamera(aspect=1)
+    for order,b in enumerate(batches):
+        kind,color=STYLES[b.style]
+        if kind=="mesh":
+            visual=scene.visuals.Mesh(vertices=b.pos,faces=b.indices,color=color,parent=view.scene)
+        elif kind=="line":
+            visual=scene.visuals.Line(pos=b.pos,connect=b.indices,color=color,width=1,
+                                     method="gl",antialias=False,parent=view.scene)
+        else:
+            visual=scene.visuals.Markers(parent=view.scene)
+            visual.set_data(b.pos,face_color=color,edge_color=color,size=7)
+        visual.order=order
+        visual.set_gl_state(depth_test=False,blend=True,blend_func=("src_alpha","one_minus_src_alpha"))
+    lo=np.min([b.pos.min(axis=0) for b in batches],axis=0)
+    hi=np.max([b.pos.max(axis=0) for b in batches],axis=0)
+    extent=np.maximum(hi-lo,0.001)
+    zero=-center
+    if np.all(np.abs(zero)<=2*extent):
+        marker=scene.visuals.Markers(parent=view.scene)
+        marker.set_data(zero.reshape(1,2).astype(np.float32),face_color="#ffffff",size=6)
+        marker.order=len(batches)
+        marker.set_gl_state(depth_test=False)
+    lo=lo-extent*0.06
+    hi=hi+extent*0.06
+    view.camera.rect=(*map(float,lo),*map(float,hi-lo))
+    return canvas
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("snapshot",type=Path)
+    parser.add_argument("--smoke",action="store_true")
+    parser.add_argument("--frames",type=int,default=3)
+    args=parser.parse_args()
+    if not 1<=args.frames<=20:
+        parser.error("frames must be between 1 and 20")
+    batches,center,error=read_board(args.snapshot)
+    from vispy import app
+    start=perf_counter()
+    canvas=make_board_canvas(batches,center)
+    try:
+        app.process_events()
+        image=canvas.render()
+        first=perf_counter()-start
+        # Exact palette checks: independent colors must actually reach the framebuffer.
+        rgb=image[:,:,:3].astype(np.int16)
+        pixels={}
+        for style in dict.fromkeys(b.style for b in batches):
+            color=STYLES[style][1]
+            target=np.array([int(color[i:i+2],16) for i in (1,3,5)])
+            pixels[style]=int(np.count_nonzero(np.all(np.abs(rgb-target)<=4,axis=2)))
+        if args.smoke:
+            for style in ("board","bottom","isolation","hole_edge","cutout_external","tabs"):
+                if style in pixels and not pixels[style]:
+                    raise RuntimeError(f"Layer {style} did not render")
+        times=[]
+        for _ in range(args.frames):
+            t=perf_counter()
+            canvas.render()
+            times.append(perf_counter()-t)
+        print("GPU BOARD "+json.dumps(dict(batches=len(batches),vertices=sum(len(b.pos) for b in batches),
+              styles=list(pixels),pixels=pixels,float32_error_mm=error,
+              first_capture_seconds=first,median_capture_seconds=median(times),
+              manufacturing_ready=False)),flush=True)
+        if not args.smoke:
+            app.run()
+    finally:
+        canvas.close()
+
+if __name__=="__main__":
+    main()

@@ -51,3 +51,15 @@ native Qt OpenGL context before running VisPy. The smoke test records the
 first capture, repeated capture median/max, and green isolation pixel count.
 These timings include software GL and framebuffer readback; they do not
 measure a hardware GPU's presentation frame rate. CPU fallback is unchanged.
+
+## Layered VisPy snapshot
+The validated isolation-only viewer remains a research reference. The
+desktop launcher now sends visible board/copper polygons (including holes)
+as constrained triangle meshes, drill/capsule geometry, CAM centerlines,
+drill markers and retention tab lines to a separate VisPy process.
+The original layer order, visibility and work frame are captured once.
+A shared origin keeps all batches aligned. The total vertex and snapshot
+budgets include mesh vertices. Copper is opaque and circles/capsules are
+tessellated for display (64 segments per quadrant); tabs lack text labels.
+No live synchronization, grid, measurement, tool execution or GPU LOD
+is implemented in this viewer. QPainter remains the full working view.

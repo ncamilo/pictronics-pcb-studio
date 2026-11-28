@@ -5,7 +5,7 @@ import sys
 from tempfile import TemporaryDirectory
 from PySide6.QtCore import QProcess,Qt
 from PySide6.QtWidgets import QApplication,QDialog,QVBoxLayout,QLabel,QPushButton
-from pcb_studio.presentation.gpu_preview import write_snapshot
+from pcb_studio.presentation.gpu_board import write_board
 
 
 def open_gpu_snapshot(window):
@@ -13,18 +13,15 @@ def open_gpu_snapshot(window):
         return 'GPU preview unavailable: install optional dependencies with pip install -e ".[gpu]". QPainter remains active.'
     if QApplication.platformName() in ("offscreen","minimal"):
         return "GPU preview requires a native windowing backend. QPainter remains active."
-    paths=tuple(p for i,s in enumerate(window.cam_geometry["stages"])
-                if s["operation"]=="isolation" and ("cam",i) not in window.board.hidden_layers
-                for p in s["paths"])
     try:
         with TemporaryDirectory(prefix="pcb-gpu-preview-") as temp:
-            snapshot=Path(temp)/"isolation.npz"
-            write_snapshot(snapshot,paths,window.work_frame)
+            snapshot=Path(temp)/"board.npz"
+            write_board(snapshot,window.project,window.cam_geometry,window.work_frame,window.board.hidden_layers)
             dialog=QDialog(window)
             dialog.setWindowTitle("Experimental GPU preview")
             dialog.setWindowModality(Qt.WindowModality.WindowModal)
             layout=QVBoxLayout(dialog)
-            label=QLabel("Separate OpenGL window: isolation centerlines only.\nClose the GPU window to return to the complete QPainter view.")
+            label=QLabel("Separate OpenGL window: visible board and CAM layers (read-only snapshot).\nClose the GPU window to return to the complete QPainter view.")
             label.setWordWrap(True)
             layout.addWidget(label)
             close=QPushButton("Stop GPU preview")
@@ -32,7 +29,7 @@ def open_gpu_snapshot(window):
             layout.addWidget(close)
             process=QProcess(dialog)
             process.setProgram(sys.executable)
-            process.setArguments(["-m","pcb_studio.presentation.gpu_preview",str(snapshot)])
+            process.setArguments(["-m","pcb_studio.presentation.gpu_board",str(snapshot)])
             process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
             process.finished.connect(lambda *_: dialog.accept())
             process.start()

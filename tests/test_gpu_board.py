@@ -1,0 +1,60 @@
+import pytest
+pytest.importorskip("numpy")
+pytest.importorskip("shapely")
+import numpy as np
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
+from pcb_studio.domain.pcb import PCBProject,BoardOutline,CopperPolygon,CopperLayer,DrillLayer,Drill,Slot
+from pcb_studio.domain.work_frame import WorkFrame
+from pcb_studio.presentation.gpu_board import prepare_board,write_board,read_board
+
+OUTER=((0.,0.),(20.,0.),(20.,20.),(0.,20.),(0.,0.))
+HOLE=((8.,8.),(12.,8.),(12.,12.),(8.,12.),(8.,8.))
+
+
+def fixture():
+    project=PCBProject("gpu",(
+        CopperLayer("a","bottom",(CopperPolygon(OUTER,(HOLE,)),)),
+        CopperLayer("b","top",(CopperPolygon(HOLE),))),
+        drills=(DrillLayer("d",(Drill((4.,4.),1.),),(Slot((14.,14.),(16.,14.),1.),)),),
+        outline=BoardOutline("b",OUTER,(HOLE,)))
+    cam=dict(stages=[dict(operation="isolation",paths=(((2.,3.),(3.,3.)),((5.,6.),(6.,6.)))),
+                     dict(operation="drill",paths=(((4.,4.),),)),
+                     dict(operation="mill_slot",paths=(((14.,14.),(16.,14.)),)),
+                     dict(operation="cutout_external",paths=(OUTER,))],
+             tab_gaps=[((0.,2.),(0.,4.))])
+    return project,cam
+
+
+@pytest.mark.parametrize("mirror",["none","x","y"])
+def test_mesh_holes_alignment_visibility_and_roundtrip(tmp_path,mirror):
+    project,cam=fixture()
+    frame=WorkFrame((12.,3.),mirror)
+    hidden={("copper",1),("cam",2)}
+    batches,center,error=prepare_board(project,cam,frame,hidden)
+    styles=[b.style for b in batches]
+    assert styles==["board","outline","bottom","hole","hole_edge","slot","isolation","drill","cutout_external","tabs"]
+    copper=next(b for b in batches if b.style=="bottom")
+    triangles=[Polygon([frame.to_board(tuple(xy)) for xy in copper.pos[face].astype(float)+center])
+               for face in copper.indices]
+    assert unary_union(triangles).symmetric_difference(Polygon(OUTER,(HOLE,))).area<1e-6
+    iso=next(b for b in batches if b.style=="isolation")
+    assert iso.indices.tolist()==[[0,1],[2,3]]
+    assert np.allclose(iso.pos.astype(float)+center,[frame.to_work(p) for line in cam["stages"][0]["paths"] for p in line],rtol=0,atol=1e-6)
+    path=tmp_path/"scene.npz"
+    write_board(path,project,cam,frame,hidden)
+    other,c,e=read_board(path)
+    assert np.array_equal(center,c) and e==error
+    assert all(a.style==b.style and np.array_equal(a.pos,b.pos) and np.array_equal(a.indices,b.indices) for a,b in zip(batches,other))
+    assert project.copper[0].polygons[0].holes==(HOLE,)
+
+
+def test_empty_scene_and_bad_indices(tmp_path):
+    project,cam=fixture()
+    with pytest.raises(ValueError):
+        prepare_board(project,dict(stages=[],tab_gaps=[]),WorkFrame(),{("outline",0),("copper",0),("copper",1),("drill",0)})
+    p=tmp_path/"bad.npz"
+    np.savez(p,styles=np.asarray(["isolation"]),center=np.zeros(2),error=np.asarray(0.),
+             p0=np.zeros((2,2),np.float32),i0=np.array([[0,5]],np.uint32))
+    with pytest.raises(ValueError):
+        read_board(p)
