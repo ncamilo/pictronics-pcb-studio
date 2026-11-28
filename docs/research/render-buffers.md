@@ -101,3 +101,17 @@ measurement and snap markers are overlays. The existing status labels
 report coordinates and distance. Origin changes refit/rebuild the scene
 outside the native input event. Grid text labels and exact visual parity
 with QPainter remain pending. Native driver crash isolation is unchanged.
+
+## Session graphics policy
+CPU/QPainter remains the safe startup default. The selector offers CPU,
+experimental Auto, and experimental OpenGL. Auto prefers CPU below 100000
+isolation vertices; otherwise a QProcess runs a 100000-vertex native GL
+probe with a 15-second timeout. OpenGL 3.3+, successful pixel capture and
+valid timing are required. Auto also rejects known software renderers
+and probe captures above 50 ms. Manual GPU allows software GL after the
+same compatibility check. These are conservative heuristics, not a
+measured comparison of the current project on both engines. Probe
+results are cached only for the session. The requested mode and active
+engine are separate; context/scene exceptions keep QPainter available.
+The probe isolates initial native crashes, not crashes after embedding.
+No GPU activation is persisted across application restarts.

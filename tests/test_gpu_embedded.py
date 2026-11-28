@@ -10,6 +10,7 @@ from pcb_studio.domain.work_frame import WorkFrame
 from test_desktop_preview import app,window
 from test_desktop_import import load
 from test_desktop_cam import SETTINGS
+from test_desktop_tasks import wait_until
 
 
 def test_embedded_gpu_switch_fit_layers_frame_and_inspection(window,app):
@@ -17,9 +18,10 @@ def test_embedded_gpu_switch_fit_layers_frame_and_inspection(window,app):
     assert window.generate_cam(**SETTINGS),window.message.text()
     source=window.cam_geometry
     original=window.cam_job
-    window.gpu_mode.click()
+    window.graphics_mode.setCurrentIndex(2)
+    assert wait_until(lambda:window._gpu_view is not None),window.graphics_status.text()
     app.processEvents()
-    assert window.gpu_mode.isChecked(),window.message.text()
+    assert window.graphics_mode.currentData()=="gpu",window.message.text()
     gpu=window._gpu_view
     assert window.views.currentWidget() is gpu.native
     assert gpu.native.isValid()
@@ -41,10 +43,10 @@ def test_embedded_gpu_switch_fit_layers_frame_and_inspection(window,app):
     assert window._gpu_view.frame==window.work_frame
     window.measure.click()
     assert window.views.currentWidget() is window._gpu_view.native
-    assert window.gpu_mode.isChecked() and window.board.measuring
+    assert window.graphics_mode.currentData()=="gpu" and window.board.measuring
     assert window.cam_geometry is source and window.cam_job is original
     window.measure.click()
-    window.gpu_mode.click()
+    window.graphics_mode.setCurrentIndex(0)
     assert window._gpu_view is None and window.views.currentWidget() is window.board
 
 
@@ -53,7 +55,8 @@ def test_native_gpu_inspection_events(window,app):
     from PySide6.QtTest import QTest
     assert load(window)
     assert window.generate_cam(**SETTINGS)
-    window.gpu_mode.click()
+    window.graphics_mode.setCurrentIndex(2)
+    assert wait_until(lambda:window._gpu_view is not None),window.graphics_status.text()
     app.processEvents()
     gpu=window._gpu_view
     assert gpu is not None,window.message.text()

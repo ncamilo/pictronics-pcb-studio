@@ -75,8 +75,11 @@ def test_embedded_gpu_unavailable_preserves_board(window,app,monkeypatch):
     def unavailable(*a,**kw):
         raise RuntimeError("test native context unavailable")
     monkeypatch.setattr(embedded_gpu,"EmbeddedGPUView",unavailable)
-    window.gpu_mode.click()
+    from pcb_studio.presentation.graphics_policy import Capabilities
+    window._graphics_checked=True
+    window._graphics_caps=Capabilities("4.5","test hardware","test vendor",0.01)
+    window.graphics_mode.setCurrentIndex(2)
     assert window.views.currentWidget() is window.board
-    assert not window.gpu_mode.isChecked()
+    assert window.graphics_mode.currentData()=="gpu"
     assert window.cam_geometry is source and window._gpu_view is None
     assert "QPainter remains active" in window.message.text()

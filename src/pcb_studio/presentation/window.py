@@ -32,6 +32,10 @@ class StudioWindow(QWidget):
         self.service=service
         self._worker=None
         self._gpu_view=None
+        self._graphics_checked=False
+        self._graphics_caps=None
+        self._graphics_reason='Not tested'
+        self._graphics_failed=False
         self._task_apply=None
         self._task_name=''
         self._task_started=0.0
@@ -144,11 +148,18 @@ class StudioWindow(QWidget):
         right.insertWidget(3,self.work_label)
         self.tab_count=QLabel("Tabs: CAM not planned")
         right.insertWidget(4,self.tab_count)
-        self.gpu_mode=QPushButton("OpenGL in Studio (experimental)")
-        self.gpu_mode.setCheckable(True)
-        self.gpu_mode.toggled.connect(self.toggle_gpu_view)
-        self.gpu_mode.setToolTip("Optional embedded OpenGL; native driver failures can affect Studio. QPainter is the default.")
-        right.addWidget(self.gpu_mode)
+        self.graphics_mode=QComboBox()
+        for label,mode in (("CPU / QPainter","cpu"),("Automatic (experimental)","auto"),("GPU / OpenGL (experimental)","gpu")):
+            self.graphics_mode.addItem(label,mode)
+        self.graphics_mode.setToolTip("CPU is the startup default. Auto and GPU opt in to native OpenGL; driver crashes remain possible.")
+        self.graphics_mode.currentIndexChanged.connect(self.graphics_mode_changed)
+        self.graphics_status=QLabel("Active: QPainter")
+        self.graphics_status.setWordWrap(True)
+        right.addWidget(self.graphics_mode)
+        right.addWidget(self.graphics_status)
+        from pcb_studio.presentation.graphics_controller import GraphicsProbe
+        self.graphics_probe=GraphicsProbe(self)
+        self.graphics_probe.completed.connect(self.graphics_probe_finished)
         self.gpu_preview=QPushButton("GPU preview (experimental)")
         self.gpu_preview.clicked.connect(self.open_gpu_preview)
         self.gpu_preview.setToolTip("Separate read-only board/CAM snapshot; requires optional VisPy/OpenGL")
@@ -296,6 +307,8 @@ class StudioWindow(QWidget):
         self._task_apply=None
         worker.deleteLater()
         self.refresh()
+        if error is None:
+            self.apply_graphics_mode()
 
     def fit_board_view(self):
         if self._gpu_view is not None:
@@ -313,20 +326,41 @@ class StudioWindow(QWidget):
         if view is not None:
             self.views.setCurrentWidget(self.board)
             view.close()
-        self.gpu_mode.blockSignals(True)
-        self.gpu_mode.setChecked(False)
-        self.gpu_mode.blockSignals(False)
-        self.gpu_mode.setText("OpenGL in Studio (experimental)")
+        self.graphics_status.setText("Active: QPainter")
         self.grid.setEnabled(True)
         if view is not None:
             self.cursor.setText("Cursor: —")
 
-    def toggle_gpu_view(self,checked):
-        if not checked:
-            self.leave_gpu_view()
-            return
+    def graphics_mode_changed(self,*_):
+        self.leave_gpu_view()
+        self._graphics_failed=False
+        self.apply_graphics_mode()
+
+    def graphics_probe_finished(self,caps,reason):
+        self._graphics_checked=True
+        self._graphics_caps=caps
+        self._graphics_reason=reason
+        self.apply_graphics_mode()
+
+    def apply_graphics_mode(self):
+        from pcb_studio.presentation.graphics_policy import select_renderer
         if self.busy or self.project is None or self.cam_geometry is None:
+            return
+        mode=self.graphics_mode.currentData()
+        count=sum(len(p) for s in self.cam_geometry["stages"] if s["operation"]=="isolation"
+                  for p in s["paths"])
+        decision,reason=select_renderer(mode,count,self._graphics_caps)
+        if decision=="probe" and self._graphics_checked:
+            decision,reason="cpu",self._graphics_reason
+        if decision=="probe":
+            self.graphics_status.setText("Active: QPainter | Checking OpenGL…")
+            self.graphics_probe.start()
+            return
+        if decision=="cpu" or self._graphics_failed:
             self.leave_gpu_view()
+            self.graphics_status.setText("Active: QPainter | "+("OpenGL scene failed; reselect mode to retry" if self._graphics_failed else reason))
+            return
+        if self._gpu_view is not None:
             return
         from pcb_studio.presentation.embedded_gpu import EmbeddedGPUView
         try:
@@ -335,9 +369,11 @@ class StudioWindow(QWidget):
                                            board=self.board)
         except Exception as exc:
             self.leave_gpu_view()
+            self._graphics_failed=True
+            self.graphics_status.setText("Active: QPainter | OpenGL scene failed")
             self.message.setText(f"OpenGL unavailable: {exc}. QPainter remains active.")
             return
-        self.gpu_mode.setText("Return to QPainter")
+        self.graphics_status.setText("Active: OpenGL | "+self._graphics_caps.renderer[:100])
         self.grid.setEnabled(True)
         self.cursor.setText("Work X —  Y —")
         self.update_gpu_inspection()
@@ -348,7 +384,7 @@ class StudioWindow(QWidget):
             # A new scene captures all layer visibility and the current frame.
             # Never leave an obsolete scene visible after a project change.
             self.leave_gpu_view()
-            self.gpu_mode.setChecked(True)
+            self.apply_graphics_mode()
 
     def open_gpu_preview(self):
         if self.busy or self.cam_geometry is None:
@@ -367,6 +403,7 @@ class StudioWindow(QWidget):
             self.task_status.setText(f"{self._task_name}: working — close after completion")
             event.ignore()
         else:
+            self.graphics_probe.close()
             self.leave_gpu_view()
             super().closeEvent(event)
 
@@ -592,6 +629,7 @@ class StudioWindow(QWidget):
                 "CAM preview complete with diagnostics" if codes else "CAM preview complete")
         self.message.setText(f'{status} | {count} holding tabs | residual {result["isolation_residual_mm2"]:.4f} mm2 | OFFLINE ONLY')
         self.refresh()
+        self.apply_graphics_mode()
         return True
 
     def write_cam_json(self,path):
@@ -750,7 +788,7 @@ class StudioWindow(QWidget):
         self.save_cam.setEnabled(not self.busy and self.cam_geometry is not None)
         self.gpu_preview.setEnabled(not self.busy and self.cam_geometry is not None and
                                     any(s["operation"]=="isolation" for s in self.cam_geometry["stages"]))
-        self.gpu_mode.setEnabled(not self.busy and self.project is not None and self.cam_geometry is not None)
+        self.graphics_mode.setEnabled(not self.busy and self.project is not None and self.cam_geometry is not None)
         nc_allowed=(self.cam_job is not None and
                     any(s.operation=="isolation" for s in self.cam_job.stages) and
                     not any(d.code in ("isolation_pass_rejected","isolation_tool_rejected")
