@@ -1,7 +1,8 @@
 """Nominal per-stage process settings for offline NC visualization."""
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QFormLayout,QLabel,QDoubleSpinBox,
     QSpinBox,QTableWidget,QDialogButtonBox,QHeaderView)
-from pcb_studio.domain.depth import DepthSetup
+from pcb_studio.domain.depth import DepthSetup, validate_depth
+from pcb_studio.infrastructure.cam.motion_preview import estimate_motion_budget, MAX_PREVIEW_EVENTS
 from pcb_studio.domain.tools import ProcessSettings
 
 
@@ -9,7 +10,8 @@ class NcDialog(QDialog):
     def __init__(self,job,parent=None,*,frame=None,saved=None):
         super().__init__(parent)
         self.setWindowTitle("Export NC preview — DO NOT RUN")
-        self.resize(930,410)
+        self.resize(930,460)
+        self.job=job
         layout=QVBoxLayout(self)
         warning=QLabel("Offline visualization only. Active motion words; never run on a CNC. "
                        "Virtual cylindrical tools, configured work XY, no spindle commands. "
@@ -63,11 +65,38 @@ class NcDialog(QDialog):
                     xy.setValue(p.feed_xy_mm_min)
                 rpm.setValue(p.spindle_rpm)
         layout.addWidget(self.table)
+        self.budget_label=QLabel()
+        self.budget_label.setWordWrap(True)
+        layout.addWidget(self.budget_label)
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Export offline previews")
+        self.export_button=buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.export_button.setText("Export offline previews")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        for widget in (self.thickness,self.safe,self.breakthrough):
+            widget.valueChanged.connect(self.update_budget)
+        for _,fields in self.fields:
+            for field in fields:
+                field.valueChanged.connect(self.update_budget)
+        self.update_budget()
+
+    def update_budget(self,*_):
+        try:
+            setup,params=self.selection()
+            for stage,process in zip(self.job.stages,params):
+                validate_depth(stage.operation,process.depth_mm,setup)
+            counts=estimate_motion_budget(self.job,params)
+            total=sum(counts)
+            parts="; ".join(f"{s.operation}: {n:,}" for s,n in zip(self.job.stages,counts))
+            ok=total<=MAX_PREVIEW_EVENTS
+            self.budget_label.setText(f"Estimated event upper bound: {total:,} / {MAX_PREVIEW_EVENTS:,}. "
+                                      +parts+("" if ok else " | Exceeds limit; bounded export required."))
+        except ValueError as exc:
+            ok=False
+            self.budget_label.setText(f"Invalid settings: {exc}")
+        self.budget_label.setStyleSheet("color: #56e0b2" if ok else "color: #ff668c")
+        self.export_button.setEnabled(ok)
 
     def selection(self):
         setup=DepthSetup(self.thickness.value(),self.safe.value(),self.breakthrough.value())

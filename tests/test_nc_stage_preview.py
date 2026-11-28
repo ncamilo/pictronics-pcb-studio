@@ -85,3 +85,22 @@ def test_reject_modified_nc(window):
                 nc.replace("F30.000000","F31.000000",1),nc.replace("G21","M3",1)):
         with pytest.raises(ValueError):
             verify_stage_nc(bad,events)
+
+
+def test_nc_dialog_budget_and_invalid_depth(window,monkeypatch):
+    from pcb_studio.presentation import nc_dialog
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    dialog=NcDialog(window.cam_job)
+    assert dialog.export_button.isEnabled()
+    assert "Estimated event upper bound" in dialog.budget_label.text()
+    dialog.thickness.setValue(2)
+    assert not dialog.export_button.isEnabled()
+    assert "Invalid settings" in dialog.budget_label.text()
+    dialog.thickness.setValue(1.6)
+    assert dialog.export_button.isEnabled()
+    monkeypatch.setattr(nc_dialog,"MAX_PREVIEW_EVENTS",1)
+    dialog.update_budget()
+    assert not dialog.export_button.isEnabled()
+    assert "Exceeds limit" in dialog.budget_label.text()
+    dialog.close()

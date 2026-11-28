@@ -8,7 +8,7 @@ from math import ceil, dist, isclose, isfinite
 
 from pcb_studio.domain.pcb import Drill, Slot
 from pcb_studio.domain.tools import validate_operation
-from pcb_studio.infrastructure.cam.motion_preview import MotionPreview, PreviewEvent
+from pcb_studio.infrastructure.cam.motion_preview import MotionPreview, PreviewEvent, MAX_PREVIEW_EVENTS
 
 
 class MotionValidationError(ValueError):
@@ -91,7 +91,7 @@ def validate_motion_preview(trace: MotionPreview):
              "Invalid initial position")
     _require(tuple(b.stage for b in trace.bound.stages)==job.stages and bool(job.stages),
              "Bound stage mismatch")
-    _require(type(trace.events) is tuple and len(trace.events)<=1_000_000,
+    _require(type(trace.events) is tuple and len(trace.events)<=MAX_PREVIEW_EVENTS,
              "Invalid event container or budget")
     phases = {"isolation":0,"drill":1,"mill_slot":2,"cutout_internal":3,"cutout_external":4}
     ranks = [phases.get(s.operation,-1) for s in job.stages]

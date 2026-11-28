@@ -49,6 +49,10 @@ def test_benchmark_panel_archive(tmp_path):
     assert "isolation_boundary_clipped" in multi["diagnostics"]
     assert not multi["rejected_passes"]
     assert multi["cache_status"]=="CAM cache saved"
+    assert fixed["saved_settings_warm"]["cache_status"]=="CAM cache hit"
+    assert multi["nc_default_budget_ok"]
+    assert multi["nc_default_event_upper_bound"]==sum(multi["nc_stage_event_upper_bounds"])
+    assert multi["isolation_path_details"][-1]["open_paths"]>0
     print(json.dumps(fixed,indent=2))
 
 

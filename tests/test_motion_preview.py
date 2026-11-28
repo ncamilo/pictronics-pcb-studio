@@ -125,3 +125,17 @@ def test_actual_import_trace():
     assert len([e for e in t.events if e.kind=="plunge" and e.stage_index==1])==4
     print(f"imported XYZ trace: events={len(t.events)}, cutting_xy={t.cutting_xy_mm:.9f}, "
           f"rapid_xy={t.rapid_xy_mm:.9f}, vertical={t.vertical_mm:.9f}")
+
+
+def test_motion_preflight_upper_bound_and_limit(monkeypatch):
+    from pcb_studio.infrastructure.cam import motion_preview as motion
+    b=bound_job()
+    counts=motion.estimate_motion_budget(b.job,[s.settings for s in b.stages])
+    t=motion.plan_motion_preview(b,SETUP,start_xy=(0,0))
+    assert len(counts)==len(b.stages)
+    assert sum(counts)>=len(t.events)
+    for i,count in enumerate(counts):
+        assert count>=sum(e.stage_index==i for e in t.events)
+    monkeypatch.setattr(motion,"MAX_PREVIEW_EVENTS",sum(counts)-1)
+    with pytest.raises(ValueError,match="estimated"):
+        motion.plan_motion_preview(b,SETUP,start_xy=(0,0))

@@ -16,6 +16,8 @@ from zipfile import ZipFile
 from pcb_studio.infrastructure.cam import project_file as pf
 from pcb_studio.infrastructure.cam.project_cache import cache_inventory
 from pcb_studio.infrastructure.persistence.performance import system_info
+from pcb_studio.infrastructure.cam.motion_preview import MAX_PREVIEW_EVENTS, estimate_motion_budget
+from pcb_studio.domain.tools import ProcessSettings
 
 
 def read_project(path):
@@ -47,7 +49,21 @@ def read_project(path):
 
 
 def _summary(cam,job,status,seconds):
+    defaults=tuple(ProcessSettings(0.1,0.1,30,10000,100) if s.operation=="isolation"
+                   else ProcessSettings(1.6,0.8,30,10000,None if s.operation=="drill" else 100)
+                   for s in job.stages)
+    counts=estimate_motion_budget(job,defaults)
+    per_pass=[]
+    for s in job.isolation.stages:
+        for p in s.pass_reports:
+            paths=[r.coordinates for r in s.rings if r.pass_index==p.pass_index]
+            per_pass.append(dict(pass_number=p.pass_index+1,paths=len(paths),
+                                 open_paths=sum(path[0]!=path[-1] for path in paths),
+                                 vertices=sum(map(len,paths))))
     return dict(seconds=seconds,cache_status=status,
+                nc_default_event_upper_bound=sum(counts),nc_event_limit=MAX_PREVIEW_EVENTS,
+                nc_default_budget_ok=sum(counts)<=MAX_PREVIEW_EVENTS,
+                nc_stage_event_upper_bounds=list(counts),isolation_path_details=per_pass,
                 operations=[dict(operation=s.operation,diameter_mm=s.diameter_mm,
                                  features=s.feature_count,cutting_xy_mm=s.cutting_xy_mm)
                             for s in job.stages],
@@ -123,6 +139,12 @@ def benchmark(record,*,single_only=False,progress=None,mode=None):
                     if not result["first_pass_preserved"]:
                         raise AssertionError("Saved settings changed the first-pass contours")
                     report["saved_settings"]=result
+                    if sm=="CAM cache saved":
+                        announce("Warm cache: repeat saved multipass CAM")
+                        again,jagain,sagain,tagain=cam_once(warm,saved)
+                        if again!=multi or jagain!=jm:
+                            raise AssertionError("Cached multipass CAM differs")
+                        report["saved_settings_warm"]=_summary(again,jagain,sagain,tagain)
                 count,size=cache_inventory()
                 report["cache_entries"]=count
                 report["cache_bytes"]=size

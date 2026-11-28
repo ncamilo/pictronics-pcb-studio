@@ -4,6 +4,7 @@ from math import isfinite, dist
 import re
 
 from pcb_studio.infrastructure.cam.motion_validation import validate_motion_preview
+from pcb_studio.infrastructure.cam.motion_preview import MAX_PREVIEW_EVENTS
 
 NUM=r"(-?[0-9]{1,7}\.[0-9]{6})"
 START=re.compile(r"START X"+NUM+r" Y"+NUM+r" Z"+NUM)
@@ -66,7 +67,7 @@ def read_gcode_preview(text):
     """
     _check(isinstance(text,str) and len(text)<=100_000_000,"Invalid preview size")
     raw=text.splitlines()
-    _check(6<len(raw)<=1_000_006,"Invalid line count")
+    _check(6<len(raw)<=MAX_PREVIEW_EVENTS+6,"Invalid line count")
     prefix=";@preview "
     _check(all(line.startswith(prefix) for line in raw),"Unwrapped preview line")
     lines=[line[len(prefix):] for line in raw]
