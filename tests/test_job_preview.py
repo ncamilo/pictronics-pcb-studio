@@ -144,3 +144,23 @@ def test_partial_isolation_retains_stage_and_blocks_nc():
     assert "isolation_pass_rejected" in codes and "no_isolation_paths" not in codes
     with pytest.raises(ValueError,match="rejected isolation"):
         build_stage_nc(result,None,(),start_xy=(0,0))
+
+
+def test_fixed_open_paths_export_offline_nc():
+    from pcb_studio.infrastructure.cam.nc_stage_preview import build_stage_nc
+    from pcb_studio.domain.depth import DepthSetup
+    from pcb_studio.domain.tools import ProcessSettings
+    copper=CopperLayer("top","top",(CopperPolygon(rect(0.50,3,4,4)),))
+    result=plan(replace(PROJECT,copper=(copper,),drills=()),
+                isolation_tools=(ToolSpec(0.15,5,0.1,"fixed"),),target_width_mm=0.15)
+    codes={d.code for d in result.diagnostics}
+    assert "isolation_boundary_clipped" in codes
+    assert "isolation_pass_rejected" not in codes
+    paths=[r.coordinates for r in result.isolation.stages[0].rings]
+    assert any(path[0]!=path[-1] for path in paths)
+    settings=tuple(ProcessSettings(0.1,0.1,30,10000,100) if s.operation=="isolation"
+                   else ProcessSettings(1.6,0.8,30,10000,80) for s in result.stages)
+    files=build_stage_nc(result,DepthSetup(1.6,3,0.1),settings,start_xy=(-3,-3))
+    nc=next(v for k,v in files.items() if "_isolation_" in k)
+    assert nc.count("G1 Z-0.100000")==len(paths)
+    assert nc.count("G0 Z3.000000")==len(paths)+1

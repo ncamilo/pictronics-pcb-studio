@@ -54,13 +54,17 @@ def _summary(cam,job,status,seconds):
                 isolation_paths=sum(s.feature_count for s in job.stages if s.operation=="isolation"),
                 residual_mm2=cam["isolation_residual_mm2"],
                 diagnostics=[d.code for d in job.diagnostics],
+                isolation_mode=cam["settings"]["isolation_mode"],
+                pass_reports=cam["isolation_passes"],
                 rejected_passes=[d.detail for d in job.diagnostics
                                  if d.code in ("isolation_pass_rejected","isolation_tool_rejected")])
 
 
-def benchmark(record,*,single_only=False,progress=None):
+def benchmark(record,*,single_only=False,progress=None,mode=None):
     name,sources=record["name"],record["sources"]
     saved=dict(record["cam"])
+    if mode is not None:
+        saved["isolation_mode"]=mode
     saved["tab_anchors"]=tuple(tuple(xy) for xy in saved["tab_anchors"])
     baseline=saved|{"passes":1,"overlap":0.2}
     def announce(message):
@@ -129,10 +133,11 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project",type=Path)
     parser.add_argument("--output",type=Path,help="Write the metrics-only JSON report")
+    parser.add_argument("--mode",choices=("fixed","adaptive","legacy"),default=None)
     parser.add_argument("--single-only",action="store_true",help="Skip saved multipass diagnostic")
     args=parser.parse_args()
     record=read_project(args.project)
-    report=benchmark(record,single_only=args.single_only,
+    report=benchmark(record,single_only=args.single_only,mode=args.mode,
                      progress=lambda message:print(message,file=sys.stderr,flush=True))
     payload=json.dumps(report,indent=2,allow_nan=False)
     print(payload)

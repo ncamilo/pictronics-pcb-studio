@@ -127,3 +127,33 @@ def test_panel_rejected_later_pass_keeps_all_prior_contours():
     assert len(previews)==1 and len(previews[0].paths)==12
     assert rejected==[(1,"Preview swept tool leaves board material")]
     assert previews==generate_isolation_preview(copper,board,0.15)
+
+
+def test_clipping_keeps_partial_fourth_and_fifth_pass():
+    copper=box(0.50,3,4,7)
+    board=box(0,0,20,20)
+    result=generate_isolation_preview(copper,board,0.15,passes=5,overlap=0.1,
+                                      clip_boundary=True)
+    assert len(result)==5
+    assert all(len(p.paths)==1 and LineString(p.paths[0]).is_ring for p in result[:3])
+    for p in result[3:]:
+        assert p.clipped_contours==1 and p.paths
+        assert all(not LineString(path).is_ring for path in p.paths)
+    for p in result:
+        for path in p.paths:
+            sweep=LineString(path).buffer(0.075/math.cos(math.pi/256),quad_segs=64)
+            assert board.covers(sweep) and copper.disjoint(sweep)
+
+
+def test_clipping_preserves_hole_and_panel_boundaries():
+    from shapely.ops import unary_union
+    board=unary_union([box(0,0,10,10).difference(box(5,2,7,8)),box(12,0,22,10)])
+    copper=unary_union([box(3,3,4.8,7),box(13,3,15,7)])
+    result=generate_isolation_preview(copper,board,0.15,passes=5,overlap=0.1,
+                                      clip_boundary=True)
+    assert len(result)==5 and result[-1].clipped_contours
+    assert any(LineString(path).is_ring for path in result[-1].paths)
+    assert any(not LineString(path).is_ring for path in result[-1].paths)
+    for p in result:
+        for path in p.paths:
+            assert board.covers(LineString(path).buffer(0.075/math.cos(math.pi/256),quad_segs=64))

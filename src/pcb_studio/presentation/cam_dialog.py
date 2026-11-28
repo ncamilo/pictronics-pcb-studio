@@ -30,6 +30,13 @@ class CamDialog(QDialog):
             return field
         self.diameter=number("Effective isolation diameter (mm)",0.15,0.001,10)
         self.target=number("Target isolation width (mm)",0.15,0.003,10)
+        self.mode=QComboBox()
+        self.mode.addItem("Fixed passes (boundary clipping)","fixed")
+        self.mode.addItem("Adaptive isolation (target width)","adaptive")
+        self.mode.addItem("Legacy (strict whole-pass validation)","legacy")
+        form.addRow("Isolation mode",self.mode)
+        self.mode.setToolTip("Fixed keeps every valid segment; adaptive selects by target coverage. "
+                             "Legacy is retained for older project files.")
         self.passes=QSpinBox()
         self.passes.setRange(1,100)
         form.addRow("Isolation passes",self.passes)
@@ -74,6 +81,6 @@ class CamDialog(QDialog):
     def selection(self):
         anchors=self.read_anchors()
         return dict(side=self.side.currentData(),diameter=self.diameter.value(),
-                    target=self.target.value(),passes=self.passes.value(),
+                    target=self.target.value(),passes=self.passes.value(),isolation_mode=self.mode.currentData(),
                     overlap=self.overlap.value()/100,cutter=self.cutter.value(),
                     stock_margin=self.margin.value(),tab_anchors=anchors,tab_width=self.width.value())

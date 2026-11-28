@@ -348,3 +348,26 @@ def test_cache_manager_disabled_environment(local_cache,monkeypatch,window):
     assert not dialog.clear_button.isEnabled()
     assert not dialog.folder_button.isEnabled()
     dialog.close()
+
+
+def test_isolation_mode_separates_cache_and_project(window,local_cache,tmp_path):
+    from pcb_studio.presentation.cam_dialog import CamDialog
+    assert load(window)
+    dialog=CamDialog(window.project)
+    assert dialog.selection()["isolation_mode"]=="fixed"
+    dialog.close()
+    fixed=SETTINGS|{"isolation_mode":"fixed","passes":3}
+    adaptive=fixed|{"isolation_mode":"adaptive"}
+    assert window.generate_cam(**fixed)
+    before=window.cam_geometry
+    assert window.generate_cam(**adaptive)
+    assert "CAM cache saved" in window.message.text()
+    assert window.cam_geometry["settings"]["isolation_mode"]=="adaptive"
+    assert window.generate_cam(**fixed)
+    assert "CAM cache hit" in window.message.text()
+    assert window.cam_geometry==before
+    path=tmp_path/"fixed.pcbstudio.json"
+    window.write_project(path)
+    assert json.loads(path.read_text())["cam"]["isolation_mode"]=="fixed"
+    assert window.read_project(path)
+    assert window.cam_geometry==before

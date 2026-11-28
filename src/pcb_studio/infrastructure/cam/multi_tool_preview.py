@@ -18,11 +18,13 @@ class ToolSpec:
     diameter_mm: float
     passes: int = 1
     overlap: float = 0.2
+    mode: str = "legacy"
 
     def __post_init__(self):
         if (not isfinite(self.diameter_mm) or self.diameter_mm <= 0
                 or type(self.passes) is not int or not 1 <= self.passes <= 100
-                or not isfinite(self.overlap) or not 0 <= self.overlap < 1):
+                or not isfinite(self.overlap) or not 0 <= self.overlap < 1
+                or self.mode not in ("legacy", "fixed", "adaptive")):
             raise ValueError("Invalid tool settings")
 
 
@@ -35,6 +37,15 @@ class SelectedRing:
 
 
 @dataclass(frozen=True)
+class PassReport:
+    pass_index: int
+    valid_paths: int
+    selected_paths: int
+    clipped_contours: int
+    omitted_contours: int
+
+
+@dataclass(frozen=True)
 class ToolStage:
     tool: ToolSpec
     rings: tuple[SelectedRing, ...]
@@ -44,6 +55,7 @@ class ToolStage:
     new_area_mm2: float
     residual_mm2: float
     rejection: str | None = None
+    pass_reports: tuple[PassReport, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -107,11 +119,11 @@ class _Residual:
 def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
                             clearance_mm=0.002, min_gain_mm2=1e-5,
                             critical_points=(), clockwise=True):
-    """Keep whole validated rings that reach residual area or a requested probe.
+    """Select validated paths by fixed passes or residual gain.
 
     Tools execute in supplied order. A geometrically rejected candidate is
-    recorded and skipped. A ring is not trimmed, reversed, or connected to
-    another ring. Nominal swept areas are approximate, not measured cutting.
+    recorded and skipped. Fixed and adaptive modes clip at the board;
+    legacy retains strict whole-pass validation. Nominal swept areas are approximate, not measured cutting.
     Critical points are explicit diagnostics, not automatically inferred nets.
     """
     _polygonal(copper)
@@ -145,19 +157,22 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
         before = residual.area
         rejected = []
         def reject(index, reason):
-            rejected.append(f"Pass {index+1}/{tool.passes}: {reason}; subsequent passes not evaluated")
+            suffix="; subsequent passes not evaluated" if tool.mode=="legacy" else ""
+            rejected.append(f"Pass {index+1}/{tool.passes}: {reason}{suffix}")
         try:
             previews = generate_isolation_preview(
                 copper, board, tool.diameter_mm, passes=tool.passes,
                 overlap=tool.overlap, clearance_mm=clearance_mm, clockwise=clockwise,
-                on_rejected_pass=reject)
+                on_rejected_pass=reject,clip_boundary=tool.mode!="legacy")
         except ValueError as exc:
             stages.append(ToolStage(tool, (), 0, 0.0, 0.0, 0.0, before, str(exc)))
             continue
         selected = []
         candidate_count = 0
         candidate_length = selected_length = 0.0
+        reports=[]
         for p in previews:
+            selected_before=len(selected)
             for path in p.paths:
                 line = LineString(path)
                 candidate_count += 1
@@ -165,16 +180,18 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
                 swept = line.buffer(tool.diameter_mm / 2, quad_segs=64)
                 gain, affected = residual.measure(swept)
                 reached = tuple(i for i in sorted(missing) if swept.covers(probes[i]))
-                if gain <= min_gain_mm2 and not reached:
+                if tool.mode!="fixed" and gain <= min_gain_mm2 and not reached:
                     continue
                 residual.subtract(swept, affected)
                 selected.append(SelectedRing(p.index, path, gain, reached))
                 selected_length += line.length
                 missing.difference_update(reached)
+            reports.append(PassReport(p.index,len(p.paths),len(selected)-selected_before,
+                                      p.clipped_contours,p.omitted_contours))
         stages.append(ToolStage(tool, tuple(selected), candidate_count,
                                 candidate_length, selected_length,
                                 max(0.0, before - residual.area), residual.area,
-                                rejected[0] if rejected else None))
+                                "; ".join(rejected) if rejected else None,tuple(reports)))
     residual = residual.geometry()
     if residual.area > target.area and not isclose(residual.area, target.area,
                                                   rel_tol=1e-9, abs_tol=0):

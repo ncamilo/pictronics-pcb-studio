@@ -121,6 +121,15 @@ def plan_job_preview(project: PCBProject, stock: BoardOutline, *,
         if s.rejection is not None:
             code = "isolation_pass_rejected" if s.rings else "isolation_tool_rejected"
             diagnostics.append(JobDiagnostic(code, f"Stage {i}: {s.rejection}"))
+        for report in s.pass_reports:
+            if report.clipped_contours or report.omitted_contours:
+                diagnostics.append(JobDiagnostic("isolation_boundary_clipped",
+                    f"Stage {i}, pass {report.pass_index+1}: {report.clipped_contours} clipped, "
+                    f"{report.omitted_contours} outside; {report.valid_paths} valid / "
+                    f"{report.selected_paths} selected paths"))
+            if not report.valid_paths:
+                diagnostics.append(JobDiagnostic("isolation_pass_empty",
+                    f"Stage {i}, pass {report.pass_index+1}: no valid paths inside boundary"))
         if s.rings:
             stages.append(JobStage("isolation", s.tool.diameter_mm, i,
                                    len(s.rings), s.selected_length_mm))

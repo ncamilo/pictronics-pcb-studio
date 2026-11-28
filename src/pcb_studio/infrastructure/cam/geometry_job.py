@@ -8,7 +8,7 @@ from pcb_studio.infrastructure.cam.job_preview import plan_job_preview
 
 
 def plan_geometry_job(project, *, side, diameter, target, passes, overlap, cutter,
-                 stock_margin, tab_anchors=(), tab_width=2.0, progress=None):
+                 stock_margin, tab_anchors=(), tab_width=2.0, isolation_mode="legacy", progress=None):
     """Choose one side without mirroring; model assumed rectangular stock."""
     if progress:
         progress('Checking CAM settings and stock')
@@ -18,20 +18,22 @@ def plan_geometry_job(project, *, side, diameter, target, passes, overlap, cutte
     stock=assumed_stock(project.outline,stock_margin)
     tabs=tuple(Tab(tuple(xy),tab_width) for xy in tab_anchors)
     job=plan_job_preview(replace(project,copper=layers),stock,
-                         isolation_tools=(ToolSpec(diameter,passes,overlap),),
+                         isolation_tools=(ToolSpec(diameter,passes,overlap,isolation_mode),),
                          target_width_mm=target,cutout_diameter_mm=cutter,tabs=tabs,progress=progress)
     if progress:
         progress('Preparing CAM preview data')
     return describe_geometry_job(project,job,side=side,diameter=diameter,target=target,
         passes=passes,overlap=overlap,cutter=cutter,stock_margin=stock_margin,
-        tab_anchors=tab_anchors,tab_width=tab_width),job
+        tab_anchors=tab_anchors,tab_width=tab_width,isolation_mode=isolation_mode),job
 
 
 def describe_geometry_job(project,job,*,side,diameter,target,passes,overlap,cutter,
-                          stock_margin,tab_anchors=(),tab_width=2.0):
+                          stock_margin,tab_anchors=(),tab_width=2.0, isolation_mode="legacy"):
     """Reconstruct the exchange data from an already validated local job."""
     if job.project_name!=project.name or job.copper_side!=side:
         raise ValueError("Cached job identity mismatch")
+    if any(s.tool.mode!=isolation_mode for s in job.isolation.stages):
+        raise ValueError("Cached isolation mode mismatch")
     stock=assumed_stock(project.outline,stock_margin)
     xs,ys=zip(*stock.exterior)
     x0,y0,x1,y1=min(xs),min(ys),max(xs),max(ys)
@@ -57,8 +59,13 @@ def describe_geometry_job(project,job,*,side,diameter,target,passes,overlap,cutt
             "stock_bounds":[x0,y0,x1,y1],"stock_assumed":True,
             "settings":{"effective_isolation_diameter_mm":diameter,"target_width_mm":target,
                         "passes":passes,"overlap":overlap,"cutout_diameter_mm":cutter,
+                        "isolation_mode":isolation_mode,
                         "stock_margin_mm":stock_margin,"tab_anchors":tab_anchors,"tab_width_mm":tab_width},
             "stages":stages,"tab_gaps":job.cutout.tab_gaps,
+            "isolation_passes":[{"pass":r.pass_index+1,"valid_paths":r.valid_paths,
+                "selected_paths":r.selected_paths,"clipped_contours":r.clipped_contours,
+                "omitted_contours":r.omitted_contours}
+                for s in job.isolation.stages for r in s.pass_reports],
             "isolation_residual_mm2":job.isolation.residual_mm2,
             "diagnostics":[{"code":d.code,"detail":d.detail} for d in job.diagnostics]}
 

@@ -41,6 +41,15 @@ def test_benchmark_panel_archive(tmp_path):
     assert result["saved_settings"]["cache_status"].startswith("CAM cache skipped")
     assert result["cache_entries"]==2
     print(json.dumps(result,indent=2))
+    fixed=bp.benchmark(bp.read_project(path),mode="fixed")
+    assert fixed["equal_geometry"] and fixed["cam_cache_hit"]
+    multi=fixed["saved_settings"]
+    assert multi["first_pass_preserved"] and multi["isolation_paths"]>12
+    assert multi["pass_reports"][-1]["selected_paths"]>0
+    assert "isolation_boundary_clipped" in multi["diagnostics"]
+    assert not multi["rejected_passes"]
+    assert multi["cache_status"]=="CAM cache saved"
+    print(json.dumps(fixed,indent=2))
 
 
 def test_zip_with_multiple_projects_rejected(tmp_path):

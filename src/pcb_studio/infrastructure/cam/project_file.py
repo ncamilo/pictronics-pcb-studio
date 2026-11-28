@@ -145,10 +145,13 @@ def cam_settings(data):
     if data is None:
         return None
     s=data["settings"]
-    return dict(side=data["side"],diameter=s["effective_isolation_diameter_mm"],
+    settings=dict(side=data["side"],diameter=s["effective_isolation_diameter_mm"],
                 target=s["target_width_mm"],passes=s["passes"],overlap=s["overlap"],
                 cutter=s["cutout_diameter_mm"],stock_margin=s["stock_margin_mm"],
                 tab_anchors=tuple(tuple(xy) for xy in s["tab_anchors"]),tab_width=s["tab_width_mm"])
+    if s.get("isolation_mode","legacy")!="legacy":
+        settings["isolation_mode"]=s["isolation_mode"]
+    return settings
 
 
 def _cacheable_job(job):
@@ -159,7 +162,7 @@ def _cacheable_job(job):
 
 
 def plan_cached_cam(project,sources,*,side,diameter,target,passes,overlap,cutter,
-                    stock_margin,tab_anchors=(),tab_width=2.0,progress=None):
+                    stock_margin,tab_anchors=(),tab_width=2.0,isolation_mode="legacy",progress=None):
     """Worker-safe direct CAM cache; source-backed projects only.
 
     Return geometry, job, status and elapsed worker seconds. Saving an
@@ -170,6 +173,8 @@ def plan_cached_cam(project,sources,*,side,diameter,target,passes,overlap,cutter
     settings=dict(side=side,diameter=diameter,target=target,passes=passes,
                   overlap=overlap,cutter=cutter,stock_margin=stock_margin,
                   tab_anchors=tuple(tuple(xy) for xy in tab_anchors),tab_width=tab_width)
+    if isolation_mode!="legacy":
+        settings["isolation_mode"]=isolation_mode
     key=None
     status="Cache unavailable"
     if sources and cache_directory() is not None:

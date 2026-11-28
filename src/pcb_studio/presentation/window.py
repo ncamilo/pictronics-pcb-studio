@@ -431,6 +431,7 @@ class StudioWindow(QWidget):
             dialog.diameter.setValue(s['effective_isolation_diameter_mm'])
             dialog.target.setValue(s['target_width_mm'])
             dialog.passes.setValue(s['passes'])
+            dialog.mode.setCurrentIndex(dialog.mode.findData(s.get('isolation_mode','legacy')))
             dialog.overlap.setValue(s['overlap']*100)
             dialog.cutter.setValue(s['cutout_diameter_mm'])
             dialog.margin.setValue(s['stock_margin_mm'])

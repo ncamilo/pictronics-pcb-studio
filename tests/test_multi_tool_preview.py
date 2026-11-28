@@ -172,3 +172,18 @@ def test_residual_index_handles_sweep_across_multiple_components():
             residual.subtract(sweep,affected)
         assert fast.area==pytest.approx(slow.area)
         assert fast.geometry().equals(slow.geometry())
+
+
+def test_fixed_and_adaptive_clipping_have_different_selection():
+    copper=box(0.50,3,4,7)
+    fixed=plan_multi_tool_preview(copper,BOARD,[ToolSpec(0.15,5,0.1,"fixed")],target_width_mm=0.15)
+    adaptive=plan_multi_tool_preview(copper,BOARD,[ToolSpec(0.15,5,0.1,"adaptive")],target_width_mm=0.15)
+    a,b=fixed.stages[0],adaptive.stages[0]
+    assert a.rejection is None and b.rejection is None
+    assert {r.pass_index for r in a.rings}==set(range(5))
+    assert len(a.rings)>len(b.rings)
+    assert a.pass_reports[3].clipped_contours==a.pass_reports[4].clipped_contours==1
+    assert a.pass_reports[4].selected_paths>0
+    assert b.pass_reports[4].valid_paths>0 and b.pass_reports[4].selected_paths==0
+    assert a.selected_length_mm>b.selected_length_mm
+    assert a.residual_mm2<=b.residual_mm2+1e-9
