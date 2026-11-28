@@ -1,0 +1,77 @@
+import pytest
+pytest.importorskip("numpy")
+pytest.importorskip("shapely")
+pytest.importorskip("PySide6")
+import numpy as np
+from math import cos,sin,pi
+from shapely.geometry import LineString
+from pcb_studio.presentation.render_buffers import PathBuffer,choose_tolerance,PIXEL_TOLERANCE
+from pcb_studio.presentation.board_widget import BoardWidget
+from pcb_studio.domain.work_frame import WorkFrame
+from test_desktop_preview import app,window
+from test_desktop_import import load
+
+
+def circle(n=4096):
+    p=tuple((5+cos(2*pi*i/n),5+sin(2*pi*i/n)) for i in range(n))
+    return p+(p[0],)
+
+
+def test_buffer_offsets_markers_and_readonly():
+    paths=(((1.,2.),),((3.,4.),(4.,5.)),circle(64))
+    b=PathBuffer.from_paths(paths)
+    assert b.offsets.tolist()==[0,1,3,68]
+    assert b.vertices.dtype==np.float64
+    assert not b.vertices.flags.writeable and not b.offsets.flags.writeable
+    assert [p.tolist() for p in b.paths()]==[np.asarray(p).tolist() for p in paths]
+    with pytest.raises(ValueError):
+        b.vertices[0,0]=0
+
+
+def test_lod_preserves_endpoints_and_independent_paths():
+    p=circle()
+    paths=(p,p[:1025],((8.,9.),),((0.,0.),(0.001,0.),(0.,0.001),(0.,0.)))
+    b=PathBuffer.from_paths(paths)
+    for t in (0.001,0.004,0.016,0.064):
+        lod=b.simplified(t)
+        assert len(lod.vertices)<len(b.vertices)
+        for source,simplified in zip(b.paths(),lod.paths()):
+            assert np.array_equal(source[0],simplified[0])
+            assert np.array_equal(source[-1],simplified[-1])
+            if len(source)>1:
+                assert LineString(source).hausdorff_distance(LineString(simplified))<=t+1e-9
+            if len(source)>3 and np.array_equal(source[0],source[-1]):
+                assert len(simplified)>=4
+        assert len(lod.offsets)==len(b.offsets)
+
+
+def test_lod_selection_and_device_pixels():
+    for scale in (0.5,1.,8.,32.,100.,1000.):
+        for dpr in (1.,2.):
+            assert choose_tolerance(scale,dpr)*scale*dpr<=PIXEL_TOLERANCE
+    assert choose_tolerance(1000)==0
+    assert choose_tolerance(8,2)<=choose_tolerance(8,1)
+
+
+def test_board_lod_keeps_canonical_geometry_and_view_changes(window,app):
+    assert load(window)
+    b=BoardWidget()
+    b.resize(1000,700)
+    b.set_project(window.project)
+    p=circle(8192)
+    data=dict(stages=[dict(operation="isolation",paths=(p,p[:4097]))],
+              stock_bounds=(-3.,-3.,33.,23.),tab_gaps=[])
+    b.set_cam(data)
+    cached=b._cam_buffers
+    assert b.cam is data and b.cam["stages"][0]["paths"][0] is p
+    assert b.cam_render_path(0,1) is not b._cam_paths[0]
+    assert b.cam_render_path(0,1000) is b._cam_paths[0]
+    for mirror in ("none","x","y"):
+        b.set_work_frame(WorkFrame((30.,20.),mirror))
+        b.viewport.translate(5,-8)
+        assert not b.grab().isNull()
+        assert b._cam_buffers is cached
+        assert b.world_at(b.screen_at((5.,5.)))==pytest.approx((5.,5.))
+    b.set_project(window.project)
+    assert b._cam_buffers==() and b._cam_lods==()
+    b.close()

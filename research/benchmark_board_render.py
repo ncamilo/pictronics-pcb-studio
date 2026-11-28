@@ -46,12 +46,12 @@ def fixture(vertices):
     return project,cam
 
 
-def benchmark(vertices,frames):
+def benchmark(vertices,frames,*,visual_lod=True):
     if not 1<=frames<=20:
         raise ValueError("Expected 1 to 20 frames per view")
     app=QApplication.instance() or QApplication([])
     project,cam=fixture(vertices)
-    widget=BoardWidget()
+    widget=BoardWidget(visual_lod=visual_lod)
     widget.resize(1200,800)
     start=perf_counter()
     widget.set_project(project)
@@ -72,17 +72,22 @@ def benchmark(vertices,frames):
             assert not image.isNull() and image.width()>=1200
         results.append(dict(view=label,frames=frames,first_seconds=times[0],
                             median_seconds=median(times),max_seconds=max(times)))
+    metrics=widget.render_metrics()
     widget.close()
-    return dict(renderer="QPainter raster",qt_version=qVersion(),platform=app.platformName(),
+    return dict(renderer="QPainter raster LOD" if visual_lod else "QPainter raster reference",qt_version=qVersion(),platform=app.platformName(),
                 width=1200,height=800,boards=12,paths=len(cam["stages"][0]["paths"]),
                 vertices=sum(map(len,cam["stages"][0]["paths"])),
                 project_prepare_seconds=project_seconds,cam_prepare_seconds=cam_seconds,
-                views=results,manufacturing_ready=False)
+                views=results,buffers=metrics,manufacturing_ready=False)
 
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vertices",type=int,default=1000000)
     parser.add_argument("--frames",type=int,default=3)
+    parser.add_argument("--compare",action="store_true",help="Measure full-resolution reference and LOD")
     args=parser.parse_args()
+    if args.compare:
+        reference=benchmark(args.vertices,args.frames,visual_lod=False)
+        print("BOARD RENDER REFERENCE "+json.dumps(reference),flush=True)
     print("BOARD RENDER BENCHMARK "+json.dumps(benchmark(args.vertices,args.frames)),flush=True)

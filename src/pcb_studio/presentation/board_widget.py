@@ -5,6 +5,8 @@ from PySide6.QtWidgets import QWidget
 from pcb_studio.domain.work_frame import WorkFrame, reference_points, snap_reference
 from pcb_studio.domain.pcb import outline_boards
 from pcb_studio.presentation.viewport import Viewport, grid_values, measure
+from pcb_studio.presentation.render_buffers import (PathBuffer,LOD_TOLERANCES,
+    MIN_STAGE_VERTICES,MAX_STAGE_VERTICES,choose_tolerance)
 
 
 class BoardWidget(QWidget):
@@ -12,8 +14,11 @@ class BoardWidget(QWidget):
     origin_picked = Signal(object)
     origin_cancelled = Signal()
     measurement_changed = Signal(str)
-    def __init__(self):
+    def __init__(self,*,visual_lod=True):
         super().__init__()
+        self.visual_lod=visual_lod
+        self._cam_buffers=()
+        self._cam_lods=()
         self.project = None
         self.cam = None
         self._outline_paths = ()
@@ -40,6 +45,8 @@ class BoardWidget(QWidget):
         self._copper_paths = tuple(tuple(self._polygon_path((p.exterior,*p.holes))
                                          for p in layer.polygons) for layer in project.copper)
         self._cam_paths = ()
+        self._cam_buffers=()
+        self._cam_lods=()
         self.hidden_layers.clear()
         self.measure_points.clear()
         self.measuring=False
@@ -109,10 +116,42 @@ class BoardWidget(QWidget):
     def set_cam(self,data):
         self.cam=data
         self._cam_paths=tuple(self._stage_path(stage) for stage in data['stages'])
+        prepared=[self._prepare_lod(stage) for stage in data['stages']]
+        self._cam_buffers=tuple(buffer for buffer,_ in prepared)
+        self._cam_lods=tuple(levels for _,levels in prepared)
         self.hidden_layers={key for key in self.hidden_layers if key[0]!='cam'}
         self.source_bounds=tuple(data['stock_bounds'])
         self.reframe()
         self.update()
+
+    def _prepare_lod(self,stage):
+        count=sum(map(len,stage["paths"]))
+        if (not self.visual_lod or stage["operation"]!="isolation" or
+                not MIN_STAGE_VERTICES<=count<=MAX_STAGE_VERTICES):
+            return None,{}
+        buffer=PathBuffer.from_paths(stage["paths"])
+        levels={}
+        for tolerance in LOD_TOLERANCES:
+            lod=buffer.simplified(tolerance)
+            # Keep only reduced representations; the full QPainter path
+            # is already cached. Reuse the exact marker positions.
+            if len(lod.vertices)<len(buffer.vertices):
+                levels[tolerance]=(lod,self._stage_path({"paths":lod.paths()}))
+        return buffer,levels
+
+    def cam_render_path(self,index,scale):
+        tolerance=choose_tolerance(scale,self.devicePixelRatioF())
+        levels=self._cam_lods[index]
+        if self.visual_lod and tolerance in levels:
+            return levels[tolerance][1]
+        return self._cam_paths[index]
+
+    def render_metrics(self):
+        return [dict(original_vertices=sum(map(len,s["paths"])),
+                     buffer_bytes=0 if self._cam_buffers[i] is None else self._cam_buffers[i].nbytes,
+                     lods=[dict(tolerance_mm=t,vertices=len(b.vertices),bytes=b.nbytes)
+                           for t,(b,_) in self._cam_lods[i].items()])
+                for i,s in enumerate(self.cam["stages"])] if self.cam else []
 
     @staticmethod
     def _build_viewport(project):
@@ -332,7 +371,7 @@ class BoardWidget(QWidget):
                 if ("cam",i) in self.hidden_layers:
                     continue
                 p.setPen(QPen(QColor(colors[stage["operation"]]),1.6))
-                cached,markers=self._cam_paths[i]
+                cached,markers=self.cam_render_path(i,scale)
                 p.drawPath(transform.map(cached))
                 for xy in markers:
                     p.drawEllipse(point(xy),4,4)
