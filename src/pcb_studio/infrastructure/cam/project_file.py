@@ -19,15 +19,17 @@ MAX_FILE=32*1024*1024
 MAX_PROJECT=128*1024*1024
 
 
-def capture_sources(top="",bottom="",outline="",drills=()):
+def capture_sources(top="",bottom="",outline="",drills=(),*,progress=None):
     roles=[(role,path) for role,path in (("top",top),("bottom",bottom),("outline",outline)) if path]
     roles.extend(("drill",path) for path in drills)
     if len({Path(path).resolve() for _,path in roles})!=len(roles):
         raise ValueError("A file cannot be assigned more than once")
     sources=[]
     total=0
-    for role,path in roles:
+    for i,(role,path) in enumerate(roles,1):
         p=Path(path)
+        if progress:
+            progress(f'Reading source {i}/{len(roles)}: {p.name}')
         if p.stat().st_size>MAX_FILE:
             raise ValueError("Source file too large")
         data=p.read_bytes()
@@ -39,7 +41,7 @@ def capture_sources(top="",bottom="",outline="",drills=()):
     return sources
 
 
-def import_sources(name,sources):
+def import_sources(name,sources,*,progress=None):
     if not isinstance(name,str) or not name.strip() or not isinstance(sources,list):
         raise ValueError("Invalid project source metadata")
     if len(sources)>128:
@@ -50,6 +52,8 @@ def import_sources(name,sources):
         copper,drills,outline=[],[],None
         labels={}
         for i,item in enumerate(sources):
+            if progress:
+                progress(f'Checking embedded source {i+1}/{len(sources)}')
             role=item["role"]
             label=item["name"]
             if (role not in ("top","bottom","outline","drill") or not isinstance(label,str)
@@ -76,7 +80,8 @@ def import_sources(name,sources):
             else:
                 outline=path
         project=import_project(GerbonaraImporter(allow_panel=True),name,copper_files=tuple(copper),
-                               drill_files=tuple(drills),outline_file=outline)
+                               drill_files=tuple(drills),outline_file=outline,progress=progress,
+                               source_label=lambda path:labels[str(path)])
         profile=project.outline
         if isinstance(profile, PanelOutline):
             label=labels[profile.source]
@@ -125,7 +130,9 @@ def save_project(path,project,sources,frame,cam,nc):
             os.unlink(temp)
 
 
-def load_project(path):
+def load_project(path,*,progress=None):
+    if progress:
+        progress('Reading project archive')
     path=Path(path)
     if path.stat().st_size>MAX_PROJECT:
         raise ValueError("Project archive too large")
@@ -133,14 +140,16 @@ def load_project(path):
     if (d["format"]!="pictronics-pcb-studio" or type(d["schema_version"]) is not int
             or d["schema_version"]!=1 or d["manufacturing_ready"] is not False):
         raise ValueError("Unsupported project format/version")
-    project=import_sources(d["name"],d["sources"])
+    project=import_sources(d["name"],d["sources"],progress=progress)
     frame=WorkFrame(tuple(d["work_frame"]["origin"]),d["work_frame"]["mirror"])
     cam,job,nc=None,None,None
     if d["cam"] is not None:
         settings=dict(d["cam"])
         settings["tab_anchors"]=tuple(tuple(xy) for xy in settings["tab_anchors"])
-        cam,job=plan_geometry_job(project,**settings)
+        cam,job=plan_geometry_job(project,progress=progress,**settings)
     if d["nc"] is not None:
+        if progress:
+            progress("Checking saved NC settings")
         setup=DepthSetup(**d["nc"]["setup"])
         params=tuple(ProcessSettings(**p) for p in d["nc"]["settings"])
         if job is None or len(params)!=len(job.stages):

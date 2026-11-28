@@ -1,11 +1,12 @@
 """Offline desktop workstation. No physical machine actions."""
 from pathlib import Path
 import json
-from PySide6.QtCore import Qt
+from time import monotonic
+from PySide6.QtCore import Qt, QTimer, Slot
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSlider,
-    QComboBox, QCheckBox, QTreeWidget, QTreeWidgetItem, QSplitter, QFrame, QStackedWidget, QDialog, QFileDialog,
+    QComboBox, QCheckBox, QTreeWidget, QTreeWidgetItem, QSplitter, QFrame, QStackedWidget, QDialog, QFileDialog, QProgressBar,
 )
 from pcb_studio.application.machine_service import MachineService
 from pcb_studio.presentation.toolpath_widget import ToolpathWidget
@@ -16,6 +17,8 @@ from pcb_studio.presentation.nc_dialog import NcDialog
 from pcb_studio.domain.work_frame import WorkFrame,corner_frame
 from pcb_studio.domain.pcb import BoardOutline, PanelOutline, outline_boards
 from pcb_studio.presentation.work_frame_dialog import WorkFrameDialog
+from pcb_studio.presentation.task_worker import TaskWorker
+from pcb_studio.presentation.offline_tasks import import_inputs, write_geometry
 
 
 def _demo_loader():
@@ -27,6 +30,13 @@ class StudioWindow(QWidget):
     def __init__(self, service, demo_loader=None):
         super().__init__()
         self.service=service
+        self._worker=None
+        self._task_apply=None
+        self._task_name=''
+        self._task_started=0.0
+        self._task_timer=QTimer(self)
+        self._task_timer.setInterval(200)
+        self._task_timer.timeout.connect(self.update_task_clock)
         self.demo_loader=demo_loader or _demo_loader
         self.data=None
         self.project=None
@@ -165,7 +175,88 @@ class StudioWindow(QWidget):
         self.message=QLabel("Ready to load offline demonstration.")
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
+        task_row=QHBoxLayout()
+        self.task_status=QLabel("Ready")
+        self.task_status.setWordWrap(True)
+        self.task_progress=QProgressBar()
+        self.task_progress.setRange(0,100)
+        self.task_progress.setValue(0)
+        self.task_progress.setTextVisible(False)
+        self.task_progress.setMinimumWidth(170)
+        self.task_progress.setMaximumWidth(250)
+        self.task_progress.setStyleSheet("QProgressBar { border: 1px solid #526981; border-radius: 3px; background: #1c2b3d; } QProgressBar::chunk { background: #56e0b2; }")
+        self.task_elapsed=QLabel("")
+        task_row.addWidget(self.task_status,1)
+        task_row.addWidget(self.task_progress)
+        task_row.addWidget(self.task_elapsed)
+        layout.addLayout(task_row)
         self.refresh()
+
+    @property
+    def busy(self):
+        return self._worker is not None
+
+    def start_task(self,name,task,apply):
+        """Start from the GUI thread; install results only after worker exit."""
+        if self.busy:
+            return False
+        self.pick_zero.setChecked(False)
+        self._task_name=name
+        self._task_apply=apply
+        self._task_started=monotonic()
+        self.task_status.setText(f"{name}: starting...")
+        self.task_progress.setRange(0,0)
+        self.update_task_clock()
+        worker=TaskWorker(task,self)
+        self._worker=worker
+        worker.progress.connect(self.show_task_progress,Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self.finish_task,Qt.ConnectionType.QueuedConnection)
+        self._task_timer.start()
+        self.refresh()
+        worker.start()
+        return True
+
+    @Slot(str)
+    def show_task_progress(self,phase):
+        if self.busy:
+            self.task_status.setText(f"{self._task_name}: {phase}")
+
+    @Slot()
+    def update_task_clock(self):
+        self.task_elapsed.setText(f"{monotonic()-self._task_started:.1f} s")
+
+    @Slot()
+    def finish_task(self):
+        worker=self._worker
+        if worker is None:
+            return
+        error=worker.error
+        try:
+            if error is None:
+                self.task_status.setText(f"{self._task_name}: updating view...")
+                self._task_apply(worker.result)
+        except Exception as exc:
+            error=str(exc) or type(exc).__name__
+        self._task_timer.stop()
+        self.update_task_clock()
+        self.task_progress.setRange(0,100)
+        self.task_progress.setValue(0 if error is not None else 100)
+        if error is not None:
+            self.message.setText(f"{self._task_name} failed: {error}")
+            self.task_status.setText(f"{self._task_name}: failed")
+        else:
+            self.task_status.setText(f"{self._task_name}: complete")
+        self._worker=None
+        self._task_apply=None
+        worker.deleteLater()
+        self.refresh()
+
+    def closeEvent(self,event):
+        if self.busy:
+            self.task_status.setText(f"{self._task_name}: working — close after completion")
+            event.ignore()
+        else:
+            super().closeEvent(event)
 
     def load_demo(self):
         try:
@@ -208,19 +299,24 @@ class StudioWindow(QWidget):
     def open_import(self):
         dialog=ImportDialog(self)
         if dialog.exec()==QDialog.DialogCode.Accepted:
-            self.import_files(**dialog.selection())
+            self.start_import(**dialog.selection())
 
-    def import_files(self, *, name, top="", bottom="", outline="", drills=()):
-        try:
-            from pcb_studio.infrastructure.cam.project_file import capture_sources,import_sources
-            sources=capture_sources(top,bottom,outline,drills)
-            project=import_sources(name,sources)
-        except Exception as exc:
-            self.message.setText(f"Import failed: {exc}")
-            return False
+    def start_import(self,**settings):
+        return self.start_task("Import",lambda report:import_inputs(report,**settings),self.apply_import)
+
+    def apply_import(self,result):
+        project,sources=result
         self.set_project(project)
         self.project_sources=sources
         self.refresh()
+
+    def import_files(self, *, name, top="", bottom="", outline="", drills=()):
+        try:
+            result=import_inputs(None,name=name,top=top,bottom=bottom,outline=outline,drills=drills)
+        except Exception as exc:
+            self.message.setText(f"Import failed: {exc}")
+            return False
+        self.apply_import(result)
         return True
 
     def set_project(self,project):
@@ -312,7 +408,13 @@ class StudioWindow(QWidget):
             except ValueError as exc:
                 self.message.setText(f"CAM settings failed: {exc}")
                 return
-            self.generate_cam(**settings)
+            self.start_cam(**settings)
+
+    def start_cam(self,**settings):
+        from pcb_studio.infrastructure.cam.geometry_job import plan_geometry_job
+        project=self.project
+        return self.start_task("CAM",lambda report:plan_geometry_job(project,progress=report,**settings),
+                               lambda result:self.apply_cam(*result))
 
     def generate_cam(self,**settings):
         try:
@@ -367,20 +469,20 @@ class StudioWindow(QWidget):
             raise ValueError("No CAM preview")
         if not str(path).lower().endswith(".cam.json"):
             raise ValueError("Use .cam.json for offline geometry")
-        from pcb_studio.infrastructure.cam.work_geometry import work_geometry
-        Path(path).write_text(json.dumps(work_geometry(self.cam_geometry,self.work_frame),indent=2,allow_nan=False)+"\n",encoding="utf-8")
+        write_geometry(path,self.cam_geometry,self.work_frame)
 
     def export_cam(self):
         if self.cam_geometry is None:
             return
         path,_=QFileDialog.getSaveFileName(self,"Export offline CAM geometry","preview.cam.json","CAM geometry (*.cam.json)")
         if path:
-            try:
-                self.write_cam_json(path if path.lower().endswith(".cam.json") else path+".cam.json")
-            except (OSError,ValueError) as exc:
-                self.message.setText(f"Export failed: {exc}")
-                return
-            self.message.setText("CAM JSON exported | Not G-code or a machine program")
+            path=path if path.lower().endswith(".cam.json") else path+".cam.json"
+            data,frame=self.cam_geometry,self.work_frame
+            def task(report):
+                report("Transforming and writing CAM JSON")
+                write_geometry(path,data,frame)
+            self.start_task("CAM JSON export",task,
+                lambda _:self.message.setText("CAM JSON exported | Not G-code or a machine program"))
 
     def open_nc(self):
         if self.cam_job is None:
@@ -395,7 +497,19 @@ class StudioWindow(QWidget):
             return
         directory=QFileDialog.getExistingDirectory(self,"Export offline NC previews to folder")
         if directory:
-            self.write_nc_previews(directory,setup,settings)
+            self.start_nc_export(directory,setup,settings)
+
+    def start_nc_export(self,directory,setup,settings):
+        from pcb_studio.infrastructure.cam.nc_stage_preview import export_stage_nc
+        job,frame=self.cam_job,self.work_frame
+        start=tuple(self.cam_geometry["stock_bounds"][:2])
+        def task(report):
+            return export_stage_nc(directory,job,setup,settings,start_xy=start,frame=frame,progress=report)
+        return self.start_task("NC export",task,lambda folder:self.apply_nc_export(folder,setup,settings))
+
+    def apply_nc_export(self,folder,setup,settings):
+        self.nc_settings=(setup,tuple(settings))
+        self.message.setText(f"Offline NC previews saved: {folder} | DO NOT RUN ON CNC")
 
     def write_nc_previews(self,directory,setup,settings):
         try:
@@ -407,8 +521,7 @@ class StudioWindow(QWidget):
         except Exception as exc:
             self.message.setText(f"NC preview failed: {exc}")
             return None
-        self.nc_settings=(setup,tuple(settings))
-        self.message.setText(f"Offline NC previews saved: {folder} | DO NOT RUN ON CNC")
+        self.apply_nc_export(folder,setup,settings)
         return folder
 
     def write_project(self,path):
@@ -418,10 +531,19 @@ class StudioWindow(QWidget):
     def read_project(self,path):
         try:
             from pcb_studio.infrastructure.cam.project_file import load_project
-            project,sources,frame,cam,job,nc=load_project(path)
+            result=load_project(path)
         except Exception as exc:
             self.message.setText(f"Project open failed: {exc}")
             return False
+        self.apply_restored_project(result)
+        return True
+
+    def start_open_project(self,path):
+        from pcb_studio.infrastructure.cam.project_file import load_project
+        return self.start_task('Project open',lambda report:load_project(path,progress=report),self.apply_restored_project)
+
+    def apply_restored_project(self,result):
+        project,sources,frame,cam,job,nc=result
         self.set_project(project)
         self.project_sources=sources
         self.set_work_frame(frame)
@@ -430,24 +552,25 @@ class StudioWindow(QWidget):
         self.nc_settings=nc
         self.refresh()
         self.message.setText("Project restored | CAM recalculated | OFFLINE ONLY")
-        return True
 
     def save_project_dialog(self):
         if not self.project_sources:
             return
         path,_=QFileDialog.getSaveFileName(self,"Save PCB project","project.pcbstudio.json","PCB Studio project (*.pcbstudio.json)")
         if path:
-            try:
-                self.write_project(path if path.lower().endswith(".pcbstudio.json") else path+".pcbstudio.json")
-            except Exception as exc:
-                self.message.setText(f"Project save failed: {exc}")
-                return
-            self.message.setText("Project saved with embedded source files and settings")
+            from pcb_studio.infrastructure.cam.project_file import save_project
+            path=path if path.lower().endswith(".pcbstudio.json") else path+".pcbstudio.json"
+            args=(path,self.project,self.project_sources,self.work_frame,self.cam_geometry,self.nc_settings)
+            def task(report):
+                report("Packing sources and writing project")
+                save_project(*args)
+            self.start_task("Project save",task,
+                lambda _:self.message.setText("Project saved with embedded source files and settings"))
 
     def open_project_dialog(self):
         path,_=QFileDialog.getOpenFileName(self,"Open PCB project","","PCB Studio project (*.pcbstudio.json)")
         if path:
-            self.read_project(path)
+            self.start_open_project(path)
 
     def layer_changed(self,item,column):
         if self.project is None:
@@ -462,12 +585,14 @@ class StudioWindow(QWidget):
             self.board.update()
 
     def refresh(self,*_):
-        self.save_project_button.setEnabled(bool(self.project_sources))
-        self.work_setup.setEnabled(self.project is not None and self.project.outline is not None)
+        for button in (self.load,self.import_button,self.open_project_button):
+            button.setEnabled(not self.busy)
+        self.save_project_button.setEnabled(not self.busy and bool(self.project_sources))
+        self.work_setup.setEnabled(not self.busy and self.project is not None and self.project.outline is not None)
         self.plan_cam.setEnabled(self.project is not None and self.project.outline is not None)
         self.pick_zero.setEnabled(self.project is not None and self.project.outline is not None)
-        self.save_cam.setEnabled(self.cam_geometry is not None)
-        self.save_nc.setEnabled(self.cam_job is not None)
+        self.save_cam.setEnabled(not self.busy and self.cam_geometry is not None)
+        self.save_nc.setEnabled(not self.busy and self.cam_job is not None)
         self.previous.setEnabled(self.data is not None and self.slider.value()>0)
         self.next.setEnabled(self.data is not None and self.slider.value()<self.slider.maximum())
         for control in (self.slider,self.stage,self.rapid):

@@ -61,7 +61,7 @@ def plan_job_preview(project: PCBProject, stock: BoardOutline, *,
                      target_width_mm: float, cutout_diameter_mm: float,
                      tabs: tuple[Tab, ...] = (), start=(0.0, 0.0),
                      clearance_mm=0.002, critical_points=(),
-                     residual_report_threshold_mm2=1e-6):
+                     residual_report_threshold_mm2=1e-6, progress=None):
     """Integrate one copper side in canonical XY, without transforms or motion.
 
     Return all geometric subplans or raise on invalid geometry. Rejected
@@ -86,13 +86,21 @@ def plan_job_preview(project: PCBProject, stock: BoardOutline, *,
             or residual_report_threshold_mm2 < 0):
         raise ValueError("Invalid residual reporting threshold")
     tabs = tuple(tabs)
+    if progress:
+        progress('Preparing board and copper geometry')
     board = geometry_from_outline(project.outline)
     copper = geometry_from_copper(project.copper[0])
     # Validate stock and all cutout paths up front. No partial object is returned.
+    if progress:
+        progress('Calculating compensated cutout and holding tabs')
     cutout = plan_cutout_preview(project.outline, stock, cutout_diameter_mm,
                                   tabs=tabs, margin_mm=clearance_mm)
+    if progress:
+        progress('Grouping and optimizing drilling paths')
     drilling = plan_drilling_preview(project.drills, project.outline,
                                       start=start, edge_clearance_mm=clearance_mm)
+    if progress:
+        progress('Calculating isolation and residual coverage')
     isolation = plan_multi_tool_preview(
         copper, board, isolation_tools, target_width_mm=target_width_mm,
         clearance_mm=clearance_mm, critical_points=critical_points)

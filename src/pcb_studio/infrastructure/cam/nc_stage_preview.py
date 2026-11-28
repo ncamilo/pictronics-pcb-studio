@@ -61,7 +61,7 @@ def verify_stage_nc(text, source):
     return {"movements":len(events),"collapsed_moves":collapsed}
 
 
-def build_stage_nc(job, setup, settings, *, start_xy, frame=WorkFrame()):
+def build_stage_nc(job, setup, settings, *, start_xy, frame=WorkFrame(), progress=None):
     """Use virtual cylindrical tools at planned effective diameters.
 
     No physical tool dimensions are inferred. Requested RPM is metadata only.
@@ -75,7 +75,11 @@ def build_stage_nc(job, setup, settings, *, start_xy, frame=WorkFrame()):
                  s.diameter_mm,p.depth_mm) for i,(s,p) in enumerate(zip(job.stages,settings)))
     bound=bind_job_tools(job,ToolLibrary(tools),tuple(
         ToolSelection(t.tool_id,p) for t,p in zip(tools,settings)))
+    if progress:
+        progress('Expanding CAM paths into depth passes')
     trace=plan_motion_preview(bound,setup,start_xy=start_xy)
+    if progress:
+        progress('Validating motion trace')
     commented=render_gcode_preview(trace)
     report=compare_gcode_preview(trace,commented)
     # Validate canonical trace, then transform full-precision events.
@@ -88,6 +92,8 @@ def build_stage_nc(job, setup, settings, *, start_xy, frame=WorkFrame()):
     files={}
     manifest=[]
     for i,(s,events,p) in enumerate(zip(job.stages,sources,settings)):
+        if progress:
+            progress(f'Encoding and checking NC stage {i+1}/{len(job.stages)}: {s.operation}')
         # Initial rapid from the previous stage is replaced by explicit entry.
         if events and events[0].kind=="rapid_xy":
             events=events[1:]
@@ -134,9 +140,11 @@ def build_stage_nc(job, setup, settings, *, start_xy, frame=WorkFrame()):
     return files
 
 
-def export_stage_nc(directory, job, setup, settings, *, start_xy, frame=WorkFrame()):
+def export_stage_nc(directory, job, setup, settings, *, start_xy, frame=WorkFrame(), progress=None):
     # Validate and construct every file before writing anything.
-    files=build_stage_nc(job,setup,settings,start_xy=start_xy,frame=frame)
+    files=build_stage_nc(job,setup,settings,start_xy=start_xy,frame=frame,progress=progress)
+    if progress:
+        progress('Writing validated NC preview files')
     folder=Path(tempfile.mkdtemp(prefix="pcb-nc-preview-",dir=directory))
     try:
         for name,content in files.items():

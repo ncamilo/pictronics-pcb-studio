@@ -8,8 +8,10 @@ from pcb_studio.infrastructure.cam.job_preview import plan_job_preview
 
 
 def plan_geometry_job(project, *, side, diameter, target, passes, overlap, cutter,
-                 stock_margin, tab_anchors=(), tab_width=2.0):
+                 stock_margin, tab_anchors=(), tab_width=2.0, progress=None):
     """Choose one side without mirroring; model assumed rectangular stock."""
+    if progress:
+        progress('Checking CAM settings and stock')
     layers=tuple(layer for layer in project.copper if layer.side==side)
     if len(layers)!=1 or project.outline is None:
         raise ValueError("Select one imported copper side and supply an outline")
@@ -19,7 +21,9 @@ def plan_geometry_job(project, *, side, diameter, target, passes, overlap, cutte
     tabs=tuple(Tab(tuple(xy),tab_width) for xy in tab_anchors)
     job=plan_job_preview(replace(project,copper=layers),stock,
                          isolation_tools=(ToolSpec(diameter,passes,overlap),),
-                         target_width_mm=target,cutout_diameter_mm=cutter,tabs=tabs)
+                         target_width_mm=target,cutout_diameter_mm=cutter,tabs=tabs,progress=progress)
+    if progress:
+        progress('Preparing CAM preview data')
     stages=[]
     for s in job.stages:
         if s.operation=="isolation":
