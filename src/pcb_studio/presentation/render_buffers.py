@@ -81,3 +81,22 @@ def choose_tolerance(scale,device_pixel_ratio=1.0):
         return 0.0
     return next((t for t in reversed(LOD_TOLERANCES)
                  if t*effective<=PIXEL_TOLERANCE),0.0)
+
+
+def path_bounds(buffer):
+    """Canonical per-path bounding boxes in original order, including markers."""
+    if len(buffer.offsets)==1:
+        bounds=np.empty((0,4),dtype=np.float64)
+    else:
+        starts=buffer.offsets[:-1]
+        bounds=np.concatenate((np.minimum.reduceat(buffer.vertices,starts,axis=0),
+                               np.maximum.reduceat(buffer.vertices,starts,axis=0)),axis=1)
+    bounds.setflags(write=False)
+    return bounds
+
+
+def visible_indices(bounds,view):
+    """Inclusive overlap: never discard a line crossing the viewport."""
+    xmin,ymin,xmax,ymax=view
+    return np.flatnonzero((bounds[:,2]>=xmin)&(bounds[:,0]<=xmax)&
+                          (bounds[:,3]>=ymin)&(bounds[:,1]<=ymax))

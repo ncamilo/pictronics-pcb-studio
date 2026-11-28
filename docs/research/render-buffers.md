@@ -15,3 +15,14 @@ Copper fills, drills, cutout and retention markers retain the old renderer.
 The benchmark --compare runs both modes on the same synthetic fixture
 and reports array bytes (not total process RSS). This is an initial CPU
 optimization and buffer foundation, not a GPU implementation.
+
+## Viewport culling
+Dense isolation buffers now cache a bounding box and QPainterPath for each
+independent path at each retained LOD and at full resolution. Inclusive
+bounding-box overlap with an inverse-transformed viewport plus eight
+logical pixels of padding selects candidates. Crossing paths and markers
+are retained; the selected paths are drawn in original order, without
+splitting or joining geometry. A fully visible stage uses the original
+cached compound path. The benchmark includes LOD-only and LOD+culling
+and a 64x view; reported visible vertex counts refer to the selected LOD.
+The additional Qt path cache consumes memory not included in array bytes.

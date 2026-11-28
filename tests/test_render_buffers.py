@@ -5,7 +5,7 @@ pytest.importorskip("PySide6")
 import numpy as np
 from math import cos,sin,pi
 from shapely.geometry import LineString
-from pcb_studio.presentation.render_buffers import PathBuffer,choose_tolerance,PIXEL_TOLERANCE
+from pcb_studio.presentation.render_buffers import PathBuffer,choose_tolerance,PIXEL_TOLERANCE,path_bounds,visible_indices
 from pcb_studio.presentation.board_widget import BoardWidget
 from pcb_studio.domain.work_frame import WorkFrame
 from test_desktop_preview import app,window
@@ -74,4 +74,52 @@ def test_board_lod_keeps_canonical_geometry_and_view_changes(window,app):
         assert b.world_at(b.screen_at((5.,5.)))==pytest.approx((5.,5.))
     b.set_project(window.project)
     assert b._cam_buffers==() and b._cam_lods==()
+    b.close()
+
+
+def test_culling_bounds_crossing_touching_and_singletons():
+    paths=(((-10.,0.),(10.,0.)),((2.,2.),(3.,3.)),((1.,1.),),
+           ((-4.,-4.),(-3.,-3.)),((1.,-2.),(1.,2.)))
+    bounds=path_bounds(PathBuffer.from_paths(paths))
+    assert bounds.tolist()==[[-10.,0.,10.,0.],[2.,2.,3.,3.],[1.,1.,1.,1.],
+                             [-4.,-4.,-3.,-3.],[1.,-2.,1.,2.]]
+    assert not bounds.flags.writeable
+    assert visible_indices(bounds,(-1.,-1.,1.,1.)).tolist()==[0,2,4]
+    assert visible_indices(bounds,(20.,20.,21.,21.)).tolist()==[]
+
+
+@pytest.mark.parametrize("mirror",["none","x","y"])
+def test_culling_preserves_view_and_crossing_paths(window,app,mirror):
+    from PySide6.QtCore import QRectF
+    assert load(window)
+    b=BoardWidget()
+    b.resize(1000,700)
+    b.set_project(window.project)
+    p=circle(8192)
+    crossing=((-100.,5.),(100.,5.))
+    marker=((5.,5.),)
+    off=tuple((x+50,y+50) for x,y in p)
+    data=dict(stages=[dict(operation="isolation",paths=(p,crossing,marker,off))],
+              stock_bounds=(-3.,-3.,60.,60.),tab_gaps=[])
+    b.set_cam(data)
+    b.set_work_frame(WorkFrame((30.,20.),mirror))
+    b.viewport.zoom=64
+    center=QRectF(*b.plot_rect()).center()
+    current=b.screen_at((5.,5.))
+    b.viewport.translate(center.x()-current.x(),center.y()-current.y())
+    scale=b.viewport.scale(b.plot_rect())
+    view=b.visible_board_bounds(QRectF(*b.plot_rect()),scale)
+    assert view[0]<5<view[2] and view[1]<5<view[3]
+    cached=b._cam_culling
+    path,markers=b.visible_cam_path(0,scale,view)
+    assert markers[0].tolist()==[5.,5.]
+    assert path.boundingRect().left()<=-100 and path.boundingRect().right()>=100
+    assert b.last_render_stats[-1]["visible_paths"]==3
+    optimized=b.grab().toImage()
+    b.visual_culling=False
+    reference=b.grab().toImage()
+    assert optimized==reference
+    assert b._cam_culling is cached and b.cam is data
+    b.set_project(window.project)
+    assert b._cam_culling==()
     b.close()

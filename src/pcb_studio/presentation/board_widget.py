@@ -6,7 +6,7 @@ from pcb_studio.domain.work_frame import WorkFrame, reference_points, snap_refer
 from pcb_studio.domain.pcb import outline_boards
 from pcb_studio.presentation.viewport import Viewport, grid_values, measure
 from pcb_studio.presentation.render_buffers import (PathBuffer,LOD_TOLERANCES,
-    MIN_STAGE_VERTICES,MAX_STAGE_VERTICES,choose_tolerance)
+    MIN_STAGE_VERTICES,MAX_STAGE_VERTICES,choose_tolerance,path_bounds,visible_indices)
 
 
 class BoardWidget(QWidget):
@@ -14,9 +14,12 @@ class BoardWidget(QWidget):
     origin_picked = Signal(object)
     origin_cancelled = Signal()
     measurement_changed = Signal(str)
-    def __init__(self,*,visual_lod=True):
+    def __init__(self,*,visual_lod=True,visual_culling=True):
         super().__init__()
         self.visual_lod=visual_lod
+        self.visual_culling=visual_culling
+        self._cam_culling=()
+        self.last_render_stats=[]
         self._cam_buffers=()
         self._cam_lods=()
         self.project = None
@@ -47,6 +50,8 @@ class BoardWidget(QWidget):
         self._cam_paths = ()
         self._cam_buffers=()
         self._cam_lods=()
+        self._cam_culling=()
+        self.last_render_stats=[]
         self.hidden_layers.clear()
         self.measure_points.clear()
         self.measuring=False
@@ -119,6 +124,7 @@ class BoardWidget(QWidget):
         prepared=[self._prepare_lod(stage) for stage in data['stages']]
         self._cam_buffers=tuple(buffer for buffer,_ in prepared)
         self._cam_lods=tuple(levels for _,levels in prepared)
+        self._cam_culling=tuple(self._prepare_culling(buffer,levels) for buffer,levels in prepared)
         self.hidden_layers={key for key in self.hidden_layers if key[0]!='cam'}
         self.source_bounds=tuple(data['stock_bounds'])
         self.reframe()
@@ -138,6 +144,53 @@ class BoardWidget(QWidget):
             if len(lod.vertices)<len(buffer.vertices):
                 levels[tolerance]=(lod,self._stage_path({"paths":lod.paths()}))
         return buffer,levels
+
+    def _prepare_culling(self,buffer,levels):
+        if not self.visual_culling or buffer is None:
+            return {}
+        # One cached QPainterPath per independent source path, per level.
+        # No joining or splitting paths; preserve draw order on selection.
+        result={}
+        for tolerance,geometry in [(0.0,buffer),*((t,b) for t,(b,_) in levels.items())]:
+            result[tolerance]=(path_bounds(geometry),
+                               tuple(self._stage_path({"paths":(p,)}) for p in geometry.paths()),
+                               geometry.offsets)
+        return result
+
+    def visible_board_bounds(self,plot,scale):
+        # Include a generous screen-space margin for stroke, antialiasing
+        # and singleton markers. Invert the same work-frame transform.
+        a=self.world_at(plot.topLeft())
+        b=self.world_at(plot.bottomRight())
+        pad=8.0/scale
+        return (min(a[0],b[0])-pad,min(a[1],b[1])-pad,
+                max(a[0],b[0])+pad,max(a[1],b[1])+pad)
+
+    def visible_cam_path(self,index,scale,view):
+        full=self.cam_render_path(index,scale)
+        tolerance=choose_tolerance(scale,self.devicePixelRatioF())
+        if not self.visual_lod or tolerance not in self._cam_lods[index]:
+            tolerance=0.0
+        entry=self._cam_culling[index].get(tolerance)
+        if not self.visual_culling or entry is None:
+            self.last_render_stats.append(dict(stage=index,culled=False))
+            return full
+        bounds,paths,offsets=entry
+        selected=visible_indices(bounds,view)
+        count=len(selected)
+        vertices=sum(int(offsets[i+1]-offsets[i]) for i in selected)
+        self.last_render_stats.append(dict(stage=index,culled=count<len(paths),
+            total_paths=len(paths),visible_paths=count,total_vertices=int(offsets[-1]),
+            visible_vertices=vertices,tolerance_mm=tolerance))
+        if count==len(paths):
+            return full
+        combined=QPainterPath()
+        markers=[]
+        for i in selected:
+            path,points=paths[int(i)]
+            combined.addPath(path)
+            markers.extend(points)
+        return combined,tuple(markers)
 
     def cam_render_path(self,index,scale):
         tolerance=choose_tolerance(scale,self.devicePixelRatioF())
@@ -302,6 +355,7 @@ class BoardWidget(QWidget):
 
 
     def paintEvent(self, event):
+        self.last_render_stats=[]
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(), QColor("#182638"))
@@ -364,6 +418,7 @@ class BoardWidget(QWidget):
                 p.setPen(pen)
                 p.drawLine(point(slot.start),point(slot.end))
         if self.cam:
+            view=self.visible_board_bounds(plot,scale)
             colors={"isolation":"#56e0b2","drill":"#69b9ff","mill_slot":"#c69bff",
                     "cutout_internal":"#f1b66e","cutout_external":"#f1b66e"}
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -371,7 +426,7 @@ class BoardWidget(QWidget):
                 if ("cam",i) in self.hidden_layers:
                     continue
                 p.setPen(QPen(QColor(colors[stage["operation"]]),1.6))
-                cached,markers=self.cam_render_path(i,scale)
+                cached,markers=self.visible_cam_path(i,scale,view)
                 p.drawPath(transform.map(cached))
                 for xy in markers:
                     p.drawEllipse(point(xy),4,4)

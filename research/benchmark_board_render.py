@@ -46,12 +46,12 @@ def fixture(vertices):
     return project,cam
 
 
-def benchmark(vertices,frames,*,visual_lod=True):
+def benchmark(vertices,frames,*,visual_lod=True,visual_culling=True):
     if not 1<=frames<=20:
         raise ValueError("Expected 1 to 20 frames per view")
     app=QApplication.instance() or QApplication([])
     project,cam=fixture(vertices)
-    widget=BoardWidget(visual_lod=visual_lod)
+    widget=BoardWidget(visual_lod=visual_lod,visual_culling=visual_culling)
     widget.resize(1200,800)
     start=perf_counter()
     widget.set_project(project)
@@ -60,7 +60,7 @@ def benchmark(vertices,frames,*,visual_lod=True):
     widget.set_cam(cam)
     cam_seconds=perf_counter()-start
     results=[]
-    for label,zoom,mirror in (("fit",1.,"none"),("zoom_8x",8.,"none"),("mirrored_fit",1.,"x")):
+    for label,zoom,mirror in (("fit",1.,"none"),("zoom_8x",8.,"none"),("mirrored_fit",1.,"x"),("zoom_64x",64.,"none")):
         widget.set_work_frame(WorkFrame((124.,0.) if mirror=="x" else (0.,0.),mirror))
         widget.viewport.zoom=zoom
         times=[]
@@ -71,10 +71,12 @@ def benchmark(vertices,frames,*,visual_lod=True):
             times.append(perf_counter()-start)
             assert not image.isNull() and image.width()>=1200
         results.append(dict(view=label,frames=frames,first_seconds=times[0],
-                            median_seconds=median(times),max_seconds=max(times)))
+                            median_seconds=median(times),max_seconds=max(times),
+                            render_stats=widget.last_render_stats))
     metrics=widget.render_metrics()
     widget.close()
-    return dict(renderer="QPainter raster LOD" if visual_lod else "QPainter raster reference",qt_version=qVersion(),platform=app.platformName(),
+    return dict(renderer=("QPainter raster LOD+culling" if visual_culling else "QPainter raster LOD")
+                if visual_lod else "QPainter raster reference",qt_version=qVersion(),platform=app.platformName(),
                 width=1200,height=800,boards=12,paths=len(cam["stages"][0]["paths"]),
                 vertices=sum(map(len,cam["stages"][0]["paths"])),
                 project_prepare_seconds=project_seconds,cam_prepare_seconds=cam_seconds,
@@ -88,6 +90,7 @@ if __name__=="__main__":
     parser.add_argument("--compare",action="store_true",help="Measure full-resolution reference and LOD")
     args=parser.parse_args()
     if args.compare:
-        reference=benchmark(args.vertices,args.frames,visual_lod=False)
+        reference=benchmark(args.vertices,args.frames,visual_lod=False,visual_culling=False)
         print("BOARD RENDER REFERENCE "+json.dumps(reference),flush=True)
+        print("BOARD RENDER LOD ONLY "+json.dumps(benchmark(args.vertices,args.frames,visual_culling=False)),flush=True)
     print("BOARD RENDER BENCHMARK "+json.dumps(benchmark(args.vertices,args.frames)),flush=True)
