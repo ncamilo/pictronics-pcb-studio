@@ -14,7 +14,8 @@ from statistics import median
 import subprocess
 import sys
 import tempfile
-from threading import Event, Thread
+from threading import Event, Thread, Lock
+from math import isclose
 from time import perf_counter
 
 
@@ -30,12 +31,14 @@ class MemorySampler:
         self.cpu_logical=psutil.cpu_count()
         self.stop_event=Event()
         self.peak=0
+        self.lock=Lock()
         self.thread=Thread(target=self.sample,daemon=True)
         self.baseline=self.rss()
 
     def rss(self):
         value=self.process.memory_info().rss
-        self.peak=max(self.peak,value)
+        with self.lock:
+            self.peak=max(self.peak,value)
         return value
 
     def sample(self):
@@ -89,14 +92,14 @@ def geometry_identity(project,cam,frame):
         h.update(arr.tobytes())
     from pcb_studio.domain.pcb import outline_boards
     for board in outline_boards(project.outline):
-        add("outline")
+        add(("outline",len(board.holes)))
         points(board.exterior)
         for ring in board.holes:
             points(ring)
     for layer in project.copper:
-        add(layer.side)
+        add(("copper",layer.side,len(layer.polygons)))
         for p in layer.polygons:
-            add("polygon")
+            add(("polygon",len(p.holes)))
             points(p.exterior)
             for ring in p.holes:
                 points(ring)
@@ -109,8 +112,8 @@ def geometry_identity(project,cam,frame):
         points(gap)
     stages=[]
     for stage in cam["stages"]:
-        add(stage["operation"])
         paths=stage["paths"]
+        add((stage["operation"],len(paths)))
         for p in paths:
             points(p)
         stages.append(dict(operation=stage["operation"],paths=len(paths),
@@ -255,6 +258,11 @@ def compare(cpu,gpu):
     if (cpu["system"]["qt_platform"]!=gpu["system"]["qt_platform"] or
             cpu["device_pixel_ratio"]!=gpu["device_pixel_ratio"]):
         return {"comparable":False,"reason":"Qt platform or pixel density differs"}
+    if len(cpu["views"])!=len(gpu["views"]) or any(
+            a["zoom"]!=b["zoom"] or a["frames"]!=b["frames"] or
+            not isclose(a["logical_pixels_per_mm"],b["logical_pixels_per_mm"],rel_tol=1e-9)
+            for a,b in zip(cpu["views"],gpu["views"])):
+        return {"comparable":False,"reason":"Capture view scale or frame count differs"}
     return dict(comparable=True,geometry_equal=True,
                 gpu_additional_peak_rss_bytes=gpu["memory"]["sampled_peak_rss_bytes"]-
                                               cpu["memory"]["sampled_peak_rss_bytes"],

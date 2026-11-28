@@ -21,8 +21,8 @@ def test_geometry_fingerprint_and_comparison():
     assert first!=geometry_identity(p,c,WorkFrame((1.,0.)))
     assert not compare({"status":"failed"},{"status":"ok"})["comparable"]
     a=dict(status="ok",geometry=first,system={"qt_platform":"xcb"},device_pixel_ratio=1.,
-           memory={"sampled_peak_rss_bytes":100},views=[{"zoom":1,"median_seconds":0.04}])
-    b=a|{"memory":{"sampled_peak_rss_bytes":200},"views":[{"zoom":1,"median_seconds":0.01}]}
+           memory={"sampled_peak_rss_bytes":100},views=[{"zoom":1,"frames":3,"logical_pixels_per_mm":10.,"median_seconds":0.04}])
+    b=a|{"memory":{"sampled_peak_rss_bytes":200},"views":[{"zoom":1,"frames":3,"logical_pixels_per_mm":10.,"median_seconds":0.01}]}
     assert compare(a,b)["views"][0]["cpu_over_gpu"]==4.
     assert compare(a,b)["gpu_additional_peak_rss_bytes"]==100
     assert not compare(a,b|{"geometry":{}})["comparable"]
@@ -40,3 +40,40 @@ def test_isolated_cpu_report(tmp_path):
     assert cpu["geometry"]["isolation_vertices"]>=1200
     assert [v["zoom"] for v in cpu["views"]]==[1,8,64]
     assert all(v["median_seconds"]>0 for v in cpu["views"])
+
+
+def test_private_zip_cpu_report(tmp_path):
+    pytest.importorskip("gerbonara")
+    from zipfile import ZipFile
+    from test_benchmark_project import rect
+    from pcb_studio.infrastructure.cam.project_file import capture_sources
+    header="%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.05*%\nD10*\n"
+    outline=tmp_path/"outline.gbr"
+    copper=tmp_path/"bottom.gbr"
+    outline.write_text(header+rect(0,0)+"\nM02*\n")
+    copper.write_text(header+"X225000Y3000000D03*\nM02*\n")
+    record=dict(format="pictronics-pcb-studio",schema_version=1,manufacturing_ready=False,
+                name="private fixture",sources=capture_sources(bottom=str(copper),outline=str(outline)),
+                work_frame=dict(origin=[10.,0.],mirror="x"),
+                cam=dict(side="bottom",diameter=0.15,target=0.15,passes=5,overlap=0.1,
+                         cutter=1,stock_margin=3,tab_anchors=[],tab_width=2))
+    archive=tmp_path/"panel.zip"
+    with ZipFile(archive,"w") as z:
+        z.writestr("panel.pcbstudio.json",json.dumps(record))
+    out=tmp_path/"report.json"
+    subprocess.run([sys.executable,str(ROOT/"research/benchmark_graphics.py"),str(archive),
+                    "--engine","cpu","--headless","--mode","fixed","--frames","2",
+                    "--output",str(out)],check=True,timeout=90)
+    raw=out.read_text()
+    cpu=json.loads(raw)["engines"]["cpu"]
+    assert cpu["status"]=="ok" and cpu["load"]["kind"]=="project"
+    assert cpu["load"]["mode"]=="fixed" and cpu["geometry"]["isolation_vertices"]>0
+    assert "private fixture" not in raw and "outline.gbr" not in raw
+    assert not any("rejected" in code for code in cpu["load"]["diagnostics"])
+
+
+def test_comparison_requires_equal_view_scale():
+    a=dict(status="ok",geometry={},system={"qt_platform":"xcb"},device_pixel_ratio=1.,
+           memory={"sampled_peak_rss_bytes":100},views=[{"zoom":1,"frames":3,"logical_pixels_per_mm":10.,"median_seconds":0.04}])
+    b=a|{"views":[a["views"][0]|{"logical_pixels_per_mm":11.}]}
+    assert not compare(a,b)["comparable"]
