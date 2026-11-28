@@ -22,6 +22,7 @@ from pcb_studio.domain.depth import DepthSetup
 from pcb_studio.domain.work_frame import WorkFrame
 from pcb_studio.infrastructure.cam.nc_stream import MAX_STREAM_EVENTS, export_stream
 from pcb_studio.infrastructure.cam.arc_study import study_isolation
+from pcb_studio.infrastructure.cam.arc_validation import validate_arc_candidates
 
 
 def read_project(path):
@@ -190,6 +191,10 @@ def benchmark(record,*,single_only=False,progress=None,mode=None,nc=False,nc_mem
                 if arc_study:
                     announce("Geometry-only circular arc study")
                     report["arc_study"]=study_isolation(nc_job,arc_tolerance,progress)
+                    frame_data=record.get("work_frame")
+                    frame=WorkFrame(tuple(frame_data["origin"]),frame_data["mirror"]) if frame_data else WorkFrame()
+                    announce("Rounded arc and nominal tool envelope study")
+                    report["arc_validation"]=validate_arc_candidates(nc_job,warm,frame,arc_tolerance,progress)
                 if nc or nc_memory:
                     announce("Streaming NC export and independent disk validation")
                     report["nc_export"]=benchmark_nc(nc_job,nc_cam,record,measure_memory=nc_memory,progress=progress)

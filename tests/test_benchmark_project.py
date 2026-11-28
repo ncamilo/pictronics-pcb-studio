@@ -58,6 +58,13 @@ def test_benchmark_panel_archive(tmp_path):
     assert study["max_error_mm"]<=study["tolerance_mm"]
     assert study["paths"]==multi["isolation_paths"]
     assert study["arcs"]>0 and not study["nc_exported"]
+    validated=fixed["arc_validation"]
+    assert validated["candidates"]==study["arcs"]
+    assert validated["accepted_arcs"]>0
+    assert validated["accepted_arcs"]+validated["fallback_arcs"]==validated["candidates"]
+    assert study["proposed_commands"]<=validated["proposed_commands"]<=study["source_edges"]
+    assert validated["max_error_mm"]<=validated["tolerance_mm"]
+    assert not validated["nc_exported"] and not validated["controller_validated"]
     nc=fixed["nc_export"]
     assert nc["export_mode"]=="streaming" and not nc["manufacturing_ready"]
     assert nc["movements"]>0 and nc["movements"]<=nc["estimated_events"]
