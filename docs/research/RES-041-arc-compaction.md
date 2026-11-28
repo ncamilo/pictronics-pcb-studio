@@ -21,3 +21,14 @@ Before export: validate rounded endpoints and I/J, mirrored direction,
 controller compatibility and full swept-tool geometry against copper and
 board, compare independent G2/G3 readback. Do not infer physical safety
 from centerline tolerance. Current G1 export remains unchanged.
+
+## Experimental desktop integration
+
+The circular exporter is opt-in per export. The dialog defaults to linear
+G1 every time, including after project reload; experimental interpolation
+and tolerance are intentionally not persisted. The existing depth/process
+settings still persist normally. Arc mode is available only with a source
+PCB project. It passes the captured project and work frame to the same
+streaming worker and verifier as the CLI. Only isolation is compacted.
+G17 and G91.1 are written explicitly in the experimental isolation file;
+controller support and physical machining remain unverified.

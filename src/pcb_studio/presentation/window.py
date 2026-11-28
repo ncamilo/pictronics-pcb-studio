@@ -540,7 +540,8 @@ class StudioWindow(QWidget):
     def open_nc(self):
         if self.cam_job is None:
             return
-        dialog=NcDialog(self.cam_job,self,frame=self.work_frame,saved=self.nc_settings)
+        dialog=NcDialog(self.cam_job,self,frame=self.work_frame,saved=self.nc_settings,
+                        arcs_available=self.project is not None)
         if dialog.exec()!=QDialog.DialogCode.Accepted:
             return
         try:
@@ -550,31 +551,49 @@ class StudioWindow(QWidget):
             return
         directory=QFileDialog.getExistingDirectory(self,"Export offline NC previews to folder")
         if directory:
-            self.start_nc_export(directory,setup,settings)
+            self.start_nc_export(directory,setup,settings,**dialog.interpolation_selection())
 
-    def start_nc_export(self,directory,setup,settings):
+    def _nc_interpolation(self,interpolation,arc_tolerance):
+        if interpolation=="linear":
+            return {}
+        if interpolation!="arcs" or self.project is None:
+            raise ValueError("Circular preview requires the imported PCB project")
+        return dict(arc_project=self.project,arc_tolerance=arc_tolerance)
+
+    def start_nc_export(self,directory,setup,settings,*,interpolation="linear",arc_tolerance=0.001):
         from pcb_studio.infrastructure.cam.nc_stage_preview import export_stage_nc
+        if self.cam_job is None or self.busy:
+            return False
+        try:
+            options=self._nc_interpolation(interpolation,arc_tolerance)
+        except ValueError as exc:
+            self.message.setText(f"NC settings failed: {exc}")
+            return False
         job,frame=self.cam_job,self.work_frame
         start=tuple(self.cam_geometry["stock_bounds"][:2])
+        settings=tuple(settings)
         def task(report):
-            return export_stage_nc(directory,job,setup,settings,start_xy=start,frame=frame,progress=report)
-        return self.start_task("NC export",task,lambda folder:self.apply_nc_export(folder,setup,settings))
+            return export_stage_nc(directory,job,setup,settings,start_xy=start,frame=frame,progress=report,**options)
+        return self.start_task("NC export",task,
+            lambda folder:self.apply_nc_export(folder,setup,settings,interpolation=interpolation))
 
-    def apply_nc_export(self,folder,setup,settings):
+    def apply_nc_export(self,folder,setup,settings,*,interpolation="linear"):
         self.nc_settings=(setup,tuple(settings))
-        self.message.setText(f"Offline NC previews saved: {folder} | DO NOT RUN ON CNC")
+        mode="Experimental G1/G2/G3" if interpolation=="arcs" else "Linear G1"
+        self.message.setText(f"Offline NC previews saved: {folder} | {mode} | DO NOT RUN ON CNC")
 
-    def write_nc_previews(self,directory,setup,settings):
+    def write_nc_previews(self,directory,setup,settings,*,interpolation="linear",arc_tolerance=0.001):
         try:
             from pcb_studio.infrastructure.cam.nc_stage_preview import export_stage_nc
             if self.cam_job is None:
                 raise ValueError("No CAM geometry planned")
             folder=export_stage_nc(directory,self.cam_job,setup,settings,
-                                  start_xy=tuple(self.cam_geometry["stock_bounds"][:2]),frame=self.work_frame)
+                                  start_xy=tuple(self.cam_geometry["stock_bounds"][:2]),frame=self.work_frame,
+                                  **self._nc_interpolation(interpolation,arc_tolerance))
         except Exception as exc:
             self.message.setText(f"NC preview failed: {exc}")
             return None
-        self.apply_nc_export(folder,setup,settings)
+        self.apply_nc_export(folder,setup,settings,interpolation=interpolation)
         return folder
 
     def write_project(self,path):

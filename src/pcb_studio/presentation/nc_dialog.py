@@ -1,6 +1,6 @@
 """Nominal per-stage process settings for offline NC visualization."""
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QFormLayout,QLabel,QDoubleSpinBox,
-    QSpinBox,QTableWidget,QDialogButtonBox,QHeaderView)
+    QSpinBox,QTableWidget,QDialogButtonBox,QHeaderView,QComboBox)
 from pcb_studio.domain.depth import DepthSetup, validate_depth
 from pcb_studio.infrastructure.cam.motion_preview import estimate_motion_budget, MAX_PREVIEW_EVENTS
 from pcb_studio.infrastructure.cam.nc_stream import MAX_STREAM_EVENTS
@@ -8,10 +8,10 @@ from pcb_studio.domain.tools import ProcessSettings
 
 
 class NcDialog(QDialog):
-    def __init__(self,job,parent=None,*,frame=None,saved=None):
+    def __init__(self,job,parent=None,*,frame=None,saved=None,arcs_available=False):
         super().__init__(parent)
         self.setWindowTitle("Export NC preview — DO NOT RUN")
-        self.resize(930,460)
+        self.resize(930,540)
         self.job=job
         layout=QVBoxLayout(self)
         warning=QLabel("Offline visualization only. Active motion words; never run on a CNC. "
@@ -35,7 +35,24 @@ class NcDialog(QDialog):
                           ("Nominal safe Z (mm)",self.safe),
                           ("Allowed breakthrough (mm)",self.breakthrough)):
             form.addRow(label,box)
+        self.interpolation=QComboBox()
+        self.interpolation.addItem("Linear (G1) — reference","linear")
+        self.interpolation.addItem("Circular (G1/G2/G3) — experimental, isolation only","arcs")
+        self.interpolation.setEnabled(arcs_available)
+        self.arc_tolerance=QDoubleSpinBox()
+        self.arc_tolerance.setDecimals(6)
+        self.arc_tolerance.setRange(0.000001,0.01)
+        self.arc_tolerance.setSingleStep(0.0001)
+        self.arc_tolerance.setValue(0.001)
+        form.addRow("Interpolation",self.interpolation)
+        form.addRow("Arc deviation tolerance (mm)",self.arc_tolerance)
+        self.arc_warning=QLabel("Experimental nominal XY model; no GRBL/controller validation. "
+                                "Uncertified arcs remain G1. Never run on a CNC.")
+        self.arc_warning.setWordWrap(True)
         layout.addLayout(form)
+        layout.addWidget(self.arc_warning)
+        self.interpolation.currentIndexChanged.connect(self.update_interpolation)
+        self.update_interpolation()
         self.table=QTableWidget(len(job.stages),6)
         self.table.setHorizontalHeaderLabels(["Stage / diameter","Depth mm","Stepdown mm",
                                               "Plunge mm/min","XY mm/min","RPM metadata"])
@@ -81,6 +98,16 @@ class NcDialog(QDialog):
             for field in fields:
                 field.valueChanged.connect(self.update_budget)
         self.update_budget()
+
+    def update_interpolation(self,*_):
+        enabled=self.interpolation.isEnabled() and self.interpolation.currentData()=="arcs"
+        self.arc_tolerance.setEnabled(enabled)
+        self.arc_warning.setVisible(enabled)
+
+    def interpolation_selection(self):
+        if self.interpolation.isEnabled() and self.interpolation.currentData()=="arcs":
+            return dict(interpolation="arcs",arc_tolerance=self.arc_tolerance.value())
+        return dict(interpolation="linear")
 
     def update_budget(self,*_):
         try:

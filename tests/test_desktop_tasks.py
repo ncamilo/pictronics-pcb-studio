@@ -152,3 +152,17 @@ def test_project_cache_status_not_overwritten_by_import_hit(window,tmp_path,monk
     assert latest["project_cache_s"] is not None
     assert latest["import_cache_s"] is not None
     assert latest["isolation_s"] is not None
+
+
+def test_async_circular_export(window,tmp_path):
+    import json
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    assert window.start_nc_export(tmp_path,SETUP,PARAMS,interpolation="arcs")
+    wait_until(lambda:not window.busy)
+    assert window.task_progress.value()==100,window.message.text()
+    folder=next(tmp_path.glob("pcb-nc-preview-*"))
+    manifest=json.loads((folder/"manifest.json").read_text())
+    assert manifest["interpolation"]=="experimental_arcs"
+    assert manifest["stages"][0]["arc_commands"]>0
+    assert "Experimental G1/G2/G3" in window.message.text()

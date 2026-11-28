@@ -165,3 +165,45 @@ def test_stream_collapsed_rounding_near_signed_zero():
     from pcb_studio.infrastructure.cam.nc_stream import _collapsed
     assert _collapsed((-0.0000001,0,0),(0.0000001,0,0))
     assert not _collapsed((0,0,0),(0.000001,0,0))
+
+
+def test_interpolation_dialog_requires_explicit_opt_in(window):
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    dialog=NcDialog(window.cam_job,arcs_available=True)
+    assert dialog.interpolation_selection()=={"interpolation":"linear"}
+    assert not dialog.arc_tolerance.isEnabled()
+    dialog.interpolation.setCurrentIndex(1)
+    assert dialog.arc_tolerance.isEnabled()
+    assert dialog.interpolation_selection()=={"interpolation":"arcs","arc_tolerance":0.001}
+    dialog.arc_tolerance.setValue(0.0005)
+    assert dialog.interpolation_selection()["arc_tolerance"]==0.0005
+    dialog.close()
+    reopened=NcDialog(window.cam_job,arcs_available=True)
+    assert reopened.interpolation_selection()=={"interpolation":"linear"}
+    reopened.close()
+    unavailable=NcDialog(window.cam_job)
+    assert not unavailable.interpolation.isEnabled()
+    assert unavailable.interpolation_selection()=={"interpolation":"linear"}
+    unavailable.close()
+
+
+def test_desktop_circular_export_preserves_other_operations(window,tmp_path):
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    original=window.cam_job
+    linear=window.write_nc_previews(tmp_path,SETUP,PARAMS)
+    circular=window.write_nc_previews(tmp_path,SETUP,PARAMS,interpolation="arcs")
+    assert circular is not None,window.message.text()
+    a=json.loads((linear/"manifest.json").read_text())
+    b=json.loads((circular/"manifest.json").read_text())
+    assert b["interpolation"]=="experimental_arcs" and not b["controller_validated"]
+    assert not b["manufacturing_ready"]
+    iso=b["stages"][0]
+    assert iso["arc_commands"]>0
+    assert iso["movements"]+iso["source_edges_in_arcs"]-iso["arc_commands"]==a["stages"][0]["movements"]
+    assert (circular/iso["file"]).stat().st_size<(linear/a["stages"][0]["file"]).stat().st_size
+    for stage in b["stages"][1:]:
+        assert (linear/stage["file"]).read_bytes()==(circular/stage["file"]).read_bytes()
+    assert window.cam_job is original and window.nc_settings==(SETUP,PARAMS)
+    assert "Experimental G1/G2/G3" in window.message.text()
