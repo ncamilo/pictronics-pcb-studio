@@ -485,3 +485,66 @@ def test_machine_profile_reopens_valid_snapshot_and_explains_disabled_actions(wi
     assert dialog.profile is None and not dialog.save_profile.isEnabled()
     assert "Inspect settings" in dialog.workflow_hint.text()
     dialog.close()
+
+
+def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
+    from pcb_studio.presentation import grbl_monitor_dialog as ui
+    from pcb_studio.infrastructure.cnc import grbl_monitor as m,grbl_homing,grbl_jog
+    from test_grbl_jog import SETTINGS,HOME
+    from threading import get_ident
+    monkeypatch.setattr(ui.inspector,"list_ports",lambda:(ui.inspector.PortInfo("COM5","Fake"),))
+    calls=[]
+    class FakeSession:
+        def __init__(self,device,log=None):
+            self.latest=m.parse_reading("<Alarm|MPos:0,0,0|Bf:35,254|FS:0,0>")
+            self.settings=None
+            self.capacities=None
+        def open(self):
+            return self.latest
+        def poll(self):
+            return self.latest
+        def close(self):
+            pass
+    def home(s,**kwargs):
+        calls.append(("home",get_ident()))
+        s.settings=SETTINGS
+        s.capacities=(35,254)
+        s.latest=m.parse_reading("<Idle|MPos:-377,-377,-3|Bf:35,254|FS:0,0>")
+        return s.latest
+    def jog(s,envelope,preview,**kwargs):
+        calls.append(("jog",get_ident()))
+        assert preview.start==HOME and preview.target==(-376.9,-377.,-3.)
+        s.latest=m.parse_reading("<Idle|MPos:-376.9,-377,-3|Bf:35,254|FS:0,0>")
+        return s.latest
+    monkeypatch.setattr(grbl_homing,"supervised_home",home)
+    monkeypatch.setattr(grbl_jog,"supervised_jog",jog)
+    original=ui.MonitorWorker
+    monkeypatch.setattr(ui,"MonitorWorker",lambda device,parent:original(device,parent,factory=FakeSession))
+    dialog=ui.GrblMonitorDialog(window)
+    dialog.consent.setChecked(True)
+    dialog.connect_button.click()
+    wait_until(lambda:dialog.online)
+    try:
+        assert all(not b.isEnabled() for b in dialog.jog_buttons.values())
+        dialog.show_reading(m.parse_reading("<Alarm|MPos:0,0,0|Pn:XYZ|FS:0,0>"))
+        dialog.show_reading(m.parse_reading("<Alarm|MPos:0,0,0|FS:0,0>"))
+        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.Yes)
+        dialog.home_button.click()
+        wait_until(lambda:dialog.jog_buttons["X",1].isEnabled())
+        assert dialog.homing_verified
+        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
+        dialog.jog_buttons["X",1].click()
+        assert len(calls)==1 and not dialog.jogging
+        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.Yes)
+        dialog.jog_buttons["X",1].click()
+        assert dialog.jogging and not dialog.disconnect_button.isEnabled()
+        assert not any(b.isEnabled() for b in dialog.jog_buttons.values())
+        wait_until(lambda:not dialog.jogging)
+        assert dialog.values["MPos","X"].text()=="-376.900"
+        assert [x[0] for x in calls]==["home","jog"] and all(x[1]!=get_ident() for x in calls)
+        assert dialog.jog_buttons["X",1].isEnabled()
+    finally:
+        dialog.disconnect_port()
+        wait_until(lambda:dialog.worker is None)
+        assert all(not b.isEnabled() for b in dialog.jog_buttons.values())
+        dialog.close()

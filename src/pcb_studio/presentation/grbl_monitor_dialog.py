@@ -252,6 +252,7 @@ class GrblMonitorDialog(QDialog):
         self.console.setMaximumBlockCount(1000)
         self.console.setMinimumHeight(110)
         outer.addWidget(self.console,1)
+        self.jog_step.currentIndexChanged.connect(self.refresh)
         self.scan_ports()
 
     def scan_ports(self):
@@ -403,7 +404,8 @@ class GrblMonitorDialog(QDialog):
             return
         answer=QMessageBox.warning(self,"Confirm incremental physical jog",
             f"Move {axis} to machine XYZ {preview.target} at {preview.feed_mm_min:g} mm/min. "
-            "Confirm actual clearance, spindle physically off, and emergency stop accessible. "
+            f"Nominal bounds {self.jog_envelope.minimum_machine_xyz} to {self.jog_envelope.maximum_machine_xyz}; margin 1 mm. "
+            "Confirm these bounds, actual clearance, spindle physically off, and emergency stop accessible. "
             "Nominal limits cannot detect collisions. Proceed with one movement?",
             QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
         if answer!=QMessageBox.StandardButton.Yes or not self.jog_buttons[axis,sign].isEnabled():
@@ -515,8 +517,19 @@ class GrblMonitorDialog(QDialog):
                    and self.jog_envelope is not None and r is not None
                    and stopped(r,self.capacities))
         self.jog_step.setEnabled(jog_ready)
-        for button in self.jog_buttons.values():
-            button.setEnabled(jog_ready)
+        from pcb_studio.infrastructure.cnc.grbl_jog import make_preview
+        for (axis,sign),button in self.jog_buttons.items():
+            allowed=jog_ready
+            hint="Requires a verified home and fresh stopped telemetry"
+            if allowed:
+                try:
+                    make_preview(self.jog_envelope,r.status.mpos,axis,sign*self.jog_step.currentData())
+                    hint="One confirmed incremental move"
+                except ValueError as exc:
+                    allowed=False
+                    hint=str(exc)
+            button.setEnabled(allowed)
+            button.setToolTip(hint)
         self.abort_jog.setEnabled(self.jogging and self.worker is not None and not self.worker.jog_abort.is_set())
         if not motion and not jog_ready:
             self.jog_status.setText("Jog locked: requires verified home, stopped telemetry and known empty buffers.")
