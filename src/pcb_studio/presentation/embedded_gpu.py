@@ -5,7 +5,9 @@ from pcb_studio.presentation.gpu_board import prepare_board,make_board_canvas
 
 
 class EmbeddedGPUView:
-    def __init__(self,stack,project,cam,frame,hidden,*,board):
+    def __init__(self,stack,project,cam,frame,hidden,*,board,diagnostic=None):
+        phase=diagnostic or (lambda *a,**kw:None)
+        phase('gpu_dependencies')
         if find_spec("vispy") is None:
             raise RuntimeError('install optional dependencies with pip install -e ".[gpu]"')
         if QApplication.platformName() in ("offscreen","minimal"):
@@ -16,16 +18,19 @@ class EmbeddedGPUView:
         self.inspection=None
         self.frame=frame
         self.hidden=frozenset(hidden)
-        self.batches,self.center,self.error=prepare_board(project,cam,frame,hidden)
+        self.batches,self.center,self.error=prepare_board(project,cam,frame,hidden,diagnostic=diagnostic)
         try:
+            phase('gpu_canvas_creation')
             self.canvas,self.view,self.controllers,self.update_lod=make_board_canvas(
                 self.batches,self.center,error=self.error,parent=stack,show=False)
+            phase('gpu_native_widget')
             self.native=self.canvas.native
             stack.addWidget(self.native)
             stack.setCurrentWidget(self.native)
             self.native.show()
             if not self.native.isValid():
                 raise RuntimeError("Qt OpenGL widget has no valid native context")
+            phase('gpu_first_capture')
             self.update_lod()
             image=self.canvas.render()
             if image.ndim!=3 or image.size==0:
@@ -36,6 +41,7 @@ class EmbeddedGPUView:
             if board.viewport is not None:
                 a,b,c,d=board.viewport.bounds
                 self.fit_rect=(a-float(self.center[0]),b-float(self.center[1]),c-a,d-b)
+            phase('gpu_inspection')
             from pcb_studio.presentation.gpu_inspection import GPUInspection
             self.inspection=GPUInspection(self,board)
             self.fit()

@@ -58,3 +58,14 @@ def test_empty_scene_and_bad_indices(tmp_path):
              p0=np.zeros((2,2),np.float32),i0=np.array([[0,5]],np.uint32))
     with pytest.raises(ValueError):
         read_board(p)
+
+
+def test_prepare_board_diagnostics_identify_batches():
+    project,cam=fixture()
+    events=[]
+    prepare_board(project,cam,WorkFrame(),diagnostic=lambda name,**kw:events.append((name,kw)))
+    assert events[0][0]=="gpu_outline_mesh"
+    assert any(name=="gpu_copper_mesh" and kw["side"]=="bottom" for name,kw in events)
+    assert any(name=="gpu_batch" and kw["style"]=="isolation" for name,kw in events)
+    assert events[-1][0]=="gpu_geometry_ready"
+    assert events[-1][1]["vertices"]>0

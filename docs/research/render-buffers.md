@@ -132,3 +132,18 @@ GL vendor/version/renderer, and vertex/segment metrics. RSS sampling is
 A failed or timed-out GPU subprocess leaves the CPU measurements intact.
 No source files, coordinates, or paths are exported in the report; only
 counts, hashes and diagnostics codes. The report remains local.
+
+## Real-panel diagnostics
+The 555 results showed about 1.54–1.62 s fit captures despite isolation LOD,
+and GPU children exited 1 without a reported cause. The CPU benchmark now
+records median paint phase times: setup, grid, outline, per-copper-layer
+mapping and fill, source drills, per-CAM-stage selection/mapping/drawing,
+tabs, inspection, labels and painter end. These are instrumented wall-clock
+intervals, not a GPU timing query; the median sum may differ from total.
+The diagnostic child emits flushed phase records including mesh input and
+output counts, cumulative vertex budget, float32 conversion and context
+creation. The parent preserves up to 64 KiB of combined output on failure
+or timeout, including Python traceback and last recorded phase (if any).
+Review logs for local paths and geometry diagnostics before sharing. CPU
+model is recorded separately. No new LOD, culling, geometry repair, or
+vertex-budget change is made by this diagnostic revision.

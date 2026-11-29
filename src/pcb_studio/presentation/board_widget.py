@@ -1,4 +1,5 @@
 """Render immutable source geometry in a shared work XY frame."""
+from time import perf_counter
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtWidgets import QWidget
@@ -20,6 +21,8 @@ class BoardWidget(QWidget):
         self.visual_culling=visual_culling
         self._cam_culling=()
         self.last_render_stats=[]
+        self.profile_paint=False
+        self.last_paint_profile={}
         self._cam_buffers=()
         self._cam_lods=()
         self.project = None
@@ -358,6 +361,16 @@ class BoardWidget(QWidget):
 
     def paintEvent(self, event):
         self.last_render_stats=[]
+        self.last_paint_profile={}
+        profiling=self.profile_paint
+        started=perf_counter() if profiling else 0.
+        tick=started
+        def mark(name):
+            nonlocal tick
+            if profiling:
+                now=perf_counter()
+                self.last_paint_profile[name]=now-tick
+                tick=now
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(self.rect(), QColor("#182638"))
@@ -372,6 +385,7 @@ class BoardWidget(QWidget):
         p.save()
         plot=QRectF(*self.plot_rect())
         p.setClipRect(plot)
+        mark('setup')
         if self.show_grid:
             step=self.viewport.grid_step(self.plot_rect())
             corners=[self.work_at(pt)
@@ -391,7 +405,9 @@ class BoardWidget(QWidget):
             if lo[1]<=0<=hi[1]:
                 p.drawLine(work_point((lo[0],0)),work_point((hi[0],0)))
 
+        mark('grid')
         transform=self.source_transform()
+        mark('transform_setup')
 
         if project.outline and ("outline",0) not in self.hidden_layers:
             for cached in self._outline_paths:
@@ -399,13 +415,28 @@ class BoardWidget(QWidget):
                 p.fillPath(outline,QColor("#304c43"))
                 p.setPen(QPen(QColor("#9ab7a5"),1.5))
                 p.drawPath(outline)
+        mark('outline')
         for i,layer in enumerate(project.copper):
             if ("copper",i) in self.hidden_layers:
                 continue
             color=QColor("#dfb85d" if layer.side=="bottom" else "#df895c")
             color.setAlpha(210)
-            for cached in self._copper_paths[i]:
-                p.fillPath(transform.map(cached),color)
+            if profiling:
+                mapping=0.
+                filling=0.
+                for cached in self._copper_paths[i]:
+                    t=perf_counter()
+                    mapped=transform.map(cached)
+                    mid=perf_counter()
+                    p.fillPath(mapped,color)
+                    mapping+=mid-t
+                    filling+=perf_counter()-mid
+                self.last_paint_profile[f"copper_{i}_map"]=mapping
+                self.last_paint_profile[f"copper_{i}_fill"]=filling
+                tick=perf_counter()
+            else:
+                for cached in self._copper_paths[i]:
+                    p.fillPath(transform.map(cached),color)
         for i,layer in enumerate(project.drills):
             if ("drill",i) in self.hidden_layers:
                 continue
@@ -419,19 +450,26 @@ class BoardWidget(QWidget):
                 pen.setCapStyle(Qt.PenCapStyle.RoundCap)
                 p.setPen(pen)
                 p.drawLine(point(slot.start),point(slot.end))
+        mark('source_drills')
         if self.cam:
             view=self.visible_board_bounds(plot,scale)
             colors={"isolation":"#56e0b2","drill":"#69b9ff","mill_slot":"#c69bff",
                     "cutout_internal":"#f1b66e","cutout_external":"#f1b66e"}
             p.setBrush(Qt.BrushStyle.NoBrush)
+            mark('cam_setup')
             for i,stage in enumerate(self.cam["stages"]):
                 if ("cam",i) in self.hidden_layers:
                     continue
                 p.setPen(QPen(QColor(colors[stage["operation"]]),1.6))
+                prefix=f"cam_{i}_{stage['operation']}" if profiling else ""
                 cached,markers=self.visible_cam_path(i,scale,view)
-                p.drawPath(transform.map(cached))
+                mark(prefix+"_selection")
+                mapped=transform.map(cached)
+                mark(prefix+"_map")
+                p.drawPath(mapped)
                 for xy in markers:
                     p.drawEllipse(point(xy),4,4)
+                mark(prefix+"_draw")
             # Retention indicators are independent of cutout visibility.
             for i,gap in enumerate(self.cam["tab_gaps"],1):
                 a,b=point(gap[0]),point(gap[-1])
@@ -442,6 +480,7 @@ class BoardWidget(QWidget):
                 p.drawLine(a,b)
                 p.drawEllipse(center,6,6)
                 p.drawText(center+QPointF(8,-8),f"T{i}")
+        mark('tabs')
         origin=point(self.work_frame.origin)
         sx,sy=1,1
         p.setPen(QPen(QColor("#56e0b2"),2))
@@ -476,6 +515,7 @@ class BoardWidget(QWidget):
             p.drawEllipse(target,7,7)
             p.drawLine(target+QPointF(-10,0),target+QPointF(10,0))
             p.drawLine(target+QPointF(0,-10),target+QPointF(0,10))
+        mark('inspection')
         p.restore()
         p.setPen(QColor("#a8bacc"))
         if self.show_grid:
@@ -490,3 +530,8 @@ class BoardWidget(QWidget):
         grid=f" | Work grid {self.viewport.grid_step(self.plot_rect()):g} mm" if self.show_grid else ""
         p.drawText(QPointF(20,self.height()-14),
                    f"Work bounds: X [{xmin:.3f}, {xmax:.3f}] Y [{ymin:.3f}, {ymax:.3f}] mm{grid}")
+        mark('labels')
+        p.end()
+        mark('painter_end')
+        if profiling:
+            self.last_paint_profile['total']=perf_counter()-started

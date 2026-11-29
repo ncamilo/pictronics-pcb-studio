@@ -9,7 +9,7 @@ pytest.importorskip("numpy")
 pytest.importorskip("shapely")
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"research"))
-from benchmark_graphics import compare,geometry_identity
+from benchmark_graphics import compare,geometry_identity,diagnostic_tail
 from benchmark_board_render import fixture
 from pcb_studio.domain.work_frame import WorkFrame
 
@@ -40,6 +40,12 @@ def test_isolated_cpu_report(tmp_path):
     assert cpu["geometry"]["isolation_vertices"]>=1200
     assert [v["zoom"] for v in cpu["views"]]==[1,8,64]
     assert all(v["median_seconds"]>0 for v in cpu["views"])
+    for v in cpu["views"]:
+        profile=v["paint_profile_seconds"]
+        assert profile["total"]>0 and profile["copper_0_fill"]>=0
+        assert "cam_0_isolation_draw" in profile and "cam_0_isolation_selection" in profile
+    assert cpu["geometry_counts"]["boards"]==12
+    assert cpu["system"]["cpu_model"]
 
 
 def test_private_zip_cpu_report(tmp_path):
@@ -77,3 +83,15 @@ def test_comparison_requires_equal_view_scale():
            memory={"sampled_peak_rss_bytes":100},views=[{"zoom":1,"frames":3,"logical_pixels_per_mm":10.,"median_seconds":0.04}])
     b=a|{"views":[a["views"][0]|{"logical_pixels_per_mm":11.}]}
     assert not compare(a,b)["comparable"]
+
+
+def test_diagnostic_tail_preserves_traceback_and_last_phase(tmp_path):
+    log=tmp_path/"child.log"
+    log.write_text("old output\n"+"GRAPHICS PHASE "+json.dumps({"phase":"gpu_copper_mesh","polygons":12})+
+                   "\nTraceback (most recent call last):\nValueError: invalid polygon\n")
+    diag=diagnostic_tail(log)
+    assert diag["last_phase"]=="gpu_copper_mesh"
+    assert diag["phases"][0]["polygons"]==12
+    assert "ValueError: invalid polygon" in diag["log_tail"]
+    assert not diag["log_truncated"]
+    assert diagnostic_tail(log,10)["log_truncated"]

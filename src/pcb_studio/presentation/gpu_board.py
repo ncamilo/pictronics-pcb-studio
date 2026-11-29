@@ -68,27 +68,36 @@ def _mesh_batch(style,polygons):
     return Batch(style,pos,np.arange(len(pos),dtype=np.uint32).reshape(-1,3))
 
 
-def prepare_board(project,cam,frame,hidden=()):
+def prepare_board(project,cam,frame,hidden=(),*,diagnostic=None):
     hidden=set(hidden)
     batches=[]
     count=0
+    def phase(name,**metrics):
+        if diagnostic is not None:
+            diagnostic(name,**metrics)
     def add(batch):
         nonlocal count
         if batch is not None:
             count+=len(batch.pos)
+            phase("gpu_batch",style=batch.style,vertices=len(batch.pos),indices=int(batch.indices.size),
+                  accumulated_vertices=count,vertex_limit=MAX_VERTICES)
             if count>MAX_VERTICES or len(batches)>=MAX_BATCHES:
-                raise ValueError("GPU scene vertex/batch budget exceeded")
+                raise ValueError(f"GPU scene vertex/batch budget exceeded: {batch.style}, {count} vertices / {MAX_VERTICES}")
             batches.append(batch)
     if ("outline",0) not in hidden:
         boards=outline_boards(project.outline)
+        phase("gpu_outline_mesh",polygons=len(boards))
         add(_mesh_batch("board",(Polygon(b.exterior,b.holes) for b in boards)))
         add(_line_batch("outline",(r for b in boards for r in (b.exterior,*b.holes))))
     for i,layer in enumerate(project.copper):
         if ("copper",i) not in hidden:
+            phase("gpu_copper_mesh",layer=i,side=layer.side,polygons=len(layer.polygons),
+                  source_vertices=sum(len(p.exterior)+sum(map(len,p.holes)) for p in layer.polygons))
             add(_mesh_batch(layer.side,(Polygon(p.exterior,p.holes) for p in layer.polygons)))
     for i,layer in enumerate(project.drills):
         if ("drill",i) in hidden:
             continue
+        phase("gpu_source_drills",layer=i,drills=len(layer.drills),slots=len(layer.slots))
         # Display-only circle/capsule tessellation at 64 segments per quadrant.
         holes=[Point(d.center).buffer(d.diameter_mm/2,quad_segs=64) for d in layer.drills]
         add(_mesh_batch("hole",holes))
@@ -100,15 +109,18 @@ def prepare_board(project,cam,frame,hidden=()):
             continue
         paths=stage["paths"]
         operation=stage["operation"]
+        phase("gpu_cam_stage",stage=i,operation=operation,paths=len(paths),vertices=sum(map(len,paths)))
         if operation=="drill":
             points=np.asarray([p[0] for p in paths if len(p)==1],dtype=np.float64)
             if len(points):
                 add(Batch("drill",points,np.empty((0,0),dtype=np.uint32)))
         else:
             add(_line_batch(operation,paths))
+    phase("gpu_tabs")
     add(_line_batch("tabs",((g[0],g[-1]) for g in cam["tab_gaps"])))
     if not batches:
         raise ValueError("No visible geometry for GPU preview")
+    phase("gpu_float32_conversion",vertices=count,batches=len(batches))
     origin=np.asarray(frame.origin,dtype=np.float64)
     signs=np.asarray(frame.signs,dtype=np.float64)
     work=[(b.pos-origin)*signs for b in batches]
@@ -122,8 +134,9 @@ def prepare_board(project,cam,frame,hidden=()):
         pos=local.astype(np.float32)
         error=max(error,float(np.max(np.abs(pos.astype(np.float64)-local))))
         if not np.isfinite(pos).all() or error>MAX_FLOAT32_ERROR_MM:
-            raise ValueError("GPU display precision limit exceeded; use QPainter")
+            raise ValueError(f"GPU display precision limit exceeded: {b.style}, error {error:g} mm; use QPainter")
         result.append(Batch(b.style,pos,b.indices))
+    phase("gpu_geometry_ready",vertices=count,batches=len(result),float32_error_mm=error)
     return result,center,error
 
 
