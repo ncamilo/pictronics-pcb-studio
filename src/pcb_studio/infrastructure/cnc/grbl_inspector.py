@@ -6,7 +6,7 @@ from time import monotonic,sleep
 
 from pcb_studio.domain.machine_profile import parse_grbl_settings
 
-_ALLOWED={b"?",b"$I\n",b"$\n",b"$#\n",b"$G\n"}
+_ALLOWED={b"?",b"$I\n",b"$$\n",b"$#\n",b"$G\n"}
 _INSPECTION_STATES={"Idle","Alarm"}
 MAX_LINE=1024
 MAX_RESPONSE=65536
