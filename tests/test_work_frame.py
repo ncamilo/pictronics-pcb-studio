@@ -62,7 +62,8 @@ def test_registration_translated_asymmetric_board(mirror):
     ((10,10,90,50),(0,0,100,60),"x",3,-1),
     ((10,10,110,50),(0,0,100,60),"y",3,1),
     ((10,10,90,50),(0,0,100,60),"y",8,2),
-    ((10,10,90,50),(0,0,float("nan"),60),"y",3,1)])
+    ((10,10,90,50),(0,0,float("nan"),60),"y",3,1),
+    ((1,10,3,50),(0,0,4,60),"x",3,1)])
 def test_registration_rejects_invalid_or_insufficient_stock(board,stock,mirror,d,c):
     from pcb_studio.domain.work_frame import plan_double_side_registration
     with pytest.raises(ValueError):
