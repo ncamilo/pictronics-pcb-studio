@@ -150,6 +150,8 @@ class StudioWindow(QWidget):
         self.plan_double_cam.clicked.connect(self.open_double_cam)
         self.view_double_cam=QPushButton("View Double-Sided CAM")
         self.view_double_cam.clicked.connect(self.open_double_cam_preview)
+        self.export_double_nc=QPushButton("Export Double-Sided NC Preview")
+        self.export_double_nc.clicked.connect(self.open_double_nc)
         self.pick_zero=QPushButton("Pick XY zero")
         self.pick_zero.setCheckable(True)
         self.pick_zero.toggled.connect(self.board.set_pick_origin)
@@ -186,6 +188,7 @@ class StudioWindow(QWidget):
         right.addWidget(self.double_side_setup)
         right.addWidget(self.plan_double_cam)
         right.addWidget(self.view_double_cam)
+        right.addWidget(self.export_double_nc)
         right.addWidget(self.graphics_mode)
         right.addWidget(self.cpu_profile)
         right.addWidget(self.graphics_status)
@@ -281,7 +284,7 @@ class StudioWindow(QWidget):
     def show_task_progress(self,phase):
         if self.busy:
             self.task_status.setText(f"{self._task_name}: {phase}")
-            if self._task_name=="NC export" and phase.startswith("NC progress "):
+            if self._task_name in ("NC export","Double-sided NC export") and phase.startswith("NC progress "):
                 number=phase.split("%",1)[0].removeprefix("NC progress ")
                 if number.isdigit():
                     self.task_progress.setRange(0,100)
@@ -818,6 +821,43 @@ class StudioWindow(QWidget):
             self.start_task("CAM JSON export",task,
                 lambda _:self.message.setText("CAM JSON exported | Not G-code or a machine program"))
 
+    def open_double_nc(self):
+        if self.busy or self.double_cam_job is None:
+            return
+        from pcb_studio.infrastructure.cam.double_side_nc import face_jobs
+        try:
+            top,bottom=face_jobs(self.double_cam_job)
+            top_dialog=NcDialog(top,self,frame=self.double_cam_job.registration.top)
+            top_dialog.setWindowTitle("Top isolation NC preview — DO NOT RUN")
+            top_dialog.export_button.setText("Next: Bottom settings")
+            if top_dialog.exec()!=QDialog.DialogCode.Accepted:
+                return
+            top_setup,top_settings=top_dialog.selection()
+            bottom_dialog=NcDialog(bottom,self,frame=self.double_cam_job.registration.bottom)
+            bottom_dialog.setWindowTitle("Bottom and shared NC previews — DO NOT RUN")
+            bottom_dialog.thickness.setValue(top_setup.thickness_mm)
+            bottom_dialog.thickness.setEnabled(False)
+            if bottom_dialog.exec()!=QDialog.DialogCode.Accepted:
+                return
+            bottom_setup,bottom_settings=bottom_dialog.selection()
+        except ValueError as exc:
+            self.message.setText(f"Double-sided NC settings failed: {exc}")
+            return
+        directory=QFileDialog.getExistingDirectory(self,"Export double-sided offline NC previews")
+        if directory:
+            self.start_double_nc_export(directory,top_setup,top_settings,bottom_setup,bottom_settings)
+
+    def start_double_nc_export(self,directory,top_setup,top_settings,bottom_setup,bottom_settings):
+        if self.busy or self.double_cam_job is None or not self.double_cam_job.isolation_complete:
+            return False
+        from pcb_studio.infrastructure.cam.double_side_nc import export_double_side_nc
+        job=self.double_cam_job
+        top_settings,bottom_settings=tuple(top_settings),tuple(bottom_settings)
+        return self.start_task("Double-sided NC export",
+            lambda report:export_double_side_nc(directory,job,top_setup,top_settings,
+                                                 bottom_setup,bottom_settings,progress=report),
+            lambda folder:self.message.setText(f"Double-sided offline NC previews saved: {folder} | DO NOT RUN"))
+
     def open_nc(self):
         if self.cam_job is None:
             return
@@ -1005,6 +1045,8 @@ class StudioWindow(QWidget):
         self.double_side_setup.setEnabled(self.can_plan_double_side())
         self.plan_double_cam.setEnabled(self.can_plan_double_side() and self.registration is not None)
         self.view_double_cam.setEnabled(not self.busy and self.double_cam_job is not None)
+        self.export_double_nc.setEnabled(not self.busy and self.double_cam_job is not None
+                                         and self.double_cam_job.isolation_complete)
         self.graphics_mode.setEnabled(self._worker is None and self.project is not None and self.cam_geometry is not None)
         self.cpu_profile.setEnabled(not self.busy and self.project is not None and self.cam_geometry is not None)
         nc_allowed=(self.cam_job is not None and
