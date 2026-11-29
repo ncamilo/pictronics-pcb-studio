@@ -114,6 +114,8 @@ class GrblMonitorDialog(QDialog):
         self.telemetry=QLabel("No current status")
         self.telemetry.setWordWrap(True)
         layout.addWidget(self.telemetry)
+        self.capacity_label=QLabel("Reported capacities: unknown (send $I)")
+        layout.addWidget(self.capacity_label)
         self.raw=QLabel("")
         self.raw.setWordWrap(True)
         layout.addWidget(self.raw)
@@ -149,6 +151,7 @@ class GrblMonitorDialog(QDialog):
         if self.worker is not None or not self.consent.isChecked() or self.ports.currentData() is None:
             return
         self.settings=self.capacities=self.error=None
+        self.capacity_label.setText("Reported capacities: unknown (send $I)")
         self.consent.setChecked(False)
         self.console.clear()
         self.state.setText("Connecting...")
@@ -170,6 +173,9 @@ class GrblMonitorDialog(QDialog):
 
     def on_metadata(self,data):
         self.capacities,self.settings=data
+        if self.capacities is not None:
+            planner,rx=self.capacities
+            self.capacity_label.setText(f"Reported capacities: Planner {planner} blocks | RX {rx} bytes")
         self.refresh()
 
     def show_reading(self,r):
@@ -201,6 +207,7 @@ class GrblMonitorDialog(QDialog):
     def on_failure(self,message):
         self.error=message
         self.settings=self.capacities=None
+        self.capacity_label.setText("Reported capacities: unknown (session error)")
         self.console.appendPlainText("Session stopped: "+message)
 
     def on_finished(self):
@@ -211,6 +218,9 @@ class GrblMonitorDialog(QDialog):
         for label in self.values.values():
             label.setText("—")
         self.telemetry.setText("No current status")
+        if self.capacities is not None:
+            planner,rx=self.capacities
+            self.capacity_label.setText(f"Last reported capacities (disconnected): Planner {planner} | RX {rx}")
         self.raw.clear()
         worker.deleteLater()
         self.refresh()
