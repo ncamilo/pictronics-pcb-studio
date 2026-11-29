@@ -640,6 +640,12 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         dialog.autolevel_dialog=live
         try:
             assert live.current_plan().grid.count==9
+            assert live.current_plan().effective_point_timeout_s==69
+            live.point_timeout.setValue(90)
+            live.scan_timeout.setValue(900)
+            assert live.current_plan().effective_point_timeout_s==90
+            assert live.current_plan().effective_scan_timeout_s==900
+            assert "90 s per point" in live.timeout_hint.text()
             assert live.run_scan.isEnabled()
             monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
             live.run_scan.click()
@@ -648,6 +654,7 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
             live.run_scan.click()
             assert live.running and dialog.scanning and not dialog.disconnect_button.isEnabled()
             assert not live.generate.isEnabled() and not live.close_button.isEnabled()
+            assert not live.point_timeout.isEnabled() and not live.scan_timeout.isEnabled()
             wait_until(lambda:not live.running)
             assert live.progress.value()==9 and live.height_map.complete
             assert "Reference scan stored" in live.repeat_status.text()

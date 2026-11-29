@@ -110,3 +110,20 @@ def test_scan_travel_uses_independent_feed_and_waits_for_target():
                            scan_travel=True).status.mpos==(-359.225,-377.,-3.)
     assert p.sent[-2:]==[cmd,b"?"]
     s.close()
+
+
+def test_watchdog_expiration_during_serial_jog_aborts():
+    p,s,e,v=fixture(b"",())
+    p.replies.extend([(b"\x85",b""),(b"\x18",b"")])
+    started=None
+    def watchdog():
+        nonlocal started
+        if CMD in p.sent:
+            if started is None:
+                started=p.time
+            if p.time-started>=.3:
+                raise ValueError("Autolevel total timeout exceeded")
+        return False
+    with pytest.raises(ValueError,match="total timeout"):
+        run(s,e,v,abort=watchdog)
+    assert p.closed and p.sent[-2:]==[b"\x85",b"\x18"]

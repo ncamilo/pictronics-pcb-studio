@@ -152,3 +152,20 @@ def test_scan_probe_uses_absolute_work_depth_and_independent_retract_feed():
     assert r.contact==(-377.,-377.,-10.) and r.reading.status.mpos==start
     assert [x for x in p.sent if x.startswith(b"G")]==[cmd,back]
     s.close()
+
+
+def test_watchdog_expiration_during_serial_probe_aborts_without_retract():
+    p,s,e,v=setup(reply=b"")
+    p.replies.append((b"\x18",b""))
+    started=None
+    def watchdog():
+        nonlocal started
+        if CMD in p.sent:
+            if started is None:
+                started=p.time
+            if p.time-started>=.3:
+                raise ValueError("Autolevel point timeout exceeded")
+        return False
+    with pytest.raises(ValueError,match="point timeout"):
+        supervised_probe(s,e,v,authorized=True,abort_requested=watchdog)
+    assert p.closed and p.sent[-1]==b"\x18" and BACK not in p.sent
