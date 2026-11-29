@@ -164,6 +164,13 @@ class StudioWindow(QWidget):
         self.board.isolation_raster_mode=self.cpu_profile.currentData()
         self.graphics_status=QLabel("Active: QPainter")
         self.graphics_status.setWordWrap(True)
+        self.copper_view=QComboBox()
+        for label,mode in (("All Layers","all"),("Top View","top"),("Bottom View","bottom"),("Custom visibility","custom")):
+            self.copper_view.addItem(label,mode)
+        self.copper_view.model().item(3).setEnabled(False)
+        self.copper_view.setToolTip("Copper visibility only; does not change orientation, work zero, mirror or CAM. Drill, outline and CAM visibility remain independent.")
+        self.copper_view.activated.connect(self.apply_copper_view)
+        right.addWidget(self.copper_view)
         right.addWidget(self.graphics_mode)
         right.addWidget(self.cpu_profile)
         right.addWidget(self.graphics_status)
@@ -578,6 +585,7 @@ class StudioWindow(QWidget):
             item.setCheckState(0,Qt.CheckState.Checked)
         root.setExpanded(True)
         self.tree.blockSignals(False)
+        self.sync_copper_view()
         self.slider.setRange(0,0)
         self.stage.clear()
         self.stage.addItem("No CAM plan",None)
@@ -698,6 +706,7 @@ class StudioWindow(QWidget):
             root.child(i).setCheckState(0,Qt.CheckState.Unchecked if key in self.board.hidden_layers else Qt.CheckState.Checked)
         root.setExpanded(True)
         self.tree.blockSignals(False)
+        self.sync_copper_view()
         self.board.update()
         self.detail.setText(f'CAM geometry / {result["side"]} / {len(result["stages"])} stages')
         self.diagnostics.setText("Diagnostics:\n"+("\n".join(f'{d["code"]}: {d["detail"]}' for d in result["diagnostics"]) or "None reported"))
@@ -843,6 +852,47 @@ class StudioWindow(QWidget):
         if path:
             self.start_open_project(path)
 
+    def sync_copper_view(self):
+        if self.project is None:
+            return
+        sides={layer.side for layer in self.project.copper}
+        visible={layer.side for i,layer in enumerate(self.project.copper)
+                 if ("copper",i) not in self.board.hidden_layers}
+        self.copper_view.model().item(1).setEnabled("top" in sides)
+        self.copper_view.model().item(2).setEnabled("bottom" in sides)
+        mode="all" if visible==sides else next(iter(visible)) if len(visible)==1 else "custom"
+        self.copper_view.setCurrentIndex(self.copper_view.findData(mode))
+
+    def apply_copper_view(self,index):
+        if self.project is None:
+            return
+        mode=self.copper_view.itemData(index)
+        if mode not in ("all","top","bottom"):
+            return
+        if mode!="all" and not any(layer.side==mode for layer in self.project.copper):
+            self.sync_copper_view()
+            return
+        root=self.tree.topLevelItem(0)
+        previous=self.tree.blockSignals(True)
+        try:
+            for i in range(root.childCount()):
+                item=root.child(i)
+                key=item.data(0,Qt.ItemDataRole.UserRole)
+                if not key or key[0]!="copper":
+                    continue
+                key=tuple(key)
+                visible=mode=="all" or self.project.copper[key[1]].side==mode
+                if visible:
+                    self.board.hidden_layers.discard(key)
+                else:
+                    self.board.hidden_layers.add(key)
+                item.setCheckState(0,Qt.CheckState.Checked if visible else Qt.CheckState.Unchecked)
+        finally:
+            self.tree.blockSignals(previous)
+        self.sync_copper_view()
+        self.board.update()
+        self.sync_gpu_view()
+
     def layer_changed(self,item,column):
         if self.project is None:
             return
@@ -853,6 +903,7 @@ class StudioWindow(QWidget):
                 self.board.hidden_layers.discard(key)
             else:
                 self.board.hidden_layers.add(key)
+            self.sync_copper_view()
             self.board.update()
             self.sync_gpu_view()
 
@@ -866,6 +917,7 @@ class StudioWindow(QWidget):
         self.save_cam.setEnabled(not self.busy and self.cam_geometry is not None)
         self.gpu_preview.setEnabled(not self.busy and self.cam_geometry is not None and
                                     any(s["operation"]=="isolation" for s in self.cam_geometry["stages"]))
+        self.copper_view.setEnabled(not self.busy and self.project is not None)
         self.graphics_mode.setEnabled(self._worker is None and self.project is not None and self.cam_geometry is not None)
         self.cpu_profile.setEnabled(not self.busy and self.project is not None and self.cam_geometry is not None)
         nc_allowed=(self.cam_job is not None and
