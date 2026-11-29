@@ -70,6 +70,8 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
         raise ValueError("; ".join(failures))
     if not 0<plan.max_probe_travel<=10 or not 1<=plan.probe_feed<=20:
         raise ValueError("Initial scan backend: descent <=10 mm, probe feed 1 to 20 mm/min")
+    if any(b-a<=2*TOLERANCE for axis in (plan.grid.x,plan.grid.y) for a,b in zip(axis,axis[1:])):
+        raise ValueError("Grid spacing must exceed twice the position confirmation tolerance")
     safe=old[2]+plan.z_safe
     low=old[2]+plan.z_min
     r=fresh()

@@ -658,3 +658,16 @@ def test_offline_autolevel_grid_and_manual_heights(window):
     dialog.perimeter.click()
     assert "OFFLINE perimeter" in dialog.result.text()
     dialog.close()
+
+
+def test_autolevel_bcnc_example_preset(window):
+    from pcb_studio.presentation.autolevel_dialog import AutolevelDialog
+    dialog=AutolevelDialog(window)
+    dialog.bcnc_example.click()
+    dialog.generate.click()
+    p=dialog.current_plan()
+    assert p.grid.count==100
+    assert p.grid.x[-1]==160 and p.grid.y[-1]==150
+    assert p.max_probe_travel==4
+    assert (p.probe_feed,p.xy_feed,p.retract_feed)==(5,1000,300)
+    dialog.close()

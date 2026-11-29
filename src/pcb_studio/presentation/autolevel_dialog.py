@@ -67,7 +67,9 @@ class AutolevelDialog(QDialog):
         self.perimeter.clicked.connect(self.preview_margins)
         self.scan_plan=QPushButton("Scan — preview only")
         self.scan_plan.clicked.connect(self.preview_scan)
-        for button in (self.margins,self.perimeter,self.scan_plan):
+        self.bcnc_example=QPushButton("bCNC example preset")
+        self.bcnc_example.clicked.connect(self.load_bcnc_example)
+        for button in (self.margins,self.perimeter,self.scan_plan,self.bcnc_example):
             actions.addWidget(button)
         layout.addLayout(actions)
         self.generate=QPushButton("Generate / replace grid")
@@ -127,6 +129,22 @@ class AutolevelDialog(QDialog):
         self.bounds[4].setEnabled(not counts)
         self.x_count.setEnabled(counts)
         self.y_count.setEnabled(counts)
+
+    def load_bcnc_example(self):
+        # Reference screenshot; not an approved physical machine configuration.
+        self.grid_mode.setCurrentIndex(1)
+        for widget,value in zip(self.bounds,(0,160,0,150,5)):
+            widget.setValue(value)
+        self.x_count.setValue(10)
+        self.y_count.setValue(10)
+        self.z_min.setValue(-2)
+        self.z_safe.setValue(2)
+        self.probe_feed.setValue(5)
+        self.xy_feed.setValue(1000)
+        self.retract_feed.setValue(300)
+        self.start_corner.setCurrentIndex(0)
+        self.result.setText("bCNC example loaded: 160 x 150 mm, 10 x 10, Z -2 / +2, probe 5. "
+                            "Studio travel feeds 1000 / 300. Review actual board and generate grid.")
 
     def load_margins(self):
         if self.outline_bounds is None:

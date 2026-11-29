@@ -125,3 +125,30 @@ def test_g383_no_contact_endpoint_is_not_success():
     assert isinstance(result,NoContact) and result.endpoint==(-377.,-377.,-11.)
     assert not p.closed and BACK not in p.sent and b"\x18" not in p.sent
     s.close()
+
+
+def test_scan_probe_uses_absolute_work_depth_and_independent_retract_feed():
+    from pcb_studio.domain.autolevel import ScanPlan,plan_grid_counts
+    from pcb_studio.infrastructure.cnc.grbl_probe import ProbePlan
+    start=(-377.,-377.,-8.)
+    idle=b"<Idle|MPos:-377,-377,-8|Bf:35,254|FS:0,0>\n"
+    touch=b"<Idle|MPos:-377,-377,-10.010|Bf:35,254|FS:0,0|Pn:P>\n"
+    prb=b"[PRB:-377,-377,-10:1]\n"
+    cmd=b"G38.3 G90 G21 Z-2.000 F5\n"
+    back=b"G53 G90 G21 G1 Z-8.000 F300\n"
+    p=FakePort([(b"?",idle),(b"?",idle),(b"$G\n",MODAL),(b"?",idle),
+                (b"?",idle),(b"$#\n",report()),(b"?",idle),(b"?",idle),
+                (cmd,prb+b"ok\n"),(b"?",touch),(back,b"ok\n"),(b"?",idle),
+                (b"?",idle),(b"$#\n",report(prb)),(b"?",idle),(b"?",idle)])
+    s=QuerySession("COM5",opener=lambda _:p,clock=lambda:p.time,settle=lambda _:None)
+    s.open()
+    s.settings=SETTINGS
+    s.capacities=(35,254)
+    e=envelope_from_home(SETTINGS,HOME)
+    scan=ScanPlan(plan_grid_counts(0,160,0,150,10,10),-2,2,5,1000,300)
+    r=supervised_probe(s,e,ProbePlan(start,(-377.,-377.,-12.),0.),
+                       authorized=True,abort_requested=lambda:False,scan_plan=scan,
+                       expected_g54=(-377.,-377.,-10.))
+    assert r.contact==(-377.,-377.,-10.) and r.reading.status.mpos==start
+    assert [x for x in p.sent if x.startswith(b"G")]==[cmd,back]
+    s.close()

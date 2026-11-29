@@ -92,3 +92,21 @@ def test_coarse_jog_respects_nominal_bounds():
     e=j.envelope_from_home(SETTINGS,HOME)
     with pytest.raises(ValueError):
         j.make_preview(e,HOME,"X",-5)
+
+
+def test_scan_travel_uses_independent_feed_and_waits_for_target():
+    from pcb_studio.domain.jog_preview import preview_jog
+    cmd=b"$J=G91 G21 X17.778 F1000\n"
+    end=b"<Idle|MPos:-359.225,-377,-3|Bf:35,254|FS:0,0>\n"
+    p=FakePort([(b"?",IDLE),(b"?",IDLE),(b"$G\n",MODAL),(b"?",IDLE),
+                (b"?",IDLE),(cmd,b"ok\n"),(b"?",end)])
+    s=QuerySession("COM5",opener=lambda _:p,clock=lambda:p.time,settle=lambda _:None)
+    s.open()
+    s.settings=SETTINGS
+    s.capacities=(35,254)
+    e=j.envelope_from_home(SETTINGS,HOME)
+    v=preview_jog(e,HOME,"X",17.778,1000,margin_mm=1)
+    assert j.supervised_jog(s,e,v,authorized=True,abort_requested=lambda:False,
+                           scan_travel=True).status.mpos==(-359.225,-377.,-3.)
+    assert p.sent[-2:]==[cmd,b"?"]
+    s.close()
