@@ -158,7 +158,7 @@ class QuerySession:
             self.settle(2.)
             self.reader=g._Reader(self.port,self.clock)
             self.reader.quiet()
-            return self.poll(log=True)
+            return self.observe()
         except BaseException:
             self.close()
             raise

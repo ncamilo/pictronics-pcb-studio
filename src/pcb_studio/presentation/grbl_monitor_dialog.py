@@ -100,8 +100,11 @@ class MonitorWorker(QThread):
             reading=session.open()
             if self.stop_requested.is_set():
                 return
-            self.reading.emit(reading)
             self.connected.emit()
+            if session.notices or reading is None or session.critical_alarm:
+                self.controller_notice.emit((session.notices,session.critical_alarm,reading is not None))
+            if reading is not None:
+                self.reading.emit(reading)
             def observe():
                 nonlocal envelope
                 r=session.observe()

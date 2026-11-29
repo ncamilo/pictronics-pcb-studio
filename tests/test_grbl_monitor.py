@@ -149,3 +149,18 @@ def test_monitor_silent_transport_times_out_bounded():
     with pytest.raises(TimeoutError):
         s.observe()
     assert p.closed
+
+
+def test_initial_status_with_delayed_banner_keeps_port_open():
+    p=FakePort([(b"?",b"Grbl 1.1h ['$' for help]\n"+ALARM)])
+    s=session(p)
+    assert s.open().status.state=="Alarm"
+    assert s.notices and not p.closed
+    s.close()
+
+def test_initial_critical_alarm_keeps_port_open_without_reset():
+    p=FakePort([(b"?",b"ALARM:1\n[MSG:Reset to continue]\n")])
+    s=session(p)
+    assert s.open() is None and s.critical_alarm and not p.closed
+    assert p.sent==[b"?"]
+    s.close()
