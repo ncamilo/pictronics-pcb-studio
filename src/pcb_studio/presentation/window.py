@@ -56,6 +56,7 @@ class StudioWindow(QWidget):
         self.project_sources=[]
         self.registration=None
         self.double_cam_job=None
+        self.double_simulation=None
         self.double_cam_settings=None
         self.nc_settings=None
         self.work_frame=WorkFrame()
@@ -152,6 +153,10 @@ class StudioWindow(QWidget):
         self.view_double_cam.clicked.connect(self.open_double_cam_preview)
         self.export_double_nc=QPushButton("Export Double-Sided NC Preview")
         self.export_double_nc.clicked.connect(self.open_double_nc)
+        self.load_double_sim=QPushButton("Load Double-Sided NC Simulation")
+        self.load_double_sim.clicked.connect(self.open_double_simulation)
+        self.play_double_sim=QPushButton("Play Verified NC Simulation")
+        self.play_double_sim.clicked.connect(self.show_double_simulation)
         self.pick_zero=QPushButton("Pick XY zero")
         self.pick_zero.setCheckable(True)
         self.pick_zero.toggled.connect(self.board.set_pick_origin)
@@ -189,6 +194,8 @@ class StudioWindow(QWidget):
         right.addWidget(self.plan_double_cam)
         right.addWidget(self.view_double_cam)
         right.addWidget(self.export_double_nc)
+        right.addWidget(self.load_double_sim)
+        right.addWidget(self.play_double_sim)
         right.addWidget(self.graphics_mode)
         right.addWidget(self.cpu_profile)
         right.addWidget(self.graphics_status)
@@ -526,6 +533,7 @@ class StudioWindow(QWidget):
         self.project_sources=[]
         self.registration=None
         self.double_cam_job=None
+        self.double_simulation=None
         self.double_cam_settings=None
         self.nc_settings=None
         self.work_frame=WorkFrame()
@@ -582,6 +590,7 @@ class StudioWindow(QWidget):
         self.project_sources=[]
         self.registration=None
         self.double_cam_job=None
+        self.double_simulation=None
         self.double_cam_settings=None
         self.nc_settings=None
         self.tab_count.setText("Tabs: CAM not planned")
@@ -662,6 +671,7 @@ class StudioWindow(QWidget):
             settings=dialog.selection()
             if settings!=self.registration:
                 self.double_cam_job=None
+                self.double_simulation=None
                 self.double_cam_settings=None
             self.registration=settings
             self.refresh()
@@ -690,6 +700,7 @@ class StudioWindow(QWidget):
         project,registration,sources=self.project,self.registration,self.project_sources
         # A failed replan must not leave a previous plan looking current.
         self.double_cam_job=None
+        self.double_simulation=None
         self.double_cam_settings=None
         return self.start_task("Double-sided CAM",
             lambda report:plan_cached_double_cam(project,sources,registration,recipe,progress=report),
@@ -820,6 +831,33 @@ class StudioWindow(QWidget):
                 write_geometry(path,data,frame)
             self.start_task("CAM JSON export",task,
                 lambda _:self.message.setText("CAM JSON exported | Not G-code or a machine program"))
+
+    def open_double_simulation(self):
+        if self.busy or self.double_cam_job is None:
+            return
+        directory=QFileDialog.getExistingDirectory(self,"Select exported double-sided NC preview folder")
+        if directory:
+            self.start_double_simulation(directory)
+
+    def start_double_simulation(self,directory):
+        if self.busy or self.double_cam_job is None or not self.double_cam_job.isolation_complete:
+            return False
+        from pcb_studio.infrastructure.cam.double_side_simulation import load_double_simulation
+        job=self.double_cam_job
+        self.double_simulation=None
+        return self.start_task("Double-sided NC verification",
+            lambda report:load_double_simulation(directory,job,progress=report),
+            self.apply_double_simulation)
+
+    def apply_double_simulation(self,simulation):
+        self.double_simulation=simulation
+        self.message.setText("NC readback verified | Play Verified NC Simulation | OFFLINE ONLY")
+
+    def show_double_simulation(self):
+        if self.busy or self.double_simulation is None or self.double_cam_job is None:
+            return
+        from pcb_studio.presentation.double_sim_dialog import DoubleSimulationDialog
+        DoubleSimulationDialog(self.project,self.double_cam_job,self.double_simulation,self).exec()
 
     def open_double_nc(self):
         if self.busy or self.double_cam_job is None:
@@ -1047,6 +1085,8 @@ class StudioWindow(QWidget):
         self.view_double_cam.setEnabled(not self.busy and self.double_cam_job is not None)
         self.export_double_nc.setEnabled(not self.busy and self.double_cam_job is not None
                                          and self.double_cam_job.isolation_complete)
+        self.load_double_sim.setEnabled(self.export_double_nc.isEnabled())
+        self.play_double_sim.setEnabled(not self.busy and self.double_simulation is not None)
         self.graphics_mode.setEnabled(self._worker is None and self.project is not None and self.cam_geometry is not None)
         self.cpu_profile.setEnabled(not self.busy and self.project is not None and self.cam_geometry is not None)
         nc_allowed=(self.cam_job is not None and
