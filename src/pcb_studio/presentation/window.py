@@ -53,6 +53,7 @@ class StudioWindow(QWidget):
         self.cam_geometry=None
         self.cam_job=None
         self.project_sources=[]
+        self.registration=None
         self.nc_settings=None
         self.work_frame=WorkFrame()
         self.setWindowTitle("Pictronics PCB Studio — Offline workstation")
@@ -511,6 +512,7 @@ class StudioWindow(QWidget):
         self.cam_geometry=None
         self.cam_job=None
         self.project_sources=[]
+        self.registration=None
         self.nc_settings=None
         self.work_frame=WorkFrame()
         self.work_label.setText("Work XY: demo coordinates")
@@ -564,6 +566,7 @@ class StudioWindow(QWidget):
         self.data=None
         self.project=project
         self.project_sources=[]
+        self.registration=None
         self.nc_settings=None
         self.tab_count.setText("Tabs: CAM not planned")
         self.cam_geometry=None
@@ -638,7 +641,10 @@ class StudioWindow(QWidget):
         if not self.can_plan_double_side():
             return
         stock=tuple(self.cam_geometry["stock_bounds"]) if self.cam_geometry else None
-        DoubleSideDialog(self.outline_bounds(),self,stock_bounds=stock).exec()
+        dialog=DoubleSideDialog(self.outline_bounds(),self,stock_bounds=stock,settings=self.registration)
+        if dialog.exec()==QDialog.DialogCode.Accepted:
+            self.registration=dialog.selection()
+            self.message.setText("Nominal fixture configured | Save project to retain | Work XY and CAM unchanged")
 
     def open_cam(self):
         if self.project is None or self.project.outline is None:
@@ -815,12 +821,12 @@ class StudioWindow(QWidget):
 
     def write_project(self,path):
         from pcb_studio.infrastructure.cam.project_file import save_project
-        save_project(path,self.project,self.project_sources,self.work_frame,self.cam_geometry,self.nc_settings,job=self.cam_job)
+        save_project(path,self.project,self.project_sources,self.work_frame,self.cam_geometry,self.nc_settings,job=self.cam_job,registration=self.registration)
 
     def read_project(self,path):
         try:
             from pcb_studio.infrastructure.cam.project_file import load_project
-            result=load_project(path,with_cache_status=True)
+            result=load_project(path,with_cache_status=True,with_registration=True)
         except Exception as exc:
             self.message.setText(f"Project open failed: {exc}")
             return False
@@ -829,11 +835,12 @@ class StudioWindow(QWidget):
 
     def start_open_project(self,path):
         from pcb_studio.infrastructure.cam.project_file import load_project
-        return self.start_task('Project open',lambda report:load_project(path,progress=report,with_cache_status=True),self.apply_restored_project)
+        return self.start_task('Project open',lambda report:load_project(path,progress=report,with_cache_status=True,with_registration=True),self.apply_restored_project)
 
     def apply_restored_project(self,result):
-        project,sources,frame,cam,job,nc,hit=result
+        project,sources,frame,cam,job,nc,hit,registration=result
         self.set_project(project)
+        self.registration=registration
         self.project_sources=sources
         self.set_work_frame(frame)
         if cam is not None:
@@ -856,9 +863,10 @@ class StudioWindow(QWidget):
             path=path if path.lower().endswith(".pcbstudio.json") else path+".pcbstudio.json"
             args=(path,self.project,self.project_sources,self.work_frame,self.cam_geometry,self.nc_settings)
             job=self.cam_job
+            registration=self.registration
             def task(report):
                 report("Packing sources and writing project")
-                save_project(*args,job=job,progress=report)
+                save_project(*args,job=job,progress=report,registration=registration)
             self.start_task("Project save",task,
                 lambda _:self.message.setText("Project saved with embedded source files and settings"))
 
