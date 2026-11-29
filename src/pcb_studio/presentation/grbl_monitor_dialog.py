@@ -76,6 +76,7 @@ class GrblMonitorDialog(QDialog):
         self.error=None
         self.settings=None
         self.capacities=None
+        self.input_diagnostics=monitor.InputDiagnostics()
         layout=QVBoxLayout(self)
         note=QLabel("Physical USB queries only. Opening the port may reset some controllers. "
                     "Stop the machine, switch off spindle and close other senders before connecting. "
@@ -114,6 +115,21 @@ class GrblMonitorDialog(QDialog):
         self.telemetry=QLabel("No current status")
         self.telemetry.setWordWrap(True)
         layout.addWidget(self.telemetry)
+        inputs=QGridLayout()
+        self.input_labels={}
+        for i,(pin,name) in enumerate((("X","Limit X"),("Y","Limit Y"),("Z","Limit Z"),("P","Probe Z"))):
+            inputs.addWidget(QLabel(name),0,i)
+            label=QLabel("Unknown")
+            label.setMinimumHeight(36)
+            label.setWordWrap(True)
+            inputs.addWidget(label,1,i)
+            self.input_labels[pin]=label
+        layout.addLayout(inputs)
+        self.input_hint=QLabel("Input diagnostics: sampled only, not a motion safety interlock. "
+                              "Activate and release accessible sensors individually with machine stopped.")
+        self.input_hint.setWordWrap(True)
+        layout.addWidget(self.input_hint)
+        self.refresh_inputs()
         self.capacity_label=QLabel("Reported capacities: unknown (send $I)")
         layout.addWidget(self.capacity_label)
         self.raw=QLabel("")
@@ -151,6 +167,8 @@ class GrblMonitorDialog(QDialog):
         if self.worker is not None or not self.consent.isChecked() or self.ports.currentData() is None:
             return
         self.settings=self.capacities=self.error=None
+        self.input_diagnostics.reset()
+        self.refresh_inputs()
         self.capacity_label.setText("Reported capacities: unknown (send $I)")
         self.consent.setChecked(False)
         self.console.clear()
@@ -190,7 +208,24 @@ class GrblMonitorDialog(QDialog):
         self.telemetry.setText(f"State: {s.state} | Planner free: {val(r.planner_free)} | RX free: {val(r.rx_free)} | "
                                f"Feed: {val(r.feed)} | RPM: {val(r.rpm)} | Pins: {val(r.pins)}")
         self.raw.setText(s.raw)
+        self.input_diagnostics.update(r)
+        self.refresh_inputs()
         self.refresh()
+
+    def refresh_inputs(self):
+        styles={"active":("#794727","#fff0d3"),"not active":("#21473d","#b7f0d8"),
+                "not observed":("#293e54","#c0d8ed"),"unknown":("#293e54","#aab9ca")}
+        for pin,label in self.input_labels.items():
+            state=self.input_diagnostics.state(pin)
+            bg,fg=styles[state]
+            label.setText(state.capitalize()+(" | seen + released" if self.input_diagnostics.completed(pin) else ""))
+            label.setStyleSheet(f"QLabel {{ background: {bg}; color: {fg}; border: 1px solid #526981; "
+                                "border-radius: 4px; padding: 4px; }")
+        count=sum(self.input_diagnostics.completed(pin) for pin in "XYZ")
+        probe="seen + released" if self.input_diagnostics.completed("P") else "not yet observed and released"
+        self.input_hint.setText(f"Session observations: limits {count}/3; probe {probe}. "
+                                "Missing Pn may mean inactive or reporting unavailable. "
+                                "Sampled diagnostics only; not a motion safety interlock.")
 
     def send_query(self):
         if self.online and self.worker is not None:
@@ -201,11 +236,15 @@ class GrblMonitorDialog(QDialog):
         if self.worker is not None:
             self.online=False
             self.state.setText("Disconnecting...")
+            self.input_diagnostics.reset()
+            self.refresh_inputs()
             self.worker.stop()
             self.refresh()
 
     def on_failure(self,message):
         self.error=message
+        self.input_diagnostics.reset()
+        self.refresh_inputs()
         self.settings=self.capacities=None
         self.capacity_label.setText("Reported capacities: unknown (session error)")
         self.console.appendPlainText("Session stopped: "+message)
@@ -218,6 +257,8 @@ class GrblMonitorDialog(QDialog):
         for label in self.values.values():
             label.setText("—")
         self.telemetry.setText("No current status")
+        self.input_diagnostics.reset()
+        self.refresh_inputs()
         if self.capacities is not None:
             planner,rx=self.capacities
             self.capacity_label.setText(f"Last reported capacities (disconnected): Planner {planner} | RX {rx}")

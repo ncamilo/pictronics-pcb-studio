@@ -435,6 +435,12 @@ def test_persistent_grbl_monitor_dialog(window,monkeypatch):
     wait_until(lambda:dialog.online)
     assert "35" in dialog.telemetry.text() and "254" in dialog.telemetry.text()
     assert dialog.values["MPos","X"].text()=="0.000"
+    assert dialog.input_labels["X"].text()=="Not observed"
+    dialog.show_reading(m.parse_reading("<Alarm|MPos:0,0,0|Pn:XP>"))
+    assert dialog.input_labels["X"].text()=="Active"
+    assert dialog.input_labels["P"].text()=="Active"
+    dialog.show_reading(m.parse_reading("<Alarm|MPos:0,0,0>"))
+    assert "seen + released" in dialog.input_labels["X"].text()
     dialog.command.setCurrentText("$$")
     dialog.send.click()
     wait_until(lambda:dialog.settings is not None)
@@ -443,6 +449,7 @@ def test_persistent_grbl_monitor_dialog(window,monkeypatch):
     wait_until(lambda:dialog.worker is None)
     assert dialog.use.isEnabled() and dialog.values["MPos","X"].text()=="—"
     assert threads==closed and threads[0]!=get_ident()
+    assert all(label.text()=="Unknown" for label in dialog.input_labels.values())
     dialog.close()
 
 

@@ -74,3 +74,20 @@ def test_missing_fields_are_unknown():
     assert r.status.wco is None and r.status.wpos is None
     assert m.reported_capacities(("[OPT:V,35,254]",))==(35,254)
     assert m.reported_capacities(("[OPT:V,-1,254]",)) is None
+
+
+def test_sampled_input_diagnostics_tracks_observation_and_release():
+    d=m.InputDiagnostics()
+    assert all(d.state(p)=="unknown" for p in "XYZP")
+    d.update(m.parse_reading("<Alarm|MPos:0,0,0>"))
+    assert all(d.state(p)=="not observed" for p in "XYZP")
+    d.update(m.parse_reading("<Alarm|MPos:0,0,0|Pn:ZPX>"))
+    assert [d.state(p) for p in "XYZP"]==["active","not observed","active","active"]
+    assert not d.completed("X")
+    d.update(m.parse_reading("<Alarm|MPos:0,0,0|Pn:Y>"))
+    assert [d.state(p) for p in "XYZP"]==["not active","active","not active","not active"]
+    assert d.completed("X") and d.completed("P") and not d.completed("Y")
+    d.update(m.parse_reading("<Alarm|MPos:0,0,0>"))
+    assert all(d.completed(p) for p in "XYZP")
+    d.reset()
+    assert all(d.state(p)=="unknown" and not d.completed(p) for p in "XYZP")

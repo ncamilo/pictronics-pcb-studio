@@ -47,6 +47,44 @@ def parse_reading(raw):
             raise ValueError("Invalid feed field")
     return Reading(status,planner,rx,feed,rpm,fields.get("Pn"))
 
+class InputDiagnostics:
+    """Sampled status only; never an interlock or permission to move.
+
+    An omitted Pn field may mean no active input or disabled reporting.
+    Remember observed activations for this connection only.
+    """
+    inputs="XYZP"
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.current=None
+        self.observed=set()
+        self.released=set()
+
+    def update(self,reading):
+        pins=reading.pins
+        active=set(pins or "") & set(self.inputs)
+        self.released.update(self.observed-active)
+        self.observed.update(active)
+        self.current=active
+
+    def state(self,pin):
+        if pin not in self.inputs:
+            raise ValueError("Unknown diagnostic input")
+        if self.current is None:
+            return "unknown"
+        if pin in self.current:
+            return "active"
+        if pin in self.observed:
+            return "not active"
+        return "not observed"
+
+    def completed(self,pin):
+        return pin in self.released
+
+
 def reported_capacities(rows):
     matches=[_OPT.fullmatch(row) for row in rows if row.startswith("[OPT:")]
     if len(matches)!=1 or matches[0] is None:
