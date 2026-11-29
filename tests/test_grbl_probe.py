@@ -169,3 +169,38 @@ def test_watchdog_expiration_during_serial_probe_aborts_without_retract():
     with pytest.raises(ValueError,match="point timeout"):
         supervised_probe(s,e,v,authorized=True,abort_requested=watchdog)
     assert p.closed and p.sent[-1]==b"\x18" and BACK not in p.sent
+
+
+@pytest.mark.parametrize("early",[False,True])
+def test_guarded_approach_serial_stops_at_safe_z_or_retracts_on_early_contact(early):
+    from pcb_studio.domain.autolevel import ScanPlan,plan_grid_counts
+    from pcb_studio.infrastructure.cnc.grbl_probe import ProbePlan,ProbeResult,NoContact
+    high=b"<Idle|MPos:-377,-377,-5|Bf:35,254|FS:0,0>\n"
+    safe=b"<Idle|MPos:-377,-377,-8|Bf:35,254|FS:0,0>\n"
+    touch=b"<Idle|MPos:-377,-377,-6.01|Bf:35,254|FS:0,0|Pn:P>\n"
+    prb=b"[PRB:-377,-377,-6:1]\n" if early else b"[PRB:-377,-377,-8:0]\n"
+    cmd=b"G38.3 G90 G21 Z2.000 F5\n"
+    back=b"G53 G90 G21 G1 Z-5.000 F300\n"
+    rows=[(b"?",high),(b"?",high),(b"$G\n",MODAL),(b"?",high),
+          (b"?",high),(b"$#\n",report()),(b"?",high),(b"?",high),(cmd,prb+b"ok\n")]
+    if early:
+        rows.extend([(b"?",touch),(back,b"ok\n"),(b"?",high)])
+    else:
+        rows.append((b"?",safe))
+    final=high if early else safe
+    rows.extend([(b"?",final),(b"$#\n",report(prb)),(b"?",final),(b"?",final)])
+    p=FakePort(rows)
+    s=QuerySession("COM5",opener=lambda _:p,clock=lambda:p.time,settle=lambda _:None)
+    s.open()
+    s.settings=SETTINGS
+    s.capacities=(35,254)
+    e=envelope_from_home(SETTINGS,HOME)
+    scan=ScanPlan(plan_grid_counts(0,20,0,20,3,3),-2,2,5,1000,300)
+    result=supervised_probe(s,e,ProbePlan((-377.,-377.,-5.),(-377.,-377.,-8.),0.),
+        authorized=True,abort_requested=lambda:False,scan_plan=scan,
+        expected_g54=(-377.,-377.,-10.),approach=True)
+    assert isinstance(result,ProbeResult if early else NoContact)
+    assert result.reading.status.mpos==(-377.,-377.,-5. if early else -8.)
+    assert [x for x in p.sent if x.startswith(b"G")]==([cmd,back] if early else [cmd])
+    assert not p.closed
+    s.close()

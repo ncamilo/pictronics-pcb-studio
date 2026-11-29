@@ -353,8 +353,8 @@ class LiveAutolevelDialog(AutolevelDialog):
         self.active_plan=None
         self.setWindowTitle("Autolevel — supervised direct PCB contact")
         self.layout().itemAt(0).widget().setText(
-            "Direct PCB contact (0 mm). Confirm actual copper coverage, clearance and safe Z. "
-            "G54 unchanged; no spindle or machining commands. No automatic retry.")
+            "Direct PCB contact (0 mm). Secure PCB/tool, verify copper coverage and clearance including clamps. "
+            "Keep spindle isolated and emergency stop accessible. G54 unchanged; no automatic retry.")
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.capture=QPushButton("Use current work XY as first corner")
         self.capture.clicked.connect(self.capture_start)
@@ -374,7 +374,7 @@ class LiveAutolevelDialog(AutolevelDialog):
         self.position_hint=QLabel("")
         self.position_hint.setWordWrap(True)
         self.layout().insertWidget(self.layout().count()-2,self.position_hint)
-        self.scan_consent=QCheckBox("PCB and tool secured; copper and probe verified; path clear at safe Z; spindle isolated; emergency stop accessible")
+        self.scan_consent=QCheckBox("Scan ready — setup, probe and clearance verified")
         self.scan_consent.toggled.connect(self.refresh_live)
         self.layout().insertWidget(self.layout().count()-2,self.scan_consent)
         self.progress=QProgressBar()

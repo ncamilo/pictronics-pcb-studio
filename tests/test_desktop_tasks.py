@@ -670,6 +670,8 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
             live.run_scan.click()
             wait_until(lambda:not live.running)
             assert "maximum difference 0.0" in live.repeat_status.text()
+            live.probe_feed.setValue(6)
+            assert not live.scan_consent.isChecked() and not live.run_scan.isEnabled()
             assert [v[0] for v in calls][-2:]==["scan","scan"]
             assert calls[-1][1]!=get_ident()
         finally:
