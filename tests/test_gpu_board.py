@@ -128,3 +128,17 @@ def test_chunked_center_matches_old_conversion(mirror):
     for a,p,b in zip(actual,expected,original):
         assert np.array_equal(a.pos,p) and a.indices is b.indices
         assert b.pos.dtype==np.float64
+
+
+@pytest.mark.parametrize("reverse",[False,True])
+def test_copper_draw_order_independent_of_import_order(reverse):
+    from dataclasses import replace
+    project,cam=fixture()
+    if reverse:
+        project=replace(project,copper=tuple(reversed(project.copper)))
+    batches,_,_=prepare_board(project,cam,WorkFrame())
+    assert [b.style for b in batches if b.style in ("top","bottom")]==["bottom","top"]
+    for index,layer in enumerate(project.copper):
+        batches,_,_=prepare_board(project,cam,WorkFrame(),{("copper",index)})
+        assert [b.style for b in batches if b.style in ("top","bottom")]==[
+            other.side for other in project.copper if other.side!=layer.side]
