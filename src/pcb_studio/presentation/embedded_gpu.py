@@ -22,7 +22,7 @@ class EmbeddedGPUView:
         try:
             phase('gpu_canvas_creation')
             self.canvas,self.view,self.controllers,self.update_lod=make_board_canvas(
-                self.batches,self.center,error=self.error,parent=stack,show=False)
+                self.batches,self.center,error=self.error,parent=stack,show=False,diagnostic=diagnostic)
             phase('gpu_native_widget')
             self.native=self.canvas.native
             stack.addWidget(self.native)
@@ -45,6 +45,7 @@ class EmbeddedGPUView:
             from pcb_studio.presentation.gpu_inspection import GPUInspection
             self.inspection=GPUInspection(self,board)
             self.fit()
+            phase('gpu_embedded_ready')
         except Exception:
             self.close()
             raise

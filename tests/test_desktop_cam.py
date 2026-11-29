@@ -111,3 +111,20 @@ def test_gpu_failed_probe_remains_cpu(window,monkeypatch):
     assert window._graphics_checked and window._gpu_view is None
     assert "test probe failed" in window.graphics_status.text()
     assert window.views.currentWidget() is window.board
+
+
+def test_cpu_profiles_keep_canonical_cam_and_work_frame(window,app):
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    assert window.board.isolation_raster_mode=="thin_noaa"
+    source=window.cam_geometry
+    job=window.cam_job
+    frame=window.work_frame
+    viewport=window.board.viewport
+    for i,mode in ((1,"polyline"),(2,"path"),(0,"thin_noaa")):
+        window.cpu_profile.setCurrentIndex(i)
+        app.processEvents()
+        assert window.board.isolation_raster_mode==mode
+        assert not window.board.grab().isNull()
+        assert window.cam_geometry is source and window.cam_job is job
+        assert window.work_frame==frame and window.board.viewport is viewport

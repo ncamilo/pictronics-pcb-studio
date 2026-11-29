@@ -153,9 +153,17 @@ class StudioWindow(QWidget):
             self.graphics_mode.addItem(label,mode)
         self.graphics_mode.setToolTip("CPU is the startup default. Auto and GPU opt in to native OpenGL; driver crashes remain possible.")
         self.graphics_mode.currentIndexChanged.connect(self.graphics_mode_changed)
+        self.cpu_profile=QComboBox()
+        for label,mode in (("CPU: Performance (1 px)","thin_noaa"),("CPU: Quality (AA)","polyline"),
+                           ("CPU: Original (AA)","path")):
+            self.cpu_profile.addItem(label,mode)
+        self.cpu_profile.setToolTip("Display-only isolation strokes. Performance uses one physical pixel; Quality preserves the thicker antialiased stroke. Does not change CAM or NC.")
+        self.cpu_profile.currentIndexChanged.connect(self.cpu_profile_changed)
+        self.board.isolation_raster_mode=self.cpu_profile.currentData()
         self.graphics_status=QLabel("Active: QPainter")
         self.graphics_status.setWordWrap(True)
         right.addWidget(self.graphics_mode)
+        right.addWidget(self.cpu_profile)
         right.addWidget(self.graphics_status)
         from pcb_studio.presentation.graphics_controller import GraphicsProbe
         self.graphics_probe=GraphicsProbe(self)
@@ -330,6 +338,10 @@ class StudioWindow(QWidget):
         self.grid.setEnabled(True)
         if view is not None:
             self.cursor.setText("Cursor: —")
+
+    def cpu_profile_changed(self,*_):
+        self.board.isolation_raster_mode=self.cpu_profile.currentData()
+        self.board.update()
 
     def graphics_mode_changed(self,*_):
         self.leave_gpu_view()
@@ -789,6 +801,7 @@ class StudioWindow(QWidget):
         self.gpu_preview.setEnabled(not self.busy and self.cam_geometry is not None and
                                     any(s["operation"]=="isolation" for s in self.cam_geometry["stages"]))
         self.graphics_mode.setEnabled(not self.busy and self.project is not None and self.cam_geometry is not None)
+        self.cpu_profile.setEnabled(not self.busy and self.project is not None and self.cam_geometry is not None)
         nc_allowed=(self.cam_job is not None and
                     any(s.operation=="isolation" for s in self.cam_job.stages) and
                     not any(d.code in ("isolation_pass_rejected","isolation_tool_rejected")

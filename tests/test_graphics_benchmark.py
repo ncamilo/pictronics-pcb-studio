@@ -48,6 +48,7 @@ def test_isolated_cpu_report(tmp_path):
         assert all(m["median_seconds"]>0 and 0<=m["changed_pixel_fraction"]<=1 for m in v["raster_comparison"])
     assert cpu["geometry_counts"]["boards"]==12
     assert cpu["system"]["cpu_model"]
+    assert cpu["cpu_raster_mode"]=="path"
 
 
 def test_private_zip_cpu_report(tmp_path):

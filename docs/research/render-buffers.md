@@ -162,3 +162,19 @@ modes use a one-device-pixel cosmetic pen. Reports include full capture and
 isolation draw times plus first-frame pixel difference versus reference.
 Alternative strokes may differ in AA, width and joins; no automatic switch
 or change of default is made before real-project measurements.
+
+## Studio CPU profiles and GPU preparation timings
+Real Windows HD Graphics 5500 results: fit 22.08 ms on GPU, 1523.21 ms
+reference CPU, 107.16 ms thin_noaa. Studio now defaults to CPU Performance
+(thin_noaa); CPU Quality uses polyline with AA and CPU Original retains
+path with AA. The stroke selector affects only CPU isolation display,
+including CPU fallback, and is session-only. Low-level BoardWidget defaults
+and historical benchmark baseline remain path. Use --cpu-raster thin_noaa
+for the current Studio baseline; --raster-compare still requires path.
+GPU preparation timing includes geometry batches, separate mesh validation,
+constrained triangulation and indexing, circle tessellation, VisPy import,
+scene creation, each visual, LOD build, context/widget creation, first
+capture and inspection. Inter-phase timings are wall-clock intervals,
+not asynchronous GPU execution times. First capture includes deferred GL
+work; there is no isolated GPU transfer measurement. Persistent GPU cache
+and asynchronous preparation remain future work.

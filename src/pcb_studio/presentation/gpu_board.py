@@ -49,17 +49,24 @@ def _line_batch(style,paths):
     return Batch(style,b.vertices,np.column_stack((starts,starts+1)))
 
 
-def _mesh_batch(style,polygons):
+def _mesh_batch(style,polygons,*,diagnostic=None):
+    started=perf_counter()
+    validation_seconds=triangulation_seconds=indexing_seconds=0.
     positions=[]
     faces=[]
     count=0
     index_count=0
     for p in polygons:
+        tick=perf_counter()
         if p.is_empty or not p.is_valid or p.geom_type!="Polygon":
             raise ValueError("Invalid polygon for GPU preview; use QPainter")
         # Deduplicate exact float64 vertices within each polygon. Do not
         # merge separate polygons, change triangle order, round or simplify.
+        validation_seconds+=perf_counter()-tick
+        tick=perf_counter()
         triangles=constrained_delaunay_triangles(p)
+        triangulation_seconds+=perf_counter()-tick
+        tick=perf_counter()
         n=len(triangles.geoms)
         if not n:
             raise ValueError("Empty constrained triangulation")
@@ -76,9 +83,14 @@ def _mesh_batch(style,polygons):
         positions.append(unique)
         faces.append((inverse.reshape(-1,3)+count).astype(np.uint32))
         count+=len(unique)
-    if not positions:
-        return None
-    return Batch(style,np.concatenate(positions,axis=0),np.concatenate(faces,axis=0))
+        indexing_seconds+=perf_counter()-tick
+    batch=None if not positions else Batch(style,np.concatenate(positions,axis=0),np.concatenate(faces,axis=0))
+    if diagnostic is not None:
+        diagnostic('gpu_mesh_timing',style=style,polygons=len(positions),vertices=count,
+                   triangles=index_count//3,validation_seconds=validation_seconds,
+                   triangulation_seconds=triangulation_seconds,indexing_seconds=indexing_seconds,
+                   total_seconds=perf_counter()-started)
+    return batch
 
 
 def prepare_board(project,cam,frame,hidden=(),*,diagnostic=None):
@@ -108,23 +120,25 @@ def prepare_board(project,cam,frame,hidden=(),*,diagnostic=None):
     if ("outline",0) not in hidden:
         boards=outline_boards(project.outline)
         phase("gpu_outline_mesh",polygons=len(boards))
-        add(_mesh_batch("board",(Polygon(b.exterior,b.holes) for b in boards)))
+        add(_mesh_batch("board",(Polygon(b.exterior,b.holes) for b in boards),diagnostic=diagnostic))
         add(_line_batch("outline",(r for b in boards for r in (b.exterior,*b.holes))))
     for i,layer in enumerate(project.copper):
         if ("copper",i) not in hidden:
             phase("gpu_copper_mesh",layer=i,side=layer.side,polygons=len(layer.polygons),
                   source_vertices=sum(len(p.exterior)+sum(map(len,p.holes)) for p in layer.polygons))
-            add(_mesh_batch(layer.side,(Polygon(p.exterior,p.holes) for p in layer.polygons)))
+            add(_mesh_batch(layer.side,(Polygon(p.exterior,p.holes) for p in layer.polygons),diagnostic=diagnostic))
     for i,layer in enumerate(project.drills):
         if ("drill",i) in hidden:
             continue
         phase("gpu_source_drills",layer=i,drills=len(layer.drills),slots=len(layer.slots))
         # Display-only circle/capsule tessellation at 64 segments per quadrant.
+        tick=perf_counter()
         holes=[Point(d.center).buffer(d.diameter_mm/2,quad_segs=64) for d in layer.drills]
-        add(_mesh_batch("hole",holes))
+        phase("gpu_drill_tessellation",seconds=perf_counter()-tick,count=len(holes))
+        add(_mesh_batch("hole",holes,diagnostic=diagnostic))
         add(_line_batch("hole_edge",(p.exterior.coords for p in holes)))
         add(_mesh_batch("slot",(LineString((s.start,s.end)).buffer(s.diameter_mm/2,quad_segs=64)
-                                for s in layer.slots)))
+                                for s in layer.slots),diagnostic=diagnostic))
     for i,stage in enumerate(cam["stages"]):
         if ("cam",i) in hidden:
             continue
@@ -218,14 +232,18 @@ def read_board(path):
     return batches,center,float(error)
 
 
-def make_board_canvas(batches,center,*,error=0.,optimize=True,parent=None,show=True):
+def make_board_canvas(batches,center,*,error=0.,optimize=True,parent=None,show=True,diagnostic=None):
+    phase=diagnostic or (lambda *a,**kw:None)
+    phase('gpu_vispy_import')
     import vispy
     vispy.use(app="pyside6")
     from vispy import scene
+    phase('gpu_scene_canvas')
     canvas=scene.SceneCanvas(title="Pictronics — experimental layered GPU snapshot (offline)",
                              size=(1200,800),keys="interactive" if parent is None else None,
                              parent=parent,show=show,bgcolor="#182638")
     try:
+        phase('gpu_view_camera')
         view=canvas.central_widget.add_view()
         controllers=[]
         class LodCamera(scene.PanZoomCamera):
@@ -240,6 +258,8 @@ def make_board_canvas(batches,center,*,error=0.,optimize=True,parent=None,show=T
         extra_budget=262144
         for order,b in enumerate(batches):
             kind,color=STYLES[b.style]
+            phase('gpu_visual_creation',style=b.style,vertices=len(b.pos))
+            tick=perf_counter()
             if kind=="mesh":
                 visual=scene.visuals.Mesh(vertices=b.pos,faces=b.indices,color=color,parent=view.scene)
             elif kind=="line":
@@ -248,12 +268,18 @@ def make_board_canvas(batches,center,*,error=0.,optimize=True,parent=None,show=T
             else:
                 visual=scene.visuals.Markers(parent=view.scene)
                 visual.set_data(b.pos,face_color=color,edge_color=color,size=7)
+            phase('gpu_visual_created',style=b.style,seconds=perf_counter()-tick)
             if optimize and b.style=="isolation":
+                phase('gpu_lod_build',vertices=len(b.pos))
+                tick=perf_counter()
                 lod=IsolationLOD(b.pos,b.indices,extra_budget=extra_budget)
                 extra_budget-=sum(len(level.pos) for t,level in lod.levels.items() if t)
                 controllers.append(IsolationVisual(visual,lod))
+                phase('gpu_lod_ready',seconds=perf_counter()-tick,
+                      levels=[dict(tolerance_mm=t,vertices=len(level.pos)) for t,level in lod.levels.items()])
             visual.order=order
             visual.set_gl_state(depth_test=False,blend=True,blend_func=("src_alpha","one_minus_src_alpha"))
+        phase('gpu_camera_fit')
         lo=np.min([b.pos.min(axis=0) for b in batches],axis=0)
         hi=np.max([b.pos.max(axis=0) for b in batches],axis=0)
         extent=np.maximum(hi-lo,0.001)
@@ -275,6 +301,7 @@ def make_board_canvas(batches,center,*,error=0.,optimize=True,parent=None,show=T
                     controller.update(bounds,scale,error)
         view.camera.lod_callback=update_lod
         update_lod()
+        phase('gpu_canvas_ready')
         return canvas,view,controllers,update_lod
     except Exception:
         canvas.close()

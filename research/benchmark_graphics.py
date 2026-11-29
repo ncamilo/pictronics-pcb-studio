@@ -222,12 +222,23 @@ def run_engine(args,mem):
         checkpoints["cpu_buffers"]=mem.rss()
         gl=None
         gpu_prepare=0.0
+        gpu_preparation_profile=[]
+        gpu_mesh_profile=[]
         if args.engine=="gpu":
             from pcb_studio.presentation.embedded_gpu import EmbeddedGPUView
             t=perf_counter()
-            gpu=EmbeddedGPUView(stack,project,cam,frame,board.hidden_layers,board=board,diagnostic=phase)
-            phase('gpu_identification')
+            events=[]
+            def timed_phase(name,**metrics):
+                elapsed=perf_counter()-t
+                events.append(dict(phase=name,elapsed_seconds=elapsed,**metrics))
+                phase(name,elapsed_seconds=elapsed,**metrics)
+            gpu=EmbeddedGPUView(stack,project,cam,frame,board.hidden_layers,board=board,diagnostic=timed_phase)
             gpu_prepare=perf_counter()-t
+            events.append(dict(phase='gpu_preparation_complete',elapsed_seconds=gpu_prepare))
+            for a,b in zip(events,events[1:]):
+                gpu_preparation_profile.append(a|{'until_next_seconds':b['elapsed_seconds']-a['elapsed_seconds']})
+            gpu_mesh_profile=[event for event in events if event['phase']=='gpu_mesh_timing']
+            phase('gpu_identification')
             gpu.canvas.set_current()
             from vispy.gloo import gl as gl_api
             def info(token):
@@ -247,6 +258,7 @@ def run_engine(args,mem):
                      for p in s["paths"] if len(p)>1),fit_center)
         results=[]
         board.profile_paint=(gpu is None)
+        board.isolation_raster_mode=args.cpu_raster
         # Match the work-space center and logical pixels/mm; CPU has plot
         # margins and text while OpenGL occupies the entire native widget.
         # A 2-pixel pan per frame exercises navigation and buffer selection.
@@ -333,6 +345,8 @@ def run_engine(args,mem):
                     geometry=identity,geometry_counts=geometry_counts,load=load,graphics=gl,
                     project_prepare_seconds=project_prepare,cam_prepare_seconds=cam_prepare,
                     gpu_additional_prepare_seconds=gpu_prepare,
+                    gpu_preparation_profile=gpu_preparation_profile,gpu_mesh_profile=gpu_mesh_profile,
+                    cpu_raster_mode=args.cpu_raster,
                     cpu_buffers_retained=True,grid_enabled=board.show_grid,
                     views=results,rss_checkpoints_bytes=checkpoints,
                     device_pixel_ratio=board.devicePixelRatioF(),
@@ -400,6 +414,7 @@ def run_parent(args):
                 cmd.extend(("--mode",args.mode))
             if args.headless:
                 cmd.append("--headless")
+            cmd.extend(("--cpu-raster",args.cpu_raster))
             if args.raster_compare and engine=="cpu":
                 cmd.append("--raster-compare")
             print(f"Measuring {engine.upper()} in a separate process...",flush=True)
@@ -445,6 +460,7 @@ def main():
     p.add_argument("--frames",type=int,default=5)
     p.add_argument("--headless",action="store_true")
     p.add_argument("--raster-compare",action="store_true",help="Compare six alternate CPU isolation stroke methods")
+    p.add_argument("--cpu-raster",choices=("path","thin_noaa","polyline"),default="path",help="CPU baseline stroke; use thin_noaa to match Studio default")
     p.add_argument("--output",default="benchmark-graphics.json")
     p.add_argument("--timeout",type=int,default=900,help="Maximum seconds per process")
     p.add_argument("--require-all",action="store_true")
@@ -452,6 +468,8 @@ def main():
     args=p.parse_args()
     if not 1<=args.frames<=30 or not 1<=args.timeout<=3600:
         p.error("frames must be 1–30 and timeout 1–3600")
+    if args.raster_compare and args.cpu_raster!="path":
+        p.error("--raster-compare requires --cpu-raster path for the reference")
     if args.headless and args.engine!="cpu":
         p.error("--headless is CPU-only")
     if args.child:

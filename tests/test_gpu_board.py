@@ -97,3 +97,14 @@ def test_dense_drill_scene_fits_unchanged_vertex_limit(monkeypatch):
     assert len(hole.pos)==504*256
     assert hole.indices.size==504*254*3
     assert sum(len(b.pos) for b in batches)<300000
+
+
+def test_mesh_timing_contains_triangulation_and_indexing():
+    from pcb_studio.presentation.gpu_board import _mesh_batch
+    events=[]
+    b=_mesh_batch("bottom",[Polygon(OUTER,(HOLE,))],diagnostic=lambda name,**kw:events.append((name,kw)))
+    name,metrics=events[0]
+    assert name=="gpu_mesh_timing" and metrics["vertices"]==len(b.pos)
+    assert metrics["triangles"]==len(b.indices) and metrics["polygons"]==1
+    assert all(metrics[k]>=0 for k in ("validation_seconds","triangulation_seconds","indexing_seconds","total_seconds"))
+    assert metrics["total_seconds"]>=metrics["triangulation_seconds"]
