@@ -18,6 +18,7 @@ from pcb_studio.domain.work_frame import WorkFrame,corner_frame
 from pcb_studio.domain.pcb import BoardOutline, PanelOutline, outline_boards
 from pcb_studio.presentation.work_frame_dialog import WorkFrameDialog
 from pcb_studio.presentation.double_side_dialog import DoubleSideDialog
+from pcb_studio.presentation.double_cam_dialog import DoubleCamDialog, DoubleCamPreview
 from pcb_studio.presentation.task_worker import TaskWorker
 from pcb_studio.presentation.offline_tasks import import_inputs, write_geometry
 
@@ -54,6 +55,7 @@ class StudioWindow(QWidget):
         self.cam_job=None
         self.project_sources=[]
         self.registration=None
+        self.double_cam_job=None
         self.nc_settings=None
         self.work_frame=WorkFrame()
         self.setWindowTitle("Pictronics PCB Studio — Offline workstation")
@@ -143,6 +145,10 @@ class StudioWindow(QWidget):
         self.double_side_setup=QPushButton("Double-Sided Setup")
         self.double_side_setup.clicked.connect(self.open_double_side_setup)
         self.double_side_setup.setToolTip("Offline fixture preview; no changes to CAM or work XY")
+        self.plan_double_cam=QPushButton("Plan Double-Sided CAM")
+        self.plan_double_cam.clicked.connect(self.open_double_cam)
+        self.view_double_cam=QPushButton("View Double-Sided CAM")
+        self.view_double_cam.clicked.connect(self.open_double_cam_preview)
         self.pick_zero=QPushButton("Pick XY zero")
         self.pick_zero.setCheckable(True)
         self.pick_zero.toggled.connect(self.board.set_pick_origin)
@@ -177,6 +183,8 @@ class StudioWindow(QWidget):
         self.copper_view.activated.connect(self.apply_copper_view)
         right.addWidget(self.copper_view)
         right.addWidget(self.double_side_setup)
+        right.addWidget(self.plan_double_cam)
+        right.addWidget(self.view_double_cam)
         right.addWidget(self.graphics_mode)
         right.addWidget(self.cpu_profile)
         right.addWidget(self.graphics_status)
@@ -513,6 +521,7 @@ class StudioWindow(QWidget):
         self.cam_job=None
         self.project_sources=[]
         self.registration=None
+        self.double_cam_job=None
         self.nc_settings=None
         self.work_frame=WorkFrame()
         self.work_label.setText("Work XY: demo coordinates")
@@ -567,6 +576,7 @@ class StudioWindow(QWidget):
         self.project=project
         self.project_sources=[]
         self.registration=None
+        self.double_cam_job=None
         self.nc_settings=None
         self.tab_count.setText("Tabs: CAM not planned")
         self.cam_geometry=None
@@ -643,8 +653,40 @@ class StudioWindow(QWidget):
         stock=tuple(self.cam_geometry["stock_bounds"]) if self.cam_geometry else None
         dialog=DoubleSideDialog(self.outline_bounds(),self,stock_bounds=stock,settings=self.registration)
         if dialog.exec()==QDialog.DialogCode.Accepted:
-            self.registration=dialog.selection()
+            settings=dialog.selection()
+            if settings!=self.registration:
+                self.double_cam_job=None
+            self.registration=settings
+            self.refresh()
             self.message.setText("Nominal fixture configured | Save project to retain | Work XY and CAM unchanged")
+
+    def open_double_cam(self):
+        if not self.can_plan_double_side() or self.registration is None:
+            return
+        dialog=DoubleCamDialog(self.project,self.registration,self)
+        if dialog.exec()==QDialog.DialogCode.Accepted:
+            self.start_double_cam(**dialog.selection())
+
+    def start_double_cam(self,**settings):
+        if not self.can_plan_double_side() or self.registration is None:
+            return False
+        from pcb_studio.infrastructure.cam.double_side_job import plan_double_side_job
+        project,registration=self.project,self.registration
+        # A failed replan must not leave a previous plan looking current.
+        self.double_cam_job=None
+        return self.start_task("Double-sided CAM",
+            lambda report:plan_double_side_job(project,registration,progress=report,**settings),
+            self.apply_double_cam)
+
+    def apply_double_cam(self,job):
+        self.double_cam_job=job
+        status="planned" if job.isolation_complete else "incomplete — review rejected isolation"
+        self.message.setText(f"Double-sided CAM {status} | View Double-Sided CAM | OFFLINE ONLY")
+
+    def open_double_cam_preview(self):
+        if self.busy or self.double_cam_job is None:
+            return
+        DoubleCamPreview(self.project,self.double_cam_job,self).exec()
 
     def open_cam(self):
         if self.project is None or self.project.outline is None:
@@ -942,6 +984,8 @@ class StudioWindow(QWidget):
                                     any(s["operation"]=="isolation" for s in self.cam_geometry["stages"]))
         self.copper_view.setEnabled(not self.busy and self.project is not None)
         self.double_side_setup.setEnabled(self.can_plan_double_side())
+        self.plan_double_cam.setEnabled(self.can_plan_double_side() and self.registration is not None)
+        self.view_double_cam.setEnabled(not self.busy and self.double_cam_job is not None)
         self.graphics_mode.setEnabled(self._worker is None and self.project is not None and self.cam_geometry is not None)
         self.cpu_profile.setEnabled(not self.busy and self.project is not None and self.cam_geometry is not None)
         nc_allowed=(self.cam_job is not None and
