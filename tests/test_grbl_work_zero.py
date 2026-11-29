@@ -63,3 +63,58 @@ def test_no_consent():
         set_work_zero(s,e,"XY",HOME,authorized=False)
     assert p.sent==[b"?"]
     s.close()
+
+
+def measured_fixture(thickness,*,stale=False,failed_contact=False):
+    from pcb_studio.infrastructure.cnc.grbl_probe import ProbeResult
+    from pcb_studio.infrastructure.cnc.grbl_monitor import parse_reading
+    start=(-377.,-377.,-32.)
+    contact=(-377.,-377.,-32.206)
+    surface=contact[2]-thickness
+    old=(-377.,-377.,-32.)
+    idle=b"<Idle|MPos:-377,-377,-32|Bf:35,254|FS:0,0>\n"
+    prb=b"[PRB:-377,-377,-32.206:1]\n"
+    if failed_contact:
+        prb=prb.replace(b":1]",b":0]")
+    def params(z):
+        return report(f"-377,-377,{z:.3f}").replace(b"ok\n",prb+b"ok\n")
+    cmd=f"G10 L2 P1 Z{surface:.3f}\n".encode()
+    p=FakePort([(b"?",idle),(b"?",idle),(b"$G\n",MODAL),(b"?",idle),
+                (b"?",idle),(b"$#\n",params(-31. if stale else -32.)),(b"?",idle),
+                (b"?",idle),(cmd,b"ok\n"),(b"?",idle),(b"$#\n",params(surface)),(b"?",idle),(b"?",idle)])
+    s=QuerySession("COM5",opener=lambda _:p,clock=lambda:p.time,settle=lambda _:None)
+    s.open()
+    s.settings=SETTINGS
+    s.capacities=(35,254)
+    e=envelope_from_home(SETTINGS,HOME)
+    result=ProbeResult(parse_reading(idle.decode().strip()),contact,surface,thickness,old)
+    return p,s,e,result,cmd
+
+@pytest.mark.parametrize("thickness,expected",[(15.,-47.206),(0.,-32.206)])
+def test_apply_measured_zero_without_motion(thickness,expected):
+    from pcb_studio.infrastructure.cnc.grbl_work_zero import apply_probe_zero
+    p,s,e,r,cmd=measured_fixture(thickness)
+    result=apply_probe_zero(s,e,r,authorized=True)
+    assert result.g54==(-377.,-377.,expected)
+    assert result.wpos[2]==pytest.approx(thickness+.206)
+    assert result.reading.status.mpos==(-377.,-377.,-32.)
+    assert [x for x in p.sent if x.startswith(b"G")]==[cmd]
+    assert not p.closed
+    s.close()
+
+@pytest.mark.parametrize("kwargs",[{"stale":True},{"failed_contact":True}])
+def test_stale_or_unsuccessful_probe_blocks_offset_write(kwargs):
+    from pcb_studio.infrastructure.cnc.grbl_work_zero import apply_probe_zero
+    p,s,e,r,cmd=measured_fixture(15.,**kwargs)
+    with pytest.raises(ValueError):
+        apply_probe_zero(s,e,r,authorized=True)
+    assert cmd not in p.sent
+    s.close()
+
+def test_compensated_surface_outside_envelope_rejected():
+    from pcb_studio.infrastructure.cnc.grbl_work_zero import apply_probe_zero
+    p,s,e,r,cmd=measured_fixture(25.)
+    with pytest.raises(ValueError,match="Invalid compensated surface"):
+        apply_probe_zero(s,e,r,authorized=True)
+    assert cmd not in p.sent
+    s.close()

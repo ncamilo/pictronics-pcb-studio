@@ -369,9 +369,9 @@ class GrblMonitorDialog(QDialog):
             self.probe_distance.addItem(f"{distance:g} mm",distance)
         self.probe_distance.setCurrentIndex(2)
         self.probe_thickness=QDoubleSpinBox()
+        self.probe_thickness.setDecimals(3)
         self.probe_thickness.setRange(0.001,25)
         self.probe_thickness.setValue(15.0)
-        self.probe_thickness.setDecimals(3)
         self.probe_thickness.setSuffix(" mm")
         self.probe_start=QPushButton("Probe Z — measure only")
         self.probe_start.clicked.connect(self.start_probe)
@@ -762,6 +762,7 @@ class GrblMonitorDialog(QDialog):
             return
         self.last_probe=None
         self.probing=True
+        self.console.appendPlainText(f"Probe method: {self.probe_method.currentText()} | compensation {plan.thickness_mm:.3f} mm")
         self.probe_status.setText("Probing / verifying contact / retracting. No G54 write.")
         self.refresh()
 

@@ -536,6 +536,11 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         assert plan.start==(-376.9,-377.,-3.) and plan.thickness_mm==1.5
         return grbl_probe.ProbeResult(s.latest,(-376.9,-377.,-3.05),-4.55,1.5,(-376.9,-377.,-10.731))
     monkeypatch.setattr(grbl_probe,"supervised_probe",probe)
+    def apply(s,envelope,result,**kwargs):
+        calls.append(("apply",get_ident()))
+        assert result.surface_z==-4.55
+        return grbl_work_zero.ZeroResult(s.latest,(-376.9,-377.,-4.55),(0.,0.,1.55))
+    monkeypatch.setattr(grbl_work_zero,"apply_probe_zero",apply)
     original=ui.MonitorWorker
     monkeypatch.setattr(ui,"MonitorWorker",lambda device,parent:original(device,parent,factory=FakeSession))
     dialog=ui.GrblMonitorDialog(window)
@@ -594,7 +599,15 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         assert not dialog.apply_probe_button.isEnabled()
         dialog.probe_method.setCurrentIndex(0)
         assert dialog.probe_thickness.value()==1.5
-        assert [x[0] for x in calls]==["home","jog","zero","probe"]
+        assert not dialog.apply_probe_button.isEnabled()
+        dialog.probe_start.click()
+        wait_until(lambda:dialog.apply_probe_button.isEnabled())
+        dialog.apply_probe_button.click()
+        wait_until(lambda:not dialog.zero_pending)
+        assert "Measured Z zero applied" in dialog.probe_status.text()
+        assert not dialog.apply_probe_button.isEnabled()
+        assert dialog.values["WPos","Z"].text()=="1.550"
+        assert [x[0] for x in calls]==["home","jog","zero","probe","probe","apply"]
     finally:
         dialog.disconnect_port()
         wait_until(lambda:dialog.worker is None)
