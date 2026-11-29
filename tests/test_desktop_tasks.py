@@ -230,3 +230,44 @@ def test_double_cam_async_and_phase_preview(window,tmp_path,app,monkeypatch):
     assert window.double_cam_job is None and not window.view_double_cam.isEnabled()
     assert load(window)
     assert window.registration is None and not window.plan_double_cam.isEnabled()
+
+
+def test_double_nc_export_worker(window,tmp_path):
+    import json
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.domain.tools import ProcessSettings
+    from pcb_studio.infrastructure.cam.multi_tool_preview import ToolSpec
+    from pcb_studio.infrastructure.cam.cutout_preview import Tab
+    from pcb_studio.infrastructure.cam.double_side_nc import face_jobs
+    from pcb_studio.presentation.nc_dialog import NcDialog
+    top=tmp_path/"top.gbr"
+    top.write_bytes((ROOT/"bottom.gbr").read_bytes())
+    assert load(window,top=str(top))
+    assert not window.export_double_nc.isEnabled()
+    window.registration=RegistrationSettings((10.,)*4,"x",3.,1.)
+    assert window.start_double_cam(top_tools=(ToolSpec(.4),),bottom_tools=(ToolSpec(.3),),
+        top_target_mm=.4,bottom_target_mm=.3,cutout_diameter_mm=1.,
+        tabs=tuple(Tab(p,2.) for p in ((15,0),(30,10),(15,20),(0,10))))
+    wait_until(lambda:not window.busy)
+    assert window.double_cam_job is not None,window.message.text()
+    assert window.export_double_nc.isEnabled()
+    a,b=face_jobs(window.double_cam_job)
+    top_dialog=NcDialog(a,frame=window.double_cam_job.registration.top)
+    bottom_dialog=NcDialog(b,frame=window.double_cam_job.registration.bottom)
+    assert top_dialog.export_button.isEnabled() and bottom_dialog.export_button.isEnabled()
+    top_setup,top_params=top_dialog.selection()
+    bottom_setup,bottom_params=bottom_dialog.selection()
+    top_dialog.close()
+    bottom_dialog.close()
+    frame=window.work_frame
+    assert window.start_double_nc_export(tmp_path,top_setup,top_params,bottom_setup,bottom_params)
+    assert not window.export_double_nc.isEnabled()
+    wait_until(lambda:not window.busy)
+    assert window.task_progress.value()==100,window.message.text()
+    folder=next(tmp_path.glob("pcb-double-nc-preview-*"))
+    manifest=json.loads((folder/"manifest.json").read_text())
+    assert manifest["manufacturing_ready"] is False
+    assert manifest["phases"][1]["files"] and manifest["phases"][3]["files"]
+    assert window.work_frame==frame and window.cam_job is None and window.nc_settings is None
+    assert window.export_double_nc.isEnabled()
+    assert not window.save_nc.isEnabled()
