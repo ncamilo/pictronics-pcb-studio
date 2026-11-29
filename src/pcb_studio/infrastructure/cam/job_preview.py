@@ -108,6 +108,43 @@ def plan_job_preview(project: PCBProject, stock: BoardOutline, *,
                                       start=start, edge_clearance_mm=clearance_mm)
     if progress:
         progress(f'Drilling paths: {perf_counter()-tick:.2f} s')
+    isolation, stages, diagnostics = plan_isolation_stages(
+        copper, board, isolation_tools, target_width_mm=target_width_mm,
+        clearance_mm=clearance_mm, critical_points=critical_points,
+        residual_report_threshold_mm2=residual_report_threshold_mm2, progress=progress)
+    for i, s in enumerate(drilling.stages):
+        stages.append(JobStage(s.operation, s.diameter_mm, i,
+                               len(s.features), s.cutting_xy_mm))
+    if not drilling.stages:
+        diagnostics.append(JobDiagnostic("no_drill_features", "No drills or slots in input"))
+    if drilling.duplicate_features:
+        diagnostics.append(JobDiagnostic("duplicate_drill_features",
+                                         f"{len(drilling.duplicate_features)} duplicate pairs"))
+    if cutout.internal_paths:
+        stages.append(JobStage("cutout_internal", cutout.diameter_mm, None,
+                               len(cutout.internal_paths),
+                               sum(LineString(p).length for p in cutout.internal_paths)))
+        diagnostics.append(JobDiagnostic("internal_slug_retention_unverified",
+                                         "Internal waste retention not modeled"))
+    stages.append(JobStage("cutout_external", cutout.diameter_mm, None,
+                           len(cutout.exterior_paths),
+                           sum(LineString(p).length for p in cutout.exterior_paths)))
+    if not cutout.tab_gaps:
+        diagnostics.append(JobDiagnostic("no_external_tabs", "No external bridge specified"))
+    if isinstance(project.outline, PanelOutline):
+        missing=[i+1 for i,b in enumerate(project.outline.boards)
+                 if not any(LineString(b.exterior).distance(Point(t.anchor))<=1e-8 for t in tabs)]
+        if missing:
+            diagnostics.append(JobDiagnostic("panel_boards_without_tabs",str(missing)))
+    return JobPreview(project.name, project.copper[0].side, isolation, drilling,
+                      cutout, tuple(stages), tuple(diagnostics))
+
+
+def plan_isolation_stages(copper, board, isolation_tools, *, target_width_mm,
+                          clearance_mm=0.002, critical_points=(),
+                          residual_report_threshold_mm2=1e-6, progress=None):
+    """Shared isolation-only geometry and diagnostics; no drilling or cutout."""
+    if progress:
         progress('Calculating isolation and residual coverage')
     tick=perf_counter()
     isolation = plan_multi_tool_preview(
@@ -141,29 +178,4 @@ def plan_job_preview(project: PCBProject, stock: BoardOutline, *,
     if isolation.uncovered_probe_indices:
         diagnostics.append(JobDiagnostic("uncovered_critical_points",
                                          str(isolation.uncovered_probe_indices)))
-    for i, s in enumerate(drilling.stages):
-        stages.append(JobStage(s.operation, s.diameter_mm, i,
-                               len(s.features), s.cutting_xy_mm))
-    if not drilling.stages:
-        diagnostics.append(JobDiagnostic("no_drill_features", "No drills or slots in input"))
-    if drilling.duplicate_features:
-        diagnostics.append(JobDiagnostic("duplicate_drill_features",
-                                         f"{len(drilling.duplicate_features)} duplicate pairs"))
-    if cutout.internal_paths:
-        stages.append(JobStage("cutout_internal", cutout.diameter_mm, None,
-                               len(cutout.internal_paths),
-                               sum(LineString(p).length for p in cutout.internal_paths)))
-        diagnostics.append(JobDiagnostic("internal_slug_retention_unverified",
-                                         "Internal waste retention not modeled"))
-    stages.append(JobStage("cutout_external", cutout.diameter_mm, None,
-                           len(cutout.exterior_paths),
-                           sum(LineString(p).length for p in cutout.exterior_paths)))
-    if not cutout.tab_gaps:
-        diagnostics.append(JobDiagnostic("no_external_tabs", "No external bridge specified"))
-    if isinstance(project.outline, PanelOutline):
-        missing=[i+1 for i,b in enumerate(project.outline.boards)
-                 if not any(LineString(b.exterior).distance(Point(t.anchor))<=1e-8 for t in tabs)]
-        if missing:
-            diagnostics.append(JobDiagnostic("panel_boards_without_tabs",str(missing)))
-    return JobPreview(project.name, project.copper[0].side, isolation, drilling,
-                      cutout, tuple(stages), tuple(diagnostics))
+    return isolation, stages, diagnostics
