@@ -401,3 +401,46 @@ def test_inspector_displays_alarm_and_blocks_incompatible_profile(window,monkeyp
     assert "Incompatible settings" in dialog.result.toPlainText()
     assert not dialog.use.isEnabled()
     dialog.close()
+
+
+def test_persistent_grbl_monitor_dialog(window,monkeypatch):
+    from pcb_studio.presentation import grbl_monitor_dialog as ui
+    from pcb_studio.infrastructure.cnc import grbl_monitor as m
+    from test_machine_profile import snapshot
+    from threading import get_ident
+    monkeypatch.setattr(ui.inspector,"list_ports",lambda:(ui.inspector.PortInfo("COM5","Fake"),))
+    threads=[]
+    closed=[]
+    class FakeSession:
+        def __init__(self,device,log=None):
+            self.latest=m.parse_reading("<Alarm|MPos:0,0,0|Bf:35,254|FS:0,0>")
+            self.capacities=None
+            self.settings=None
+            threads.append(get_ident())
+        def open(self):
+            return self.latest
+        def poll(self):
+            return self.latest
+        def query(self,command):
+            assert command=="$$"
+            self.settings=snapshot()
+        def close(self):
+            closed.append(get_ident())
+    original=ui.MonitorWorker
+    monkeypatch.setattr(ui,"MonitorWorker",lambda device,parent:original(device,parent,factory=FakeSession))
+    dialog=ui.GrblMonitorDialog(window)
+    assert not dialog.connect_button.isEnabled()
+    dialog.consent.setChecked(True)
+    dialog.connect_button.click()
+    wait_until(lambda:dialog.online)
+    assert "35" in dialog.telemetry.text() and "254" in dialog.telemetry.text()
+    assert dialog.values["MPos","X"].text()=="0.000"
+    dialog.command.setCurrentText("$$")
+    dialog.send.click()
+    wait_until(lambda:dialog.settings is not None)
+    assert not dialog.use.isEnabled()
+    dialog.disconnect_button.click()
+    wait_until(lambda:dialog.worker is None)
+    assert dialog.use.isEnabled() and dialog.values["MPos","X"].text()=="—"
+    assert threads==closed and threads[0]!=get_ident()
+    dialog.close()

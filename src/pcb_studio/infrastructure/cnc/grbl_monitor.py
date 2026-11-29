@@ -1,0 +1,138 @@
+"""Persistent query-only GRBL session. All port operations belong to one worker.
+
+No reset, unlock, motion, settings writes, automatic reconnect or raw TX.
+"""
+from dataclasses import dataclass
+from time import monotonic,sleep
+import re
+from math import isfinite
+from pcb_studio.infrastructure.cnc import grbl_inspector as g
+
+QUERIES=("?","$I","$$","$#","$G")
+_PREFIXES=tuple("["+x+":" for x in ("G54","G55","G56","G57","G58","G59","G28","G30","G92","TLO","PRB"))
+_OPT=re.compile(r"\[OPT:([^,]*),(\d+),(\d+)\]")
+
+@dataclass(frozen=True)
+class Reading:
+    status: g.Status
+    planner_free: int | None
+    rx_free: int | None
+    feed: float | None
+    rpm: float | None
+    pins: str | None
+
+def parse_reading(raw):
+    status=g.parse_status(raw)
+    fields={}
+    for field in raw[1:-1].split("|")[1:]:
+        key,sep,value=field.partition(":")
+        if key in ("Bf","FS","F","Pn"):
+            if not sep or key in fields:
+                raise ValueError("Invalid or duplicate status field")
+            fields[key]=value
+    def pair(key,kind):
+        if key not in fields:
+            return None,None
+        values=tuple(kind(v) for v in fields[key].split(","))
+        if len(values)!=2 or not all(isfinite(v) and 0<=v<=1e9 for v in values):
+            raise ValueError("Invalid "+key+" field")
+        return values
+    planner,rx=pair("Bf",int)
+    feed,rpm=pair("FS",float)
+    if "F" in fields:
+        if "FS" in fields:
+            raise ValueError("Ambiguous feed field")
+        feed=float(fields["F"])
+        if not isfinite(feed) or not 0<=feed<=1e9:
+            raise ValueError("Invalid feed field")
+    return Reading(status,planner,rx,feed,rpm,fields.get("Pn"))
+
+def reported_capacities(rows):
+    matches=[_OPT.fullmatch(row) for row in rows if row.startswith("[OPT:")]
+    if len(matches)!=1 or matches[0] is None:
+        return None
+    _,planner,rx=matches[0].groups()
+    planner,rx=int(planner),int(rx)
+    if not (1<=planner<=65535 and 1<=rx<=65535):
+        return None
+    return planner,rx
+
+class QuerySession:
+    def __init__(self,device,*,opener=g.open_port,clock=monotonic,settle=sleep,log=None):
+        self.device=device
+        self.opener,self.clock,self.settle=opener,clock,settle
+        self.log=log or (lambda message:None)
+        self.port=None
+        self.reader=None
+        self.latest=None
+        self.capacities=None
+        self.settings=None
+
+    def open(self):
+        if self.port is not None:
+            raise ValueError("Session already open")
+        self.port=self.opener(self.device)
+        try:
+            self.settle(2.)
+            self.reader=g._Reader(self.port,self.clock)
+            self.reader.quiet()
+            return self.poll(log=True)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        port=self.port
+        self.port=self.reader=self.latest=None
+        self.capacities=self.settings=None
+        if port is not None:
+            port.close()
+
+    def poll(self,*,log=False):
+        if self.port is None:
+            raise ValueError("Session not connected")
+        if log:
+            self.log("TX: ?")
+        try:
+            status=g._status(self.port,self.reader,self.clock()+2.)
+            self.latest=parse_reading(status.raw)
+            if log:
+                self.log("RX: "+status.raw)
+            return self.latest
+        except Exception:
+            self.close()
+            raise
+
+    def query(self,command):
+        if command not in QUERIES:
+            raise ValueError("Only query commands are permitted")
+        if command=="?":
+            return (self.poll(log=True).status.raw,)
+        if self.port is None:
+            raise ValueError("Session not connected")
+        # Re-check status immediately before every non-realtime query.
+        before=self.poll().status.state
+        if before not in g._INSPECTION_STATES:
+            raise ValueError("Query requires Idle or Alarm; current state: "+before)
+        validators={
+            "$I":lambda s:s.startswith(("[VER:","[OPT:")) and s.endswith("]"),
+            "$$":lambda s:bool(g._SETTING.fullmatch(s)),
+            "$#":lambda s:s.startswith(_PREFIXES) and s.endswith("]"),
+            "$G":lambda s:s.startswith("[GC:") and s.endswith("]"),
+        }
+        self.log("TX: "+command)
+        try:
+            rows=g._query(self.port,self.reader,(command+"\n").encode("ascii"),
+                          self.clock()+3.,validators[command],
+                          expected_state=before,progress=self.log)
+            after=self.poll().status.state
+            if after!=before:
+                raise ValueError("Controller state changed during query")
+            if command=="$I":
+                self.capacities=reported_capacities(rows)
+            if command=="$$":
+                self.settings="\n".join(rows)+"\n"
+            return rows
+        except Exception:
+            self.close()
+            raise

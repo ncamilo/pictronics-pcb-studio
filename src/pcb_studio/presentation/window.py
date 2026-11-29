@@ -168,6 +168,9 @@ class StudioWindow(QWidget):
         self.grbl_inspector_button=QPushButton("GRBL USB Inspector (queries only)")
         self.grbl_inspector_button.clicked.connect(self.open_grbl_inspector)
         right.addWidget(self.grbl_inspector_button)
+        self.grbl_monitor_button=QPushButton("GRBL USB Monitor (queries only)")
+        self.grbl_monitor_button.clicked.connect(self.open_grbl_monitor)
+        right.addWidget(self.grbl_monitor_button)
         right.addWidget(self.grbl_center)
         # Keep the sidebar's full natural height inside a separately scrolling
         # viewport. It must never impose that height on the main window.
@@ -905,6 +908,15 @@ class StudioWindow(QWidget):
             self.start_task("CAM JSON export",task,
                 lambda _:self.message.setText("CAM JSON exported | Not G-code or a machine program"))
 
+    def open_grbl_monitor(self):
+        if self.busy:
+            return
+        from pcb_studio.presentation.grbl_monitor_dialog import GrblMonitorDialog
+        dialog=GrblMonitorDialog(self)
+        if dialog.exec()==QDialog.DialogCode.Accepted and dialog.settings:
+            self.machine_profile_snapshot=("GRBL controller",dialog.settings)
+            self.open_machine_profile()
+
     def open_grbl_inspector(self):
         if self.busy:
             return
@@ -1169,6 +1181,7 @@ class StudioWindow(QWidget):
         self.grbl_center.setEnabled(not self.busy)
         self.machine_profile_button.setEnabled(not self.busy)
         self.grbl_inspector_button.setEnabled(not self.busy)
+        self.grbl_monitor_button.setEnabled(not self.busy)
         for button in (self.load,self.import_button,self.open_project_button,self.cache_manager):
             button.setEnabled(not self.busy)
         self.save_project_button.setEnabled(not self.busy and bool(self.project_sources))
