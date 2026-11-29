@@ -93,3 +93,38 @@ def test_import_error_reports_original_role_and_filename(window,tmp_path):
     assert window.project is old
     assert "outline [different-board-Edge_Cuts.gbr]" in window.message.text()
     assert "closed and simple" in window.message.text()
+
+
+
+def test_copper_view_presets_preserve_work_frame_and_other_layers(window,tmp_path):
+    top=tmp_path/"top.gbr"
+    top.write_bytes((ROOT/"bottom.gbr").read_bytes())
+    assert load(window,top=str(top)),window.message.text()
+    from pcb_studio.domain.work_frame import WorkFrame
+    window.set_work_frame(WorkFrame((12.,3.),"x"))
+    frame=window.work_frame
+    project=window.project
+    root=window.tree.topLevelItem(0)
+    drill=root.child(len(project.copper))
+    drill.setCheckState(0,Qt.CheckState.Unchecked)
+    for mode in ("top","bottom","all"):
+        window.apply_copper_view(window.copper_view.findData(mode))
+        assert window.copper_view.currentData()==mode
+        expected={("copper",i) for i,layer in enumerate(project.copper)
+                  if mode!="all" and layer.side!=mode}
+        assert window.board.hidden_layers==expected|{("drill",0)}
+        for i in range(len(project.copper)):
+            assert (root.child(i).checkState(0)==Qt.CheckState.Checked)==(("copper",i) not in expected)
+        assert window.work_frame==frame and window.project is project
+    for i in range(len(project.copper)):
+        root.child(i).setCheckState(0,Qt.CheckState.Unchecked)
+    assert window.copper_view.currentData()=="custom"
+    assert window.board.hidden_layers=={("copper",0),("copper",1),("drill",0)}
+
+
+def test_copper_view_single_side(window):
+    assert load(window)
+    assert window.copper_view.currentData()=="all"
+    assert not window.copper_view.model().item(window.copper_view.findData("top")).isEnabled()
+    window.apply_copper_view(window.copper_view.findData("top"))
+    assert not window.board.hidden_layers
