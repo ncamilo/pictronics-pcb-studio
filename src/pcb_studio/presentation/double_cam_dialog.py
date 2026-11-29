@@ -39,7 +39,7 @@ class FaceSettings(QGroupBox):
 
 
 class DoubleCamDialog(QDialog):
-    def __init__(self,project,registration,parent=None):
+    def __init__(self,project,registration,parent=None,*,settings=None):
         super().__init__(parent)
         self.setWindowTitle("Plan Double-Sided CAM (offline)")
         self.project=project
@@ -64,6 +64,25 @@ class DoubleCamDialog(QDialog):
         form.addRow("Tab width (mm)",self.width)
         form.addRow("Tab anchors",self.anchors)
         layout.addLayout(form)
+        if settings is not None:
+            for fields,tools,target in ((self.top,settings.top_tools,settings.top_target_mm),
+                                       (self.bottom,settings.bottom_tools,settings.bottom_target_mm)):
+                # This dialog edits one tool per face; refuse silent truncation.
+                if len(tools)!=1:
+                    raise ValueError("This dialog supports one isolation tool per face")
+                tool=tools[0]
+                fields.diameter.setValue(tool.diameter_mm)
+                fields.target.setValue(target)
+                fields.passes.setValue(tool.passes)
+                fields.overlap.setValue(tool.overlap*100)
+                fields.mode.setCurrentIndex(fields.mode.findData(tool.mode))
+            self.cutter.setValue(settings.cutout_diameter_mm)
+            if settings.tabs:
+                width=settings.tabs[0].width_mm
+                if any(t.width_mm!=width for t in settings.tabs):
+                    raise ValueError("This dialog supports one common tab width")
+                self.width.setValue(width)
+                self.anchors.setText("; ".join(f"{x!r},{y!r}" for x,y in (t.anchor for t in settings.tabs)))
         self.status=QLabel("No anchors = no holding tabs. Physical retention is not verified.")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
