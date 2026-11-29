@@ -1,16 +1,17 @@
 """Offline Autolevel planning and manually entered heights. No CNC connection."""
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QGridLayout,QLabel,
-    QDoubleSpinBox,QPushButton,QTableWidget,QTableWidgetItem,QMessageBox)
+    QDoubleSpinBox,QPushButton,QTableWidget,QTableWidgetItem,QMessageBox,QSpinBox,QComboBox)
 from PySide6.QtGui import QColor
-from pcb_studio.domain.autolevel import plan_grid,HeightMap
+from pcb_studio.domain.autolevel import plan_grid,plan_grid_counts,HeightMap,ScanPlan
 
 class AutolevelDialog(QDialog):
-    def __init__(self,parent=None):
+    def __init__(self,parent=None,*,outline_bounds=None):
         super().__init__(parent)
         self.setWindowTitle("Autolevel — OFFLINE grid / height map")
         self.resize(850,620)
         self.height_map=None
         self.invalid=set()
+        self.outline_bounds=outline_bounds
         layout=QVBoxLayout(self)
         note=QLabel("OFFLINE ONLY — Direct PCB contact (0 mm). Enter Z heights in the existing "
                     "work coordinate system. Example bounds are not verified machine clearance. "
@@ -25,6 +26,34 @@ class AutolevelDialog(QDialog):
             inputs.addWidget(spin,1,i)
             self.bounds.append(spin)
         layout.addLayout(inputs)
+        config=QGridLayout()
+        self.grid_mode=QComboBox()
+        self.grid_mode.addItems(("Maximum spacing","Independent X/Y counts"))
+        self.x_count=QSpinBox()
+        self.y_count=QSpinBox()
+        for spin in (self.x_count,self.y_count):
+            spin.setRange(2,1000)
+            spin.setValue(5)
+        self.z_min=self.field(-1,-10000,10000)
+        self.z_safe=self.field(1,-10000,10000)
+        self.probe_feed=self.field(10,.1,500)
+        for i,(name,widget) in enumerate((("Grid mode",self.grid_mode),("N X",self.x_count),
+                ("N Y",self.y_count),("Z min (mm)",self.z_min),("Safe Z (mm)",self.z_safe),
+                ("Probe feed (mm/min)",self.probe_feed))):
+            config.addWidget(QLabel(name),0,i)
+            config.addWidget(widget,1,i)
+        layout.addLayout(config)
+        actions=QHBoxLayout()
+        self.margins=QPushButton("Margins from PCB outline")
+        self.margins.setEnabled(outline_bounds is not None)
+        self.margins.clicked.connect(self.load_margins)
+        self.perimeter=QPushButton("Scan margins — preview only")
+        self.perimeter.clicked.connect(self.preview_margins)
+        self.scan_plan=QPushButton("Scan — preview only")
+        self.scan_plan.clicked.connect(self.preview_scan)
+        for button in (self.margins,self.perimeter,self.scan_plan):
+            actions.addWidget(button)
+        layout.addLayout(actions)
         self.generate=QPushButton("Generate / replace grid")
         self.generate.clicked.connect(self.build_grid)
         layout.addWidget(self.generate)
@@ -45,12 +74,24 @@ class AutolevelDialog(QDialog):
         self.evaluate.clicked.connect(self.evaluate_point)
         row.addWidget(self.evaluate)
         layout.addLayout(row)
+        actions=QHBoxLayout()
+        self.map_zero=QPushButton("Zero map at entered XY")
+        self.map_zero.clicked.connect(self.zero_map)
+        self.absolute_map=QPushButton("Use original work Z")
+        self.absolute_map.clicked.connect(self.clear_reference)
+        self.clear_map=QPushButton("Clear measurements")
+        self.clear_map.clicked.connect(self.clear_samples)
+        for button in (self.map_zero,self.absolute_map,self.clear_map):
+            actions.addWidget(button)
+        layout.addLayout(actions)
         self.result=QLabel("No evaluated point.")
         self.result.setWordWrap(True)
         layout.addWidget(self.result)
         close=QPushButton("Close")
         close.clicked.connect(self.reject)
         layout.addWidget(close)
+        self.grid_mode.currentIndexChanged.connect(self.update_mode)
+        self.update_mode()
         self.update_summary()
 
     @staticmethod
@@ -61,9 +102,86 @@ class AutolevelDialog(QDialog):
         spin.setValue(value)
         return spin
 
+    def update_mode(self,*_):
+        counts=self.grid_mode.currentIndex()==1
+        self.bounds[4].setEnabled(not counts)
+        self.x_count.setEnabled(counts)
+        self.y_count.setEnabled(counts)
+
+    def load_margins(self):
+        if self.outline_bounds is None:
+            return
+        a,b,c,d=self.outline_bounds
+        for spin,value in zip(self.bounds,(a,c,b,d)):
+            spin.setValue(value)
+        self.result.setText("PCB outline bounds in work frame loaded; review copper coverage and clamps. Generate grid to apply.")
+
+    def current_plan(self):
+        if self.height_map is None:
+            raise ValueError("Generate grid first")
+        g=self.height_map.grid
+        # Never silently use a previous grid after editing its bounds or density.
+        if g!=self.requested_grid():
+            raise ValueError("Grid parameters changed; generate the new grid first")
+        return ScanPlan(g,self.z_min.value(),self.z_safe.value(),self.probe_feed.value())
+
+    def requested_grid(self):
+        values=[v.value() for v in self.bounds]
+        if self.grid_mode.currentIndex()==1:
+            return plan_grid_counts(*values[:4],self.x_count.value(),self.y_count.value())
+        return plan_grid(*values)
+
+    def preview_margins(self):
+        try:
+            p=self.current_plan()
+            self.result.setText("OFFLINE perimeter at safe Z: "+" → ".join(
+                f"({x:.3f}, {y:.3f}, {z:.3f})" for x,y,z in p.perimeter()))
+        except ValueError as exc:
+            self.result.setText(str(exc))
+
+    def preview_scan(self):
+        try:
+            p=self.current_plan()
+            self.result.setText(f"OFFLINE scan: {p.grid.count} points; XY path {p.nominal_xy_mm():.3f} mm; "
+                f"safe Z {p.z_safe:.3f}, probe limit {p.z_min:.3f}, feed {p.probe_feed:.3f} mm/min. "
+                "No physical clearance verified; no commands sent.")
+        except ValueError as exc:
+            self.result.setText(str(exc))
+
+    def zero_map(self):
+        try:
+            self.current_plan()
+            z=self.height_map.set_zero(self.query_x.value(),self.query_y.value())
+            self.update_summary()
+            self.result.setText(f"Map-only reference Z={z:.3f} mm. G54 unchanged.")
+        except ValueError as exc:
+            self.result.setText(str(exc))
+
+    def clear_reference(self):
+        if self.height_map is not None:
+            self.height_map.clear_zero()
+            self.update_summary()
+
+    def clear_samples(self):
+        if self.height_map is None:
+            return
+        if QMessageBox.question(self,"Clear measurements","Discard all map samples?",
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)!=QMessageBox.StandardButton.Yes:
+            return
+        self.height_map=HeightMap(self.height_map.grid)
+        self.invalid.clear()
+        self.table.blockSignals(True)
+        try:
+            for r,c in self.height_map.grid.scan_indices():
+                self.table.item(r,c).setText("")
+        finally:
+            self.table.blockSignals(False)
+        self.update_summary()
+
     def build_grid(self):
         try:
-            grid=plan_grid(*(v.value() for v in self.bounds))
+            grid=self.requested_grid()
         except ValueError as exc:
             self.result.setText(str(exc))
             return
@@ -106,12 +224,21 @@ class AutolevelDialog(QDialog):
 
     def update_summary(self):
         hm=self.height_map
-        self.evaluate.setEnabled(hm is not None and hm.complete and not self.invalid)
+        ready=hm is not None and hm.complete and not self.invalid
+        self.evaluate.setEnabled(ready)
+        self.map_zero.setEnabled(ready)
+        self.absolute_map.setEnabled(hm is not None and hm.reference is not None)
+        self.clear_map.setEnabled(hm is not None)
+        self.perimeter.setEnabled(hm is not None)
+        self.scan_plan.setEnabled(hm is not None)
         self.result.setText("No evaluated point.")
         if hm is None:
             return
         g=hm.grid
         text=f"{len(g.x)} × {len(g.y)} = {g.count} points | {len(hm.samples)}/{g.count} entered | serpentine scan order"
+        text+=f" | Step X {(g.x[-1]-g.x[0])/(len(g.x)-1):.3f}, Y {(g.y[-1]-g.y[0])/(len(g.y)-1):.3f} mm"
+        if hm.reference is not None:
+            text+=f" | Map reference {hm.reference[2]:.3f} mm"
         if self.invalid:
             text+=f" | {len(self.invalid)} invalid cells"
         stats=hm.stats()
@@ -140,7 +267,8 @@ class AutolevelDialog(QDialog):
             return
         try:
             x,y,z=self.query_x.value(),self.query_y.value(),self.program_z.value()
-            h=self.height_map.interpolate(x,y)
+            self.current_plan()
+            h=self.height_map.correction(x,y)
             corrected=self.height_map.compensated_z(x,y,z)
             self.result.setText(f"Interpolated surface Z={h:.3f} mm; compensated Z={corrected:.3f} mm (offline only).")
         except ValueError as exc:

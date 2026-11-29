@@ -43,3 +43,25 @@ def test_missing_and_invalid_samples():
 def test_invalid_grid_order():
     with pytest.raises(ValueError):
         Grid((0.,0.),(0.,1.))
+
+
+def test_independent_counts_and_scan_geometry():
+    from pcb_studio.domain.autolevel import plan_grid_counts,ScanPlan
+    g=plan_grid_counts(0,20,0,10,5,3)
+    assert g.count==15 and g.x==(0,5,10,15,20) and g.y==(0,5,10)
+    p=ScanPlan(g,-1,2,10)
+    assert p.nominal_xy_mm()==70
+    assert p.perimeter()==((0,0,2),(20,0,2),(20,10,2),(0,10,2),(0,0,2))
+    with pytest.raises(ValueError):
+        ScanPlan(g,2,2,10)
+
+def test_map_reference_is_non_destructive_and_invalidated_on_edit():
+    h=HeightMap(plan_grid(0,10,0,10,10))
+    for r,c,z in ((0,0,0),(0,1,.2),(1,0,-.1),(1,1,.5)):
+        h.set_sample(r,c,z)
+    old=dict(h.samples)
+    assert h.set_zero(5,5)==pytest.approx(.15)
+    assert h.compensated_z(5,5,-.1)==pytest.approx(-.1)
+    assert h.samples==old
+    h.set_sample(0,0,.1)
+    assert h.reference is None

@@ -915,7 +915,8 @@ class StudioWindow(QWidget):
         if self.busy:
             return
         from pcb_studio.presentation.autolevel_dialog import AutolevelDialog
-        AutolevelDialog(self).exec()
+        bounds=self.work_frame.bounds(self.outline_bounds()) if self.project is not None and self.project.outline is not None else None
+        AutolevelDialog(self,outline_bounds=bounds).exec()
 
     def open_grbl_monitor(self):
         if self.busy:

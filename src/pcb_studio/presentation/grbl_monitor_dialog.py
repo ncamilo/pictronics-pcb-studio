@@ -257,6 +257,7 @@ class GrblMonitorDialog(QDialog):
         self.settings=None
         self.capacities=None
         self.last_probe=None
+        self.arm_after_home=False
         self.input_diagnostics=monitor.InputDiagnostics()
         self.coordinate_tracker=monitor.CoordinateTracker()
         outer=QVBoxLayout(self)
@@ -453,6 +454,7 @@ class GrblMonitorDialog(QDialog):
         self.refresh()
 
     def connect_port(self):
+        self.arm_after_home=False
         self.direct_jog.setChecked(False)
         self.last_probe=None
         if self.worker is not None or not self.consent.isChecked() or self.ports.currentData() is None:
@@ -498,6 +500,7 @@ class GrblMonitorDialog(QDialog):
             self.refresh()
 
     def on_controller_notice(self,data):
+        self.arm_after_home=False
         self.direct_jog.setChecked(False)
         self.last_probe=None
         notices,critical,has_status=data
@@ -639,7 +642,8 @@ class GrblMonitorDialog(QDialog):
             "All axes may move. Confirm known functional limit switches, correct homing directions, unobstructed travel, probe removed, "
             "spindle physically off and emergency stop accessible. Stay at the machine. "
             "On timeout or abort, the software attempts Ctrl+X; it cannot guarantee a physical stop. "
-            "Do not rely on USB to stop motion. Start homing now?",
+            "Do not rely on USB to stop motion. Successful homing also arms one-click Jog for this session; "
+            "each axis click can move up to 10 mm. Start homing and arm Jog?",
             QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
         if answer!=QMessageBox.StandardButton.Yes or not self.home_button.isEnabled():
             return
@@ -669,6 +673,7 @@ class GrblMonitorDialog(QDialog):
 
     def on_jog_ready(self,envelope):
         self.jog_envelope=envelope if self.homing_verified else None
+        self.arm_after_home=self.jog_envelope is not None
         self.refresh()
 
     def arm_direct_jog(self,enabled):
@@ -866,6 +871,7 @@ class GrblMonitorDialog(QDialog):
             self.refresh()
 
     def on_failure(self,message):
+        self.arm_after_home=False
         self.direct_jog.setChecked(False)
         self.last_probe=None
         self.error=message
@@ -893,6 +899,7 @@ class GrblMonitorDialog(QDialog):
         self.refresh()
 
     def on_finished(self):
+        self.arm_after_home=False
         self.direct_jog.setChecked(False)
         self.last_probe=None
         worker=self.worker
@@ -955,6 +962,11 @@ class GrblMonitorDialog(QDialog):
                    and stopped(r,self.capacities))
         self.jog_step.setEnabled(jog_ready)
         self.direct_jog.setEnabled(jog_ready)
+        if jog_ready and self.arm_after_home:
+            self.arm_after_home=False
+            self.direct_jog.blockSignals(True)
+            self.direct_jog.setChecked(True)
+            self.direct_jog.blockSignals(False)
         if not jog_ready and not self.jogging and self.direct_jog.isChecked():
             self.direct_jog.blockSignals(True)
             self.direct_jog.setChecked(False)

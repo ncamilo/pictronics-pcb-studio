@@ -3,7 +3,7 @@ No serial transport, motion authorization, extrapolation or G-code generation.
 """
 from dataclasses import dataclass
 from bisect import bisect_right
-from math import ceil,isfinite
+from math import ceil,isfinite,dist
 
 MAX_POINTS=2500
 MIN_SPACING=.1
@@ -51,8 +51,14 @@ def plan_grid(xmin,xmax,ymin,ymax,max_spacing):
     if max(abs(v) for v in (xmin,xmax,ymin,ymax))>10000:
         raise ValueError("Coordinate outside offline planning range")
     nx,ny=ceil((xmax-xmin)/s)+1,ceil((ymax-ymin)/s)+1
-    if nx*ny>MAX_POINTS:
-        raise ValueError("Grid exceeds 2500 points; increase spacing")
+    return plan_grid_counts(xmin,xmax,ymin,ymax,nx,ny)
+
+def plan_grid_counts(xmin,xmax,ymin,ymax,nx,ny):
+    xmin,xmax,ymin,ymax=map(number,(xmin,xmax,ymin,ymax))
+    if xmax<=xmin or ymax<=ymin:
+        raise ValueError("Increasing bounds required")
+    if type(nx) is not int or type(ny) is not int or min(nx,ny)<2 or nx*ny>MAX_POINTS:
+        raise ValueError("Grid requires at least 2 points per axis and at most 2500 total")
     def axis(lo,hi,n):
         return tuple(lo+(hi-lo)*i/(n-1) for i in range(n-1))+(hi,)
     return Grid(axis(xmin,xmax,nx),axis(ymin,ymax,ny))
@@ -66,12 +72,16 @@ class HeightMap:
             raise ValueError("Grid required")
         self.grid=grid
         self.samples={}
+        self.reference=None
 
     def set_sample(self,row,column,height):
         if type(row) is not int or type(column) is not int or not (
                 0<=row<len(self.grid.y) and 0<=column<len(self.grid.x)):
             raise ValueError("Sample outside grid")
         key=(row,column)
+        if height is not None:
+            height=number(height)
+        self.reference=None
         if height is None:
             self.samples.pop(key,None)
         else:
@@ -102,5 +112,41 @@ class HeightMap:
         z01,z11=self.samples[r+1,c],self.samples[r+1,c+1]
         return (1-v)*((1-u)*z00+u*z10)+v*((1-u)*z01+u*z11)
 
+    def set_zero(self,x,y):
+        """Map-only normalization, never an offset write."""
+        value=self.interpolate(x,y)
+        self.reference=(float(x),float(y),value)
+        return value
+
+    def clear_zero(self):
+        self.reference=None
+
+    def correction(self,x,y):
+        return self.interpolate(x,y)-(0. if self.reference is None else self.reference[2])
+
     def compensated_z(self,x,y,programmed_z):
-        return number(programmed_z)+self.interpolate(x,y)
+        return number(programmed_z)+self.correction(x,y)
+
+@dataclass(frozen=True)
+class ScanPlan:
+    """Offline geometry only. Z values are work coordinates, not travel distances."""
+    grid: Grid
+    z_min: float
+    z_safe: float
+    probe_feed: float
+
+    def __post_init__(self):
+        if not isinstance(self.grid,Grid):
+            raise ValueError("Grid required")
+        lo,hi,f=map(number,(self.z_min,self.z_safe,self.probe_feed))
+        if not -10000<=lo<hi<=10000 or not 0<f<=500:
+            raise ValueError("Z min must be below safe Z; positive probe feed <= 500 required")
+    def perimeter(self):
+        a,b=self.grid.x[0],self.grid.x[-1]
+        c,d=self.grid.y[0],self.grid.y[-1]
+        return ((a,c,self.z_safe),(b,c,self.z_safe),(b,d,self.z_safe),
+                (a,d,self.z_safe),(a,c,self.z_safe))
+    def nominal_xy_mm(self):
+        points=self.grid.scan_points()
+        return sum(dist(a,b) for a,b in zip(points,points[1:]))
+
