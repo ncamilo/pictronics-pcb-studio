@@ -19,7 +19,7 @@ from pcb_studio.infrastructure.persistence.performance import system_info
 from pcb_studio.infrastructure.cam.motion_preview import MAX_PREVIEW_EVENTS, estimate_motion_budget
 from pcb_studio.domain.tools import ProcessSettings
 from pcb_studio.domain.depth import DepthSetup
-from pcb_studio.domain.work_frame import WorkFrame
+from pcb_studio.domain.work_frame import WorkFrame, RegistrationSettings
 from pcb_studio.infrastructure.cam.nc_stream import MAX_STREAM_EVENTS, export_stream
 from pcb_studio.infrastructure.cam.arc_study import study_isolation
 from pcb_studio.infrastructure.cam.arc_validation import validate_arc_candidates
@@ -45,11 +45,15 @@ def read_project(path):
     record=json.loads(raw)
     if (record.get("format")!="pictronics-pcb-studio"
             or type(record.get("schema_version")) is not int
-            or record["schema_version"]!=1
+            or record["schema_version"] not in (1,2)
             or record.get("manufacturing_ready") is not False
             or not isinstance(record.get("cam"),dict)):
         raise ValueError("Expected a supported project with saved CAM settings")
     pf.verify_sources(record["name"],record["sources"])
+    if record["schema_version"]==2:
+        RegistrationSettings.from_record(record.get("registration"))
+    elif "registration" in record:
+        raise ValueError("Registration requires project schema 2")
     return record
 
 
@@ -148,6 +152,8 @@ def benchmark(record,*,single_only=False,progress=None,mode=None,nc=False,nc_mem
     def import_once():
         start=perf_counter()
         project=pf.import_sources(name,sources,progress=progress)
+        if record.get("schema_version")==2:
+            RegistrationSettings.from_record(record.get("registration")).for_project(project)
         return project,perf_counter()-start
 
     def cam_once(project,settings):
