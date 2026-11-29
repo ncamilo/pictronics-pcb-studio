@@ -330,3 +330,31 @@ def test_machine_profile_dialog_explicit_offsets(window,app):
     assert not dialog.grab().isNull()
     dialog.close()
     assert window.machine_profile_button.isEnabled()
+
+
+def test_machine_profile_portable_file_and_timing(window,tmp_path):
+    from types import SimpleNamespace as S
+    from pcb_studio.presentation.machine_profile_dialog import MachineProfileDialog
+    from test_machine_profile import snapshot
+    move=S(kind="plunge",end=(0.,0.,-1.),feed_mm_min=30.)
+    sim=S(stages=(S(initial=(0.,0.,3.),moves=(move,),count=1),))
+    dialog=MachineProfileDialog(sim,window)
+    assert not dialog.save_profile.isEnabled() and not dialog.timing.isEnabled()
+    dialog.settings.setPlainText(snapshot())
+    dialog.inspect()
+    assert dialog.save_profile.isEnabled() and dialog.timing.isEnabled()
+    dialog.timing.click()
+    assert "Full stop at every segment model" in dialog.result.toPlainText()
+    path=tmp_path/"machine.pcbstudio-machine.json"
+    assert dialog.save_to(path)
+    dialog.coordinates[1][0].setValue(-100)
+    dialog.confirm.setChecked(True)
+    dialog.name.setText("Changed")
+    assert dialog.load_from(path)
+    assert dialog.profile.name=="FoxAlien Masuter Pro"
+    assert not dialog.confirm.isChecked()
+    assert all(field.value()==0 for fields in dialog.coordinates for field in fields)
+    path.write_text("invalid")
+    assert not dialog.load_from(path)
+    assert dialog.profile.name=="FoxAlien Masuter Pro"
+    dialog.close()
