@@ -34,7 +34,7 @@ class AutolevelDialog(QDialog):
         for spin in (self.x_count,self.y_count):
             spin.setRange(2,1000)
             spin.setValue(5)
-        self.z_min=self.field(-1,-10000,10000)
+        self.z_min=self.field(-2,-10000,10000)
         self.z_safe=self.field(1,-10000,10000)
         self.probe_feed=self.field(10,.1,500)
         for i,(name,widget) in enumerate((("Grid mode",self.grid_mode),("N X",self.x_count),
@@ -43,6 +43,20 @@ class AutolevelDialog(QDialog):
             config.addWidget(QLabel(name),0,i)
             config.addWidget(widget,1,i)
         layout.addLayout(config)
+        travel=QGridLayout()
+        self.start_corner=QComboBox()
+        for label,key in (("X min / Y min","min-min"),("X max / Y min","max-min"),
+                          ("X min / Y max","min-max"),("X max / Y max","max-max")):
+            self.start_corner.addItem(label,key)
+        self.xy_feed=self.field(1000,.1,10000)
+        self.retract_feed=self.field(300,.1,10000)
+        self.first_point=QLabel("Generate a grid to show exact first XY.")
+        for i,(label,widget) in enumerate((("Start at",self.start_corner),
+                ("XY travel (mm/min)",self.xy_feed),("Z retract (mm/min)",self.retract_feed))):
+            travel.addWidget(QLabel(label),0,i)
+            travel.addWidget(widget,1,i)
+        travel.addWidget(self.first_point,2,0,1,3)
+        layout.addLayout(travel)
         actions=QHBoxLayout()
         self.margins=QPushButton("Margins from PCB outline")
         self.margins.setEnabled(outline_bounds is not None)
@@ -91,6 +105,7 @@ class AutolevelDialog(QDialog):
         close.clicked.connect(self.reject)
         layout.addWidget(close)
         self.grid_mode.currentIndexChanged.connect(self.update_mode)
+        self.start_corner.currentIndexChanged.connect(self.update_scan_order)
         self.update_mode()
         self.update_summary()
 
@@ -123,7 +138,20 @@ class AutolevelDialog(QDialog):
         # Never silently use a previous grid after editing its bounds or density.
         if g!=self.requested_grid():
             raise ValueError("Grid parameters changed; generate the new grid first")
-        return ScanPlan(g,self.z_min.value(),self.z_safe.value(),self.probe_feed.value())
+        return ScanPlan(g,self.z_min.value(),self.z_safe.value(),self.probe_feed.value(),
+                        self.xy_feed.value(),self.retract_feed.value(),self.start_corner.currentData())
+
+    def update_scan_order(self,*_):
+        try:
+            plan=self.current_plan()
+        except ValueError as exc:
+            self.first_point.setText(str(exc))
+            return
+        x,y=plan.first_xy
+        self.first_point.setText(f"First contact XY: ({x:.3f}, {y:.3f}) mm in work coordinates")
+        for order,(r,c) in enumerate(plan.scan_indices(),1):
+            self.table.item(r,c).setToolTip(f"Planned scan point {order}: X={plan.grid.x[c]:.3f}, Y={plan.grid.y[r]:.3f}")
+        self.result.setText("Scan order updated; measurements unchanged.")
 
     def requested_grid(self):
         values=[v.value() for v in self.bounds]
@@ -143,7 +171,10 @@ class AutolevelDialog(QDialog):
         try:
             p=self.current_plan()
             self.result.setText(f"OFFLINE scan: {p.grid.count} points; XY path {p.nominal_xy_mm():.3f} mm; "
-                f"safe Z {p.z_safe:.3f}, probe limit {p.z_min:.3f}, feed {p.probe_feed:.3f} mm/min. "
+                f"first XY {p.first_xy}; safe Z {p.z_safe:.3f}, probe limit {p.z_min:.3f}, "
+                f"max descent {p.max_probe_travel:.3f} mm; XY / retract / probe feeds "
+                f"{p.xy_feed:g} / {p.retract_feed:g} / {p.probe_feed:g} mm/min. "
+                f"Full-depth constant-speed budget {p.full_depth_seconds()/60:.2f} min (excluding positioning and overhead). "
                 "No physical clearance verified; no commands sent.")
         except ValueError as exc:
             self.result.setText(str(exc))
@@ -208,6 +239,7 @@ class AutolevelDialog(QDialog):
         self.query_x.setValue(grid.x[0])
         self.query_y.setValue(grid.y[0])
         self.update_summary()
+        self.update_scan_order()
 
     def sample_changed(self,r,c):
         if self.height_map is None:

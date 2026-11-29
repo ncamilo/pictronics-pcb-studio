@@ -65,3 +65,29 @@ def test_map_reference_is_non_destructive_and_invalidated_on_edit():
     assert h.samples==old
     h.set_sample(0,0,.1)
     assert h.reference is None
+
+
+@pytest.mark.parametrize("corner,first",[
+    ("min-min",(4,7)),("max-min",(14,7)),("min-max",(4,17)),("max-max",(14,17))])
+def test_scan_start_corner_and_unchanged_grid(corner,first):
+    from pcb_studio.domain.autolevel import ScanPlan
+    g=plan_grid(4,14,7,17,5)
+    p=ScanPlan(g,-2,1,10,1000,300,corner)
+    assert p.first_xy==first
+    assert p.perimeter()[0]==(*first,1)
+    assert len(set(p.scan_points()))==g.count
+    assert set(p.scan_points())==set(g.scan_points())
+    assert p.max_probe_travel==3
+    assert p.nominal_xy_mm()==40
+    assert p.full_depth_seconds()==pytest.approx(169.8)
+
+def test_scan_machine_preflight_checks_z_window_and_rates():
+    from pcb_studio.domain.autolevel import ScanPlan
+    from pcb_studio.infrastructure.cnc.grbl_jog import envelope_from_home
+    from test_grbl_jog import SETTINGS,HOME
+    e=envelope_from_home(SETTINGS,HOME)
+    g=plan_grid(0,10,0,10,5)
+    assert not ScanPlan(g,-2,1,10).check_machine(e,(-377.,-377.,-40.))
+    assert any("Z" in v for v in ScanPlan(g,-2,1,10).check_machine(e,(-377.,-377.,-47.293)))
+    assert "XY feed exceeds axis rate" in ScanPlan(g,-2,1,10,2500,300).check_machine(e,(-377.,-377.,-40.))
+    assert "Z feed exceeds axis rate" in ScanPlan(g,-2,1,10,1000,600).check_machine(e,(-377.,-377.,-40.))

@@ -134,19 +134,79 @@ class ScanPlan:
     z_min: float
     z_safe: float
     probe_feed: float
+    xy_feed: float=1000.
+    retract_feed: float=300.
+    start_corner: str="min-min"
 
     def __post_init__(self):
         if not isinstance(self.grid,Grid):
             raise ValueError("Grid required")
-        lo,hi,f=map(number,(self.z_min,self.z_safe,self.probe_feed))
+        lo,hi,f,xy,up=map(number,(self.z_min,self.z_safe,self.probe_feed,self.xy_feed,self.retract_feed))
         if not -10000<=lo<hi<=10000 or not 0<f<=500:
             raise ValueError("Z min must be below safe Z; positive probe feed <= 500 required")
+        if not 0<xy<=10000 or not 0<up<=10000:
+            raise ValueError("Positive finite travel feeds required")
+        if self.start_corner not in ("min-min","max-min","min-max","max-max"):
+            raise ValueError("Select one of the four exact grid corners")
+
+    def scan_indices(self):
+        """Start at the selected corner, keeping table indices unchanged."""
+        reverse_x=self.start_corner.startswith("max")
+        reverse_y=self.start_corner.endswith("max")
+        for r,c in self.grid.scan_indices():
+            yield (len(self.grid.y)-1-r if reverse_y else r,
+                   len(self.grid.x)-1-c if reverse_x else c)
+
+    def scan_points(self):
+        return tuple((self.grid.x[c],self.grid.y[r]) for r,c in self.scan_indices())
+
+    @property
+    def first_xy(self):
+        return self.scan_points()[0]
+
+    @property
+    def max_probe_travel(self):
+        return self.z_safe-self.z_min
+
     def perimeter(self):
         a,b=self.grid.x[0],self.grid.x[-1]
         c,d=self.grid.y[0],self.grid.y[-1]
-        return ((a,c,self.z_safe),(b,c,self.z_safe),(b,d,self.z_safe),
-                (a,d,self.z_safe),(a,c,self.z_safe))
+        corners=((a,c),(b,c),(b,d),(a,d))
+        i=corners.index(self.first_xy)
+        ordered=corners[i:]+corners[:i]+(corners[i],)
+        return tuple((x,y,self.z_safe) for x,y in ordered)
+
     def nominal_xy_mm(self):
-        points=self.grid.scan_points()
+        points=self.scan_points()
         return sum(dist(a,b) for a,b in zip(points,points[1:]))
+
+    def full_depth_seconds(self):
+        """Constant-speed budget if every probe traversed the full depth and returned.
+        Excludes initial positioning, acceleration, communication, early contact and faults.
+        Not a runtime guarantee.
+        """
+        return 60*(self.nominal_xy_mm()/self.xy_feed+
+                   self.grid.count*self.max_probe_travel*(1/self.probe_feed+1/self.retract_feed))
+
+    def check_machine(self,envelope,wco):
+        """Pure preflight against explicit nominal machine bounds and axis rates.
+        WCO must come from a verified work offset in a future live session.
+        Does not certify clamp clearance or authorize movement.
+        """
+        from pcb_studio.domain.machine_profile import check_work_bounds
+        bounds=(self.grid.x[0],self.grid.y[0],self.z_min,
+                self.grid.x[-1],self.grid.y[-1],self.z_safe)
+        report=check_work_bounds(envelope,bounds,wco,stage="Autolevel",face="current")
+        failures=list(report.violations)
+        for axis,lo,hi,mn,mx in zip("XYZ",report.machine_bounds[:3],report.machine_bounds[3:],
+                                  envelope.minimum_machine_xyz,envelope.maximum_machine_xyz):
+            if lo<mn+1 or hi>mx-1:
+                failures.append(f"{axis} violates nominal 1 mm motion margin")
+        x,y,z=envelope.profile.max_rates_mm_min
+        if self.xy_feed>min(x,y):
+            failures.append("XY feed exceeds axis rate")
+        if max(self.probe_feed,self.retract_feed)>z:
+            failures.append("Z feed exceeds axis rate")
+        return tuple(failures)
+
 
