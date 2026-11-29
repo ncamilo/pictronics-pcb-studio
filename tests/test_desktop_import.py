@@ -81,3 +81,15 @@ def test_dialog_roles(app):
     assert dialog.selection()["top"]==""
     assert len(dialog.selection()["drills"])==1
     dialog.close()
+
+
+def test_import_error_reports_original_role_and_filename(window,tmp_path):
+    assert load(window)
+    old=window.project
+    broken=tmp_path/"different-board-Edge_Cuts.gbr"
+    broken.write_text("%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\n"
+                      "X0Y0D02*\nX10000000Y0D01*\nM02*\n")
+    assert not load(window,outline=str(broken))
+    assert window.project is old
+    assert "outline [different-board-Edge_Cuts.gbr]" in window.message.text()
+    assert "closed and simple" in window.message.text()

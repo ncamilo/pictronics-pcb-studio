@@ -35,7 +35,8 @@ def _known_kicad_absolute_warning(path, warning):
             and commands[commands.index("%")+1:commands.index("%")+3] == ["G90", "G05"]
             and not any(line.startswith("G91") for line in commands)
             and commands[-1] == "M30"
-            and any(line.startswith("; #@! TF.FileFunction,Plated,") for line in lines))
+            and any(line.startswith(("; #@! TF.FileFunction,Plated,",
+                                     "; #@! TF.FileFunction,NonPlated,")) for line in lines))
 
 
 def _load(file_type, path):
@@ -46,7 +47,8 @@ def _load(file_type, path):
         remaining = [w for w in caught if not (
             file_type is ExcellonFile and _known_kicad_absolute_warning(path, w))]
         if remaining:
-            raise PCBImportError("Parser warning: " + str(remaining[0].message))
+            raise PCBImportError("Parser warning: " + str(remaining[0].message) +
+                                 (f" ({len(remaining)} warnings total)" if len(remaining)>1 else ""))
         if not layer.objects:
             raise PCBImportError("No graphic objects")
         return layer
@@ -87,7 +89,7 @@ def _point(obj, x, y):
 def _solid_aperture(obj, allowed):
     aperture = obj.aperture
     if _name(aperture) not in allowed or getattr(aperture, "hole_dia", None):
-        raise PCBImportError("Unsupported aperture or aperture hole")
+        raise PCBImportError(f"Unsupported aperture or aperture hole: {_name(aperture)}")
     return aperture
 
 
@@ -151,8 +153,8 @@ def _flash_geometry(obj, cache=None):
         if unsupported:
             raise PCBImportError(f"Unsupported aperture macro {aperture.macro.name}: "
                                  + ", ".join(unsupported))
-    elif kind not in {"CircleAperture", "RectangleAperture", "ObroundAperture"}:
-        raise PCBImportError("Unsupported flash aperture")
+    elif kind not in {"CircleAperture", "RectangleAperture", "ObroundAperture", "PolygonAperture"}:
+        raise PCBImportError(f"Unsupported flash aperture: {kind}")
     # Ask the aperture for a DARK stamp, regardless of the object's polarity.
     # Clear primitive exposure is local transparency, not a layer erase.
     x, y = _point(obj, "x", "y")

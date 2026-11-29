@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Literal
 
 from pcb_studio.domain.pcb import PCBProject
-from pcb_studio.ports.pcb_import import PCBImporter
+from pcb_studio.ports.pcb_import import PCBImporter, PCBImportError
 
 
 def import_project(importer: PCBImporter, name: str, *,
@@ -25,18 +25,22 @@ def import_project(importer: PCBImporter, name: str, *,
             progress(f"Importing {done+1}/{total} {role}: {source_label(path)}")
         done+=1
 
+    def load(path,role,operation):
+        report(path,role)
+        try:
+            return operation()
+        except PCBImportError as exc:
+            raise PCBImportError(f"{role} [{source_label(path)}]: {exc}") from exc
+
     copper=[]
     for path,side in copper_files:
-        report(path,f"{side} copper")
-        copper.append(importer.copper(path,side))
+        copper.append(load(path,f"{side} copper",lambda:importer.copper(path,side)))
     drills=[]
     for path in drill_files:
-        report(path,"drill")
-        drills.append(importer.drills(path))
+        drills.append(load(path,"drill",lambda:importer.drills(path)))
     outline=None
     if outline_file is not None:
-        report(outline_file,"outline")
-        outline=importer.outline(outline_file)
+        outline=load(outline_file,"outline",lambda:importer.outline(outline_file))
     if progress:
         progress(f"Imported {done}/{total} layers; validating project")
     copper,drills=tuple(copper),tuple(drills)

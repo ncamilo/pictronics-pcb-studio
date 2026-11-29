@@ -381,3 +381,25 @@ def test_flash_cache_reuses_shape_and_preserves_polarity(tmp_path,monkeypatch):
     for a,b in zip(actual,expected):
         assert a.symmetric_difference(b).area<1e-10
     assert actual[1].bounds==pytest.approx((13,-6,17,-4))
+
+
+@pytest.mark.parametrize("hole",[0,1])
+def test_regular_polygon_flash(tmp_path,hole):
+    # Regular hexagon inscribed in a diameter-4 mm circle.
+    modifiers="4X6X0"+("X1" if hole else "")
+    p=gerber(tmp_path,f"%ADD10P,{modifiers}*%\nD10*\nX10000000Y20000000D03*")
+    layer=GerbonaraImporter().copper(p,"top")
+    shape=Polygon(layer.polygons[0].exterior,layer.polygons[0].holes)
+    assert shape.area==pytest.approx(6*math.sqrt(3)-hole*math.pi/4,rel=2e-4)
+    assert (shape.centroid.x,shape.centroid.y)==pytest.approx((10,20))
+    assert len(shape.interiors)==hole
+
+
+def test_nonempty_kicad_npth_absolute_mode(tmp_path):
+    p=tmp_path/"mounting.drl"
+    p.write_text("M48\n; #@! TF.FileFunction,NonPlated,1,2,NPTH\nFMAT,2\nMETRIC\n"
+                 "T1C3.200\n%\nG90\nG05\nT1\nX4.1Y-3.5\nM30\n",encoding="ascii")
+    layer=GerbonaraImporter().drills(p)
+    assert len(layer.drills)==1
+    assert layer.drills[0].center==(4.1,-3.5)
+    assert layer.drills[0].diameter_mm==pytest.approx(3.2)
