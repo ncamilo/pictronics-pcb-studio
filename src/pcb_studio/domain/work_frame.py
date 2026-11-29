@@ -97,7 +97,8 @@ def plan_double_side_registration(board_bounds,stock_bounds,mirror,*,pin_diamete
     needed=pin_diameter_mm+2*clearance_mm
     k=0 if mirror=="x" else 1
     j=1-k
-    if b[j]-s[j]<needed or s[j+2]-b[j+2]<needed:
+    if (s[k+2]-s[k]<needed or b[j]-s[j]<needed
+            or s[j+2]-b[j+2]<needed):
         raise ValueError("Insufficient stock margin for two registration pins")
     axis=s[k]+(s[k+2]-s[k])/2
     pins=[]
