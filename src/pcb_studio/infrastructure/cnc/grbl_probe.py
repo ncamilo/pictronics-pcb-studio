@@ -27,6 +27,10 @@ class ProbeResult:
     thickness_mm: float
     g54_before: tuple[float,float,float]
 
+    @property
+    def method(self):
+        return "Direct PCB contact" if self.thickness_mm==0 else "Touch plate"
+
 @dataclass(frozen=True)
 class NoContact:
     reading: object

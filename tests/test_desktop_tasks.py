@@ -588,6 +588,12 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         wait_until(lambda:not dialog.probing)
         assert "surface MPos Z=-4.550" in dialog.probe_status.text()
         assert "G54 unchanged" in dialog.probe_status.text()
+        assert dialog.apply_probe_button.isEnabled()
+        dialog.probe_method.setCurrentIndex(1)
+        assert dialog.probe_thickness.value()==0 and not dialog.probe_thickness.isEnabled()
+        assert not dialog.apply_probe_button.isEnabled()
+        dialog.probe_method.setCurrentIndex(0)
+        assert dialog.probe_thickness.value()==1.5
         assert [x[0] for x in calls]==["home","jog","zero","probe"]
     finally:
         dialog.disconnect_port()

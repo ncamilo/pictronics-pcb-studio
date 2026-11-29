@@ -37,7 +37,7 @@ def offsets(rows):
         raise ValueError("G92 and tool length offset must both be zero; no automatic clearing")
     return coords("G54",3),values
 
-def set_work_zero(session,envelope,axes,expected_position,*,authorized):
+def set_work_zero(session,envelope,axes,expected_position,*,authorized,probe_result=None):
     if authorized is not True or session.port is None or axes not in AXES:
         raise ValueError("Explicit authorized G54 zero operation required")
     if parse_grbl_settings(session.settings)!=envelope.profile or dict(envelope.profile.settings).get(13)!=0:
@@ -57,8 +57,26 @@ def set_work_zero(session,envelope,axes,expected_position,*,authorized):
         raise ValueError("Position outside nominal envelope")
     if reading.status.wco is not None and not close_enough(reading.status.wco,old,TOL):
         raise ValueError("Reported WCO differs from G54")
-    expected=tuple(pos[i] if a in axes else old[i] for i,a in enumerate("XYZ"))
-    command=("G10 L20 P1 "+" ".join(a+"0" for a in axes)+"\n").encode("ascii")
+    if probe_result is None:
+        expected=tuple(pos[i] if a in axes else old[i] for i,a in enumerate("XYZ"))
+        command=("G10 L20 P1 "+" ".join(a+"0" for a in axes)+"\n").encode("ascii")
+    else:
+        from pcb_studio.infrastructure.cnc.grbl_probe import ProbeResult,parse_contact
+        if axes!="Z" or not isinstance(probe_result,ProbeResult):
+            raise ValueError("Successful probe result required")
+        if not close_enough(pos,probe_result.reading.status.mpos,.001) or not close_enough(old,probe_result.g54_before,TOL):
+            raise ValueError("Probe result stale: position or G54 changed")
+        if not close_enough(parse_contact("[PRB:"+old_rows.get("PRB","")+"]"),probe_result.contact,TOL):
+            raise ValueError("Probe readback changed; measure again")
+        thickness=probe_result.thickness_mm
+        surface=probe_result.surface_z
+        if (not isfinite(thickness) or not 0<=thickness<=25 or not isfinite(surface)
+            or abs(surface-(probe_result.contact[2]-thickness))>TOL
+            or not envelope.minimum_machine_xyz[2]<=surface<=envelope.maximum_machine_xyz[2]):
+            raise ValueError("Invalid compensated surface")
+        target_z=float(f"{surface:.3f}")
+        expected=(old[0],old[1],target_z)
+        command=f"G10 L2 P1 Z{target_z:.3f}\n".encode("ascii")
     try:
         session.log("TX: "+command.decode().strip()+" (persistent G54 update; no motion)")
         if session.port.write(command)!=len(command):
@@ -82,3 +100,11 @@ def set_work_zero(session,envelope,axes,expected_position,*,authorized):
         session.log("G54 outcome uncertain. Read parameters before another operation; no automatic retry.")
         session.close()
         raise
+
+
+def apply_probe_zero(session,envelope,result,*,authorized):
+    from pcb_studio.infrastructure.cnc.grbl_probe import ProbeResult
+    if not isinstance(result,ProbeResult):
+        raise ValueError("Successful probe result required")
+    return set_work_zero(session,envelope,"Z",result.reading.status.mpos,
+                         authorized=authorized,probe_result=result)
