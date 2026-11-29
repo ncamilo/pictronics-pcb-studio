@@ -1,0 +1,89 @@
+"""Fake serial tests for bounded contact, readback and retract."""
+import pytest
+from pcb_studio.infrastructure.cnc.grbl_probe import plan_probe,supervised_probe,parse_contact
+from pcb_studio.infrastructure.cnc.grbl_jog import envelope_from_home
+from pcb_studio.infrastructure.cnc.grbl_monitor import QuerySession
+from test_grbl_jog import SETTINGS,HOME,MODAL
+from test_grbl_inspector import FakePort
+
+START=(-377.,-377.,-10.)
+IDLE=b"<Idle|MPos:-377,-377,-10|Bf:35,254|FS:0,0>\n"
+TOUCH=b"<Idle|MPos:-377,-377,-10.5|Bf:35,254|FS:0,0|Pn:P>\n"
+RUN=b"<Run|MPos:-377,-377,-10.25|Bf:34,254|FS:30,0>\n"
+PRB=b"[PRB:-377,-377,-10.5:1]\n"
+CMD=b"G38.2 G90 G21 Z-1.000 F10\n"
+BACK=b"G53 G90 G21 G1 Z-10.000 F30\n"
+
+def report(prb=b"[PRB:0,0,0:0]\n"):
+    return (b"[G54:-377,-377,-10]\n"+b"".join(f"[G{i}:0,0,0]\n".encode() for i in range(55,60))
+            +b"[G92:0,0,0]\n[TLO:0]\n"+prb+b"ok\n")
+
+def setup(*,reply=PRB+b"ok\n",pre=IDLE,touch=TOUCH,back=IDLE,after=PRB):
+    rows=[(b"?",IDLE),(b"?",IDLE),(b"$G\n",MODAL),(b"?",IDLE),
+          (b"?",IDLE),(b"$#\n",report()),(b"?",IDLE),(b"?",pre),(CMD,reply)]
+    if reply==PRB+b"ok\n":
+        rows.extend([(b"?",touch)])
+        if touch==TOUCH:
+            rows.extend([(BACK,b"ok\n"),(b"?",RUN),(b"?",back)])
+            if back==IDLE:
+                rows.extend([(b"?",IDLE),(b"$#\n",report(after)),(b"?",IDLE),(b"?",IDLE)])
+    p=FakePort(rows)
+    s=QuerySession("COM5",opener=lambda _:p,clock=lambda:p.time,settle=lambda _:None)
+    s.open()
+    s.settings=SETTINGS
+    s.capacities=(35,254)
+    e=envelope_from_home(SETTINGS,HOME)
+    return p,s,e,plan_probe(e,START,1.,1.5)
+
+def test_probe_contact_and_return_no_offset_write():
+    p,s,e,v=setup()
+    r=supervised_probe(s,e,v,authorized=True,abort_requested=lambda:False)
+    assert r.contact==(-377.,-377.,-10.5)
+    assert r.surface_z==-12. and r.reading.status.mpos==START
+    assert r.g54_before==(-377.,-377.,-10.)
+    assert [x for x in p.sent if x.startswith(b"G")]==[CMD,BACK]
+    s.close()
+
+@pytest.mark.parametrize("distance,thickness",[(2,1),(0,0),(1,-1),(1,float("nan"))])
+def test_invalid_plan(distance,thickness):
+    e=envelope_from_home(SETTINGS,HOME)
+    with pytest.raises(ValueError):
+        plan_probe(e,START,distance,thickness)
+
+def test_active_input_blocks_probe():
+    p,s,e,v=setup(pre=IDLE.replace(b">",b"|Pn:P>"))
+    with pytest.raises(ValueError,match="active"):
+        supervised_probe(s,e,v,authorized=True,abort_requested=lambda:False)
+    assert CMD not in p.sent
+    s.close()
+
+@pytest.mark.parametrize("reply",[b"ALARM:5\n",b"ok\n",b"[PRB:0,0,0:0]\nok\n",b""])
+def test_no_contact_never_retracts_or_writes_offsets(reply):
+    p,s,e,v=setup(reply=reply)
+    p.replies.append((b"\x18",b""))
+    with pytest.raises((ValueError,TimeoutError)):
+        supervised_probe(s,e,v,authorized=True,abort_requested=lambda:False)
+    assert p.closed and BACK not in p.sent and p.sent[-1]==b"\x18"
+
+def test_probe_readback_mismatch_invalidates():
+    p,s,e,v=setup(after=b"[PRB:-377,-377,-10.4:1]\n")
+    # Failure happens before the final poll, so replace that unused reply.
+    p.replies.pop()
+    p.replies.append((b"\x18",b""))
+    with pytest.raises(ValueError,match="readback"):
+        supervised_probe(s,e,v,authorized=True,abort_requested=lambda:False)
+    assert p.closed
+
+def test_cancel_during_probe():
+    p,s,e,v=setup(reply=b"")
+    p.replies.append((b"\x18",b""))
+    with pytest.raises(ValueError,match="cancelled"):
+        supervised_probe(s,e,v,authorized=True,abort_requested=lambda:CMD in p.sent)
+    assert p.closed and BACK not in p.sent
+
+def test_no_authorization():
+    p,s,e,v=setup()
+    with pytest.raises(ValueError,match="authorization"):
+        supervised_probe(s,e,v,authorized=False,abort_requested=lambda:False)
+    assert p.sent==[b"?"]
+    s.close()

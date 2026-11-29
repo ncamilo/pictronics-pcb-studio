@@ -5,7 +5,7 @@ from time import monotonic
 from PySide6.QtCore import QThread,Signal
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QGridLayout,QLabel,
     QPushButton,QComboBox,QCheckBox,QPlainTextEdit,QLineEdit,QMessageBox,
-    QWidget,QScrollArea,QFrame)
+    QWidget,QScrollArea,QFrame,QDoubleSpinBox)
 from pcb_studio.infrastructure.cnc import grbl_monitor as monitor
 from pcb_studio.infrastructure.cnc import grbl_inspector as inspector
 
@@ -20,6 +20,7 @@ class MonitorWorker(QThread):
     jog_ready=Signal(object)
     jogged=Signal(object)
     zeroed=Signal(object)
+    probed=Signal(object)
 
     def __init__(self,device,parent=None,*,factory=monitor.QuerySession):
         super().__init__(parent)
@@ -28,6 +29,7 @@ class MonitorWorker(QThread):
         self.commands=Queue(maxsize=1)
         self.home_abort=Event()
         self.jog_abort=Event()
+        self.probe_abort=Event()
 
     def request(self,command):
         if command not in monitor.QUERIES or self.stop_requested.is_set():
@@ -63,6 +65,16 @@ class MonitorWorker(QThread):
             return False
         try:
             self.commands.put_nowait(("set_work_zero",axes,position))
+            return True
+        except Full:
+            return False
+
+    def request_probe(self,plan):
+        if self.stop_requested.is_set():
+            return False
+        self.probe_abort.clear()
+        try:
+            self.commands.put_nowait(("supervised_probe",plan))
             return True
         except Full:
             return False
@@ -117,6 +129,12 @@ class MonitorWorker(QThread):
                         raise ValueError("Work zero requires a verified home in this connection")
                     from pcb_studio.infrastructure.cnc.grbl_work_zero import set_work_zero
                     self.zeroed.emit(set_work_zero(session,envelope,command[1],command[2],authorized=True))
+                elif isinstance(command,tuple) and command[0]=="supervised_probe":
+                    if envelope is None:
+                        raise ValueError("Probe requires verified home in this connection")
+                    from pcb_studio.infrastructure.cnc.grbl_probe import supervised_probe
+                    self.probed.emit(supervised_probe(session,envelope,command[1],authorized=True,
+                        abort_requested=lambda:self.probe_abort.is_set() or self.stop_requested.is_set()))
                 else:
                     session.query(command)
                     if session.latest.status.state!="Idle":
@@ -144,6 +162,7 @@ class GrblMonitorDialog(QDialog):
         self.homing=False
         self.jogging=False
         self.zero_pending=False
+        self.probing=False
         self.jog_envelope=None
         self.homing_verified=False
         self.last_reading=None
@@ -164,7 +183,7 @@ class GrblMonitorDialog(QDialog):
         outer.addWidget(scroll,3)
         note=QLabel("Physical USB queries only. Opening the port may reset some controllers. "
                     "Stop the machine, switch off spindle and close other senders before connecting. "
-                    "Queries and explicitly supervised Homing / incremental Jog only. Explicit G54 zero updates only; no unlock, firmware settings writes or G-code streaming.")
+                    "Queries and explicitly supervised Homing / incremental Jog only. Explicit G54 updates and bounded Z probe; no unlock, firmware settings writes or G-code streaming.")
         note.setWordWrap(True)
         layout.addWidget(note)
         row=QHBoxLayout()
@@ -259,6 +278,25 @@ class GrblMonitorDialog(QDialog):
         self.zero_status=QLabel("G54 zero locked until verified homing.")
         self.zero_status.setWordWrap(True)
         layout.addWidget(self.zero_status)
+        probe_row=QHBoxLayout()
+        self.probe_distance=QComboBox()
+        for distance in (.1,.5,1.):
+            self.probe_distance.addItem(f"{distance:g} mm",distance)
+        self.probe_thickness=QDoubleSpinBox()
+        self.probe_thickness.setRange(0,25)
+        self.probe_thickness.setDecimals(3)
+        self.probe_thickness.setSuffix(" mm")
+        self.probe_start=QPushButton("Probe Z — measure only")
+        self.probe_start.clicked.connect(self.start_probe)
+        self.probe_cancel=QPushButton("Abort probe")
+        self.probe_cancel.clicked.connect(self.cancel_probe)
+        for widget in (QLabel("Max travel"),self.probe_distance,QLabel("Plate thickness"),
+                       self.probe_thickness,self.probe_start,self.probe_cancel):
+            probe_row.addWidget(widget)
+        layout.addLayout(probe_row)
+        self.probe_status=QLabel("Probe locked until P input is observed and released in this session.")
+        self.probe_status.setWordWrap(True)
+        layout.addWidget(self.probe_status)
         self.refresh_inputs()
         self.capacity_label=QLabel("Reported capacities: unknown (send $I)")
         layout.addWidget(self.capacity_label)
@@ -306,6 +344,7 @@ class GrblMonitorDialog(QDialog):
         self.coordinate_hint.setText("Coordinates not yet reported.")
         self.home_status.setText("Machine reference not established by this session")
         self.zero_status.setText("G54 zero locked until verified homing.")
+        self.probe_status.setText("Probe locked until P input is observed and released in this session.")
         self.input_diagnostics.reset()
         self.refresh_inputs()
         self.capacity_label.setText("Reported capacities: unknown (send $I)")
@@ -322,6 +361,7 @@ class GrblMonitorDialog(QDialog):
         self.worker.jog_ready.connect(self.on_jog_ready)
         self.worker.jogged.connect(self.on_jogged)
         self.worker.zeroed.connect(self.on_zeroed)
+        self.worker.probed.connect(self.on_probed)
         self.worker.finished.connect(self.on_finished)
         self.refresh()
         self.worker.start()
@@ -489,13 +529,50 @@ class GrblMonitorDialog(QDialog):
         self.coordinate_tracker.wco=result.g54
         self.show_reading(result.reading)
 
+    def start_probe(self):
+        if not self.probe_start.isEnabled():
+            return
+        from pcb_studio.infrastructure.cnc.grbl_probe import plan_probe
+        try:
+            plan=plan_probe(self.jog_envelope,self.last_reading.status.mpos,
+                            self.probe_distance.currentData(),self.probe_thickness.value())
+        except ValueError as exc:
+            self.probe_status.setText(str(exc))
+            return
+        answer=QMessageBox.warning(self,"Confirm physical Z probe",
+            f"Z will descend at 10 mm/min, at most {plan.start[2]-plan.target[2]:.3f} mm, "
+            f"then return to start only after verified contact. Plate thickness {plan.thickness_mm:.3f} mm. "
+            "Confirm actual tool-to-plate clearance, plate secured, measured thickness, spindle physically "
+            "off, no hands in motion area and emergency stop accessible. No G54 write. Proceed?",
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes or not self.probe_start.isEnabled():
+            return
+        if not self.worker.request_probe(plan):
+            self.probe_status.setText("Queue busy; probe not sent.")
+            return
+        self.probing=True
+        self.probe_status.setText("Probing / verifying contact / retracting. No G54 write.")
+        self.refresh()
+
+    def cancel_probe(self):
+        if self.probing and self.worker is not None:
+            self.worker.probe_abort.set()
+            self.probe_status.setText("Abort requested — physical stop not confirmed.")
+            self.probe_cancel.setEnabled(False)
+
+    def on_probed(self,result):
+        self.probing=False
+        self.show_reading(result.reading)
+        self.probe_status.setText(f"Contact MPos Z={result.contact[2]:.3f} mm; plate {result.thickness_mm:.3f} mm; "
+                                  f"surface MPos Z={result.surface_z:.3f} mm. Returned to start. G54 unchanged.")
+
     def send_query(self):
-        if self.online and not self.homing and not self.jogging and not self.zero_pending and self.worker is not None:
+        if self.online and not self.homing and not self.jogging and not self.zero_pending and not self.probing and self.worker is not None:
             if not self.worker.request(self.command.currentText()):
                 self.console.appendPlainText("Query queue busy")
 
     def disconnect_port(self):
-        if self.homing or self.jogging or self.zero_pending:
+        if self.homing or self.jogging or self.zero_pending or self.probing:
             return
         if self.worker is not None:
             self.online=False
@@ -512,6 +589,7 @@ class GrblMonitorDialog(QDialog):
     def on_failure(self,message):
         self.error=message
         self.zero_status.setText("Session failed; verify stored G54 before reuse.")
+        self.probe_status.setText("No verified probe result after session failure.")
         self.coordinate_tracker.reset()
         self.coordinate_hint.setText("Coordinates unavailable after session failure.")
         for label in self.values.values():
@@ -520,6 +598,7 @@ class GrblMonitorDialog(QDialog):
         self.homing=False
         self.jogging=False
         self.zero_pending=False
+        self.probing=False
         self.jog_envelope=None
         self.homing_verified=False
         self.home_status.setText("Reference not established / session failed; verify machine physically")
@@ -537,6 +616,7 @@ class GrblMonitorDialog(QDialog):
         self.homing=False
         self.jogging=False
         self.zero_pending=False
+        self.probing=False
         self.jog_envelope=None
         self.homing_verified=False
         self.home_status.setText("Machine reference not established by this session")
@@ -562,7 +642,7 @@ class GrblMonitorDialog(QDialog):
 
     def refresh(self,*_):
         idle=self.worker is None
-        motion=self.homing or self.jogging or self.zero_pending
+        motion=self.homing or self.jogging or self.zero_pending or self.probing
         self.connect_button.setEnabled(idle and self.consent.isChecked() and self.ports.currentData() is not None)
         self.disconnect_button.setEnabled(not idle and not motion and not self.worker.stop_requested.is_set())
         for widget in (self.ports,self.scan,self.consent):
@@ -583,6 +663,11 @@ class GrblMonitorDialog(QDialog):
                    and self.jog_envelope is not None and r is not None
                    and stopped(r,self.capacities))
         self.jog_step.setEnabled(jog_ready)
+        probe_ready=jog_ready and self.input_diagnostics.completed("P") and self.input_diagnostics.state("P")=="not active"
+        self.probe_start.setEnabled(probe_ready)
+        self.probe_distance.setEnabled(probe_ready)
+        self.probe_thickness.setEnabled(probe_ready)
+        self.probe_cancel.setEnabled(self.probing and self.worker is not None and not self.worker.probe_abort.is_set())
         for button in self.zero_buttons.values():
             button.setEnabled(jog_ready)
         from pcb_studio.infrastructure.cnc.grbl_jog import make_preview
@@ -615,7 +700,7 @@ class GrblMonitorDialog(QDialog):
         self.use.setEnabled(valid)
 
     def done(self,result):
-        if self.homing or self.jogging or self.zero_pending:
+        if self.homing or self.jogging or self.zero_pending or self.probing:
             self.console.appendPlainText("Motion pending; abort or wait for controller completion before closing.")
             return
         if self.worker is not None:
@@ -625,7 +710,7 @@ class GrblMonitorDialog(QDialog):
         super().done(result)
 
     def closeEvent(self,event):
-        if self.homing or self.jogging or self.zero_pending:
+        if self.homing or self.jogging or self.zero_pending or self.probing:
             self.console.appendPlainText("Motion pending; abort or wait for controller completion before closing.")
             event.ignore()
             return
