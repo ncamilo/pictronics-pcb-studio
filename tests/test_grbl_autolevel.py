@@ -62,6 +62,7 @@ def test_scan_complete_serpentine_and_progress(monkeypatch):
     assert [xy[:2] for kind,xy in calls if kind=="probe"]==[
         (-377,-377),(-372,-377),(-367,-377),(-367,-372),(-372,-372),(-377,-372)]
     assert out.height_map().interpolate(10,5)==pytest.approx(.1)
+    assert out.reading.status.mpos==(-377.,-377.,-38.)
 
 def test_no_contact_stops_without_next_travel_or_compensation(monkeypatch):
     s,e,p,calls=setup(monkeypatch,fail_at=2)
@@ -140,4 +141,40 @@ def test_total_timeout_during_preflight_never_moves(monkeypatch):
     s.query=delayed
     with pytest.raises(ValueError,match="total timeout"):
         a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False)
+    assert not calls
+
+
+def test_guarded_initial_approach_then_measure(monkeypatch):
+    s,e,p,calls=setup(monkeypatch)
+    s.latest=reading((-377.,-377.,-35.))
+    original=a.supervised_probe
+    def probe(session,envelope,plan,**kwargs):
+        if kwargs.get("approach"):
+            assert plan.start[2]==-35. and plan.target[2]==-38.
+            calls.append(("approach",plan.start))
+            session.latest=reading(plan.target)
+            return NoContact(session.latest,plan.target)
+        return original(session,envelope,plan,**kwargs)
+    monkeypatch.setattr(a,"supervised_probe",probe)
+    out=a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False,allow_positioning=True)
+    assert out.complete and calls[0][0]=="approach" and calls[1][0]=="probe"
+
+def test_contact_above_safe_stops_before_measurement(monkeypatch):
+    s,e,p,calls=setup(monkeypatch)
+    s.latest=reading((-377.,-377.,-35.))
+    def early(session,envelope,plan,**kwargs):
+        assert kwargs.get("approach")
+        calls.append(("approach",plan.start))
+        contact=(-377.,-377.,-36.)
+        return ProbeResult(session.latest,contact,contact[2],0.,OLD)
+    monkeypatch.setattr(a,"supervised_probe",early)
+    with pytest.raises(ValueError,match="Contact above safe"):
+        a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False,allow_positioning=True)
+    assert [k for k,_ in calls]==["approach"]
+
+def test_too_high_requires_manual_positioning(monkeypatch):
+    s,e,p,calls=setup(monkeypatch)
+    s.latest=reading((-377.,-377.,-20.))
+    with pytest.raises(ValueError,match="more than 10"):
+        a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False,allow_positioning=True)
     assert not calls

@@ -1,10 +1,11 @@
 """Single-worker supervised Autolevel backend.
 
 No port opening, arbitrary commands, or G54 writes.
-Optional initial upward lift and in-grid positioning require explicit scan authorization.
+Optional initial upward lift, guarded descent and in-grid positioning require explicit scan authorization.
 No-contact stops the scan at the verified endpoint without retry or blind retract.
 """
 from dataclasses import dataclass
+from math import ceil
 from pcb_studio.domain.autolevel import ScanPlan,HeightMap
 from pcb_studio.domain.jog_preview import preview_jog
 from pcb_studio.domain.machine_profile import parse_grbl_settings
@@ -97,8 +98,8 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
         if any(not lo+off-TOLERANCE<=v<=hi+off+TOLERANCE for v,lo,hi,off in zip(
                 pos[:2],(plan.grid.x[0],plan.grid.y[0]),(plan.grid.x[-1],plan.grid.y[-1]),old[:2])):
             raise ValueError("Position tool inside selected grid before scan")
-        if pos[2]>safe+.002:
-            raise ValueError("Jog to safe Z or below; automatic initial descent is prohibited")
+        if pos[2]>safe+10:
+            raise ValueError("Tool is more than 10 mm above safe Z; jog closer before scan")
         if pos[2]<low:
             raise ValueError("Initial tool position below search limit")
         if safe-pos[2]>.002:
@@ -106,6 +107,34 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
             lift=preview_jog(envelope,pos,"Z",round(safe-pos[2],3),plan.retract_feed,margin_mm=MARGIN)
             r=supervised_jog(session,envelope,lift,authorized=True,
                              abort_requested=abort,scan_travel=True)
+        if r.status.mpos[2]>safe+.002:
+            # Move at the already higher clearance height to the first grid XY,
+            # then approach safe Z using G38.3 rather than a blind rapid descent.
+            high=r.status.mpos[2]
+            if not plan.scan_timeout_s:
+                scan_deadline+=ceil(60*((high-safe)/plan.probe_feed+
+                                        (high-safe)/plan.retract_feed)+30)
+            for i,axis in enumerate("XY"):
+                abort()
+                delta=round(first[i]-r.status.mpos[i],3)
+                if abs(delta)<=TOLERANCE:
+                    continue
+                move=preview_jog(envelope,r.status.mpos,axis,delta,plan.xy_feed,margin_mm=MARGIN)
+                r=supervised_jog(session,envelope,move,authorized=True,
+                                 abort_requested=abort,scan_travel=True)
+                if abs(r.status.mpos[2]-high)>.002:
+                    raise ValueError("Height changed during initial XY positioning")
+            if not close_enough(r.status.mpos[:2],first[:2]):
+                raise ValueError("First XY not confirmed for guarded approach")
+            approach=ProbePlan(r.status.mpos,(*r.status.mpos[:2],safe),0.)
+            result=supervised_probe(session,envelope,approach,authorized=True,
+                        abort_requested=abort,scan_plan=plan,expected_g54=old,approach=True)
+            abort()
+            if not isinstance(result,NoContact):
+                raise ValueError("Contact above safe Z; scan stopped. Increase clearance and verify PCB zero")
+            r=result.reading
+            if not stopped(r,session.capacities) or not close_enough(r.status.mpos[:2],first[:2]):
+                raise ValueError("Guarded approach endpoint not confirmed")
         if abs(r.status.mpos[2]-safe)>.002:
             raise ValueError("Initial safe Z not confirmed")
     elif not close_enough(r.status.mpos[:2],first[:2]) or abs(r.status.mpos[2]-safe)>.002:
@@ -156,6 +185,21 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
             progress(sample,len(samples),plan.grid.count,r)
         abort()
         point_deadline=None
+    # Match bCNC's return to the first point at verified safe Z.
+    # Keep the last point deadline cleared; the total deadline still applies.
+    for i,axis in enumerate("XY"):
+        abort()
+        delta=round(first[i]-r.status.mpos[i],3)
+        if abs(delta)<=TOLERANCE:
+            continue
+        move=preview_jog(envelope,r.status.mpos,axis,delta,plan.xy_feed,margin_mm=MARGIN)
+        r=supervised_jog(session,envelope,move,authorized=True,
+                         abort_requested=abort,scan_travel=True)
+        if abs(r.status.mpos[2]-safe)>.002:
+            raise ValueError("Safe Z changed during final return")
+    r=fresh(r.status.mpos)
+    if not close_enough(r.status.mpos,first):
+        raise ValueError("Final first-point return not confirmed")
     return ScanOutcome(tuple(samples),plan.grid,old,r,"complete")
 
 

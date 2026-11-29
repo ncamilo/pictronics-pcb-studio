@@ -1,6 +1,6 @@
 """Offline Autolevel planning and manually entered heights. No CNC connection."""
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QGridLayout,QLabel,
-    QDoubleSpinBox,QPushButton,QTableWidget,QTableWidgetItem,QMessageBox,QSpinBox,QComboBox,QProgressBar,QAbstractItemView)
+    QDoubleSpinBox,QPushButton,QTableWidget,QTableWidgetItem,QMessageBox,QSpinBox,QComboBox,QProgressBar,QAbstractItemView,QCheckBox)
 from PySide6.QtGui import QColor
 from pcb_studio.domain.autolevel import plan_grid,plan_grid_counts,HeightMap,ScanPlan
 
@@ -162,6 +162,9 @@ class AutolevelDialog(QDialog):
         # Never silently use a previous grid after editing its bounds or density.
         if g!=self.requested_grid():
             raise ValueError("Grid parameters changed; generate the new grid first")
+        return self.plan_for_grid(g)
+
+    def plan_for_grid(self,g):
         return ScanPlan(g,self.z_min.value(),self.z_safe.value(),self.probe_feed.value(),
                         self.xy_feed.value(),self.retract_feed.value(),self.start_corner.currentData())
 
@@ -242,13 +245,13 @@ class AutolevelDialog(QDialog):
             self.table.blockSignals(False)
         self.update_summary()
 
-    def build_grid(self):
+    def build_grid(self,force=False):
         try:
             grid=self.requested_grid()
         except ValueError as exc:
             self.result.setText(str(exc))
             return
-        if self.height_map is not None and self.height_map.samples:
+        if not force and self.height_map is not None and self.height_map.samples:
             answer=QMessageBox.question(self,"Replace grid","Discard the current manually entered samples?",
                 QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
             if answer!=QMessageBox.StandardButton.Yes:
@@ -357,7 +360,10 @@ class LiveAutolevelDialog(AutolevelDialog):
         self.capture.clicked.connect(self.capture_start)
         self.small=QPushButton("Small test — 20 x 20 / 3 x 3")
         self.small.clicked.connect(self.small_test)
-        self.run_scan=QPushButton("Start supervised scan")
+        self.scan_plan.hide()
+        self.perimeter.setText("Preview margins (no motion)")
+        self.table.setMinimumHeight(145)
+        self.run_scan=QPushButton("Scan — start measurement")
         self.run_scan.clicked.connect(self.start_scan)
         self.abort_scan=QPushButton("Abort scan")
         self.abort_scan.clicked.connect(self.cancel_scan)
@@ -365,6 +371,12 @@ class LiveAutolevelDialog(AutolevelDialog):
         for button in (self.capture,self.small,self.run_scan,self.abort_scan):
             row.addWidget(button)
         self.layout().insertLayout(self.layout().count()-1,row)
+        self.position_hint=QLabel("")
+        self.position_hint.setWordWrap(True)
+        self.layout().insertWidget(self.layout().count()-2,self.position_hint)
+        self.scan_consent=QCheckBox("PCB and tool secured; copper and probe verified; path clear at safe Z; spindle isolated; emergency stop accessible")
+        self.scan_consent.toggled.connect(self.refresh_live)
+        self.layout().insertWidget(self.layout().count()-2,self.scan_consent)
         self.progress=QProgressBar()
         self.layout().insertWidget(self.layout().count()-1,self.progress)
         self.live_status=QLabel("No physical measurement yet.")
@@ -373,6 +385,10 @@ class LiveAutolevelDialog(AutolevelDialog):
         self.repeat_status=QLabel("First complete scan becomes the repeatability reference for this window.")
         self.repeat_status.setWordWrap(True)
         self.layout().insertWidget(self.layout().count()-1,self.repeat_status)
+        for widget in (*self.bounds,self.x_count,self.y_count,self.z_min,self.z_safe,self.probe_feed,self.xy_feed,self.retract_feed):
+            widget.valueChanged.connect(self.invalidate_scan_consent)
+        for widget in (self.grid_mode,self.start_corner):
+            widget.currentIndexChanged.connect(self.invalidate_scan_consent)
         self.small_test()
         self.refresh_live()
 
@@ -413,11 +429,22 @@ class LiveAutolevelDialog(AutolevelDialog):
         except ValueError as exc:
             self.live_status.setText(str(exc))
 
-    def refresh_live(self):
+    def invalidate_scan_consent(self,*_):
+        self.scan_consent.setChecked(False)
+        self.refresh_live()
+
+    def refresh_live(self,*_):
         m=self.monitor
         ready=not self.running and m.autolevel_button.isEnabled() and m.worker is not None
-        self.run_scan.setEnabled(ready)
+        self.scan_consent.setEnabled(ready)
+        self.run_scan.setEnabled(ready and self.scan_consent.isChecked())
         self.capture.setEnabled(ready)
+        try:
+            _,_,w=self.work_snapshot()
+            self.position_hint.setText(f"Current work XYZ: ({w[0]:.3f}, {w[1]:.3f}, {w[2]:.3f}) mm. "
+                "Scan approaches from above safe Z (max 10 mm), or lifts from below; then measures the grid.")
+        except ValueError as exc:
+            self.position_hint.setText(str(exc))
         self.abort_scan.setEnabled(self.running and m.worker is not None and not m.worker.scan_abort.is_set())
         self.close_button.setEnabled(not self.running)
         for widget in (*self.bounds,self.grid_mode,self.x_count,self.y_count,self.start_corner,
@@ -440,7 +467,7 @@ class LiveAutolevelDialog(AutolevelDialog):
             return
         m=self.monitor
         try:
-            plan=self.current_plan()
+            plan=self.plan_for_grid(self.requested_grid())
             start,g54,w=self.work_snapshot()
             failures=plan.check_machine(m.jog_envelope,g54)
             if failures:
@@ -449,20 +476,14 @@ class LiveAutolevelDialog(AutolevelDialog):
                 raise ValueError("Initial live limits: descent <=10 mm; probe feed 1–20 mm/min")
             if not plan.grid.x[0]-.025<=w[0]<=plan.grid.x[-1]+.025 or not plan.grid.y[0]-.025<=w[1]<=plan.grid.y[-1]+.025:
                 raise ValueError("Jog inside grid before scan")
-            if not plan.z_min<=w[2]<=plan.z_safe+.002:
-                raise ValueError("Jog between search limit and safe Z; initial descent not automatic")
+            if not plan.z_min<=w[2]<=plan.z_safe+10:
+                raise ValueError(f"Current work Z={w[2]:.3f} mm. Jog to between {plan.z_min:g} and {plan.z_safe+10:g} mm before Scan.")
         except ValueError as exc:
             self.live_status.setText(str(exc))
             return
-        answer=QMessageBox.warning(self,"Confirm physical Autolevel",
-            f"{plan.grid.count} direct-contact points; first XY {plan.first_xy}; "
-            f"work Z {plan.z_min:g} to {plan.z_safe:g}; feeds XY/up/probe "
-            f"{plan.xy_feed:g}/{plan.retract_feed:g}/{plan.probe_feed:g}. "
-            f"Current work XYZ {w}; G54 {g54}. Initial upward lift and XY positioning inside grid. "
-            "Confirm bare copper at every point, unobstructed safe Z including clamps, secured PCB and tool, "
-            "spindle power isolated and emergency stop accessible. Stay at machine. Start?",
-            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
-        if answer!=QMessageBox.StandardButton.Yes or not self.run_scan.isEnabled():
+        if self.height_map is None or self.height_map.grid!=plan.grid:
+            self.build_grid(force=True)
+        if not self.run_scan.isEnabled():
             return
         if not m.worker.request_scan(plan,g54,start):
             self.live_status.setText("Worker busy; no scan requested.")
@@ -515,6 +536,7 @@ class LiveAutolevelDialog(AutolevelDialog):
                 peak,rms,bias=repeatability(self.baseline,outcome)
                 self.repeat_status.setText(f"Vs first scan: maximum difference {peak*1000:.1f} µm; RMS {rms*1000:.1f} µm; mean {bias*1000:.1f} µm")
         else:
+            self.scan_consent.setChecked(False)
             self.live_status.setText("Scan incomplete: "+outcome.reason+". No automatic retract or next point. Verify physical position.")
             self.baseline=None
             self.baseline_plan=None
@@ -527,6 +549,7 @@ class LiveAutolevelDialog(AutolevelDialog):
 
     def fail_scan(self,message):
         self.running=False
+        self.scan_consent.setChecked(False)
         self.baseline=None
         self.baseline_plan=None
         self.repeat_status.setText("Repeatability reference invalidated by controller event.")

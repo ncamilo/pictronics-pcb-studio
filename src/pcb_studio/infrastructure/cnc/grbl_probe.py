@@ -64,7 +64,7 @@ def parse_contact(line):
         raise ValueError("Probe contact not successful")
     return values
 
-def supervised_probe(session,envelope,plan,*,authorized,abort_requested,scan_plan=None,expected_g54=None):
+def supervised_probe(session,envelope,plan,*,authorized,abort_requested,scan_plan=None,expected_g54=None,approach=False):
     if authorized is not True or session.port is None:
         raise ValueError("Explicit supervised probe authorization required")
     def abort():
@@ -82,6 +82,8 @@ def supervised_probe(session,envelope,plan,*,authorized,abort_requested,scan_pla
         raise ValueError("Stopped position changed or probe input active")
     probe_feed,retract_feed=FEED,RETRACT_FEED
     if scan_plan is None:
+        if approach:
+            raise ValueError("Guarded approach requires a scan plan")
         checked=plan_probe(envelope,r.status.mpos,round(plan.start[2]-plan.target[2],6),plan.thickness_mm)
     else:
         from pcb_studio.domain.autolevel import ScanPlan
@@ -89,8 +91,14 @@ def supervised_probe(session,envelope,plan,*,authorized,abort_requested,scan_pla
                 or not close_enough(old,expected_g54,.001)
                 or scan_plan.check_machine(envelope,old)):
             raise ValueError("Autolevel probe requires verified scan plan and unchanged G54")
-        # The only scan descent is from the configured safe work Z to Z min.
-        if (abs(r.status.mpos[2]-(old[2]+scan_plan.z_safe))>.002
+        safe=old[2]+scan_plan.z_safe
+        if approach:
+            first=tuple(v+off for v,off in zip(scan_plan.first_xy,old[:2]))
+            if (not close_enough(r.status.mpos[:2],first)
+                    or not .002<r.status.mpos[2]-safe<=10
+                    or abs(plan.target[2]-safe)>.001):
+                raise ValueError("Guarded approach requires first XY, above safe Z by at most 10 mm")
+        elif (abs(r.status.mpos[2]-safe)>.002
                 or abs(plan.target[2]-(old[2]+scan_plan.z_min))>.001):
             raise ValueError("Scan probe does not match safe Z and search limit")
         if not any(abs(r.status.mpos[0]-(old[0]+x))<=TOLERANCE
@@ -173,7 +181,8 @@ def supervised_probe(session,envelope,plan,*,authorized,abort_requested,scan_pla
             final=session.poll(log=True)
             if not stopped(final,session.capacities) or not close_enough(final.status.mpos,checked.target):
                 raise ValueError("No-contact final position not confirmed")
-            session.log("No contact within selected travel; G54 unchanged; operator reposition required.")
+            session.log("Guarded approach reached safe Z without contact." if approach else
+                        "No contact within selected travel; G54 unchanged; operator reposition required.")
             return NoContact(final,final.status.mpos)
         if not within(contact,checked.target[2],checked.start[2]):
             raise ValueError("Probe contact outside requested segment")

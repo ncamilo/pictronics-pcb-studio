@@ -561,10 +561,8 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         dialog.jog_buttons["X",1].click()
         assert len(calls)==1 and not dialog.jogging
         dialog.direct_jog.setChecked(True)
-        assert not dialog.direct_jog.isChecked()
-        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.Yes)
-        dialog.direct_jog.setChecked(True)
         assert dialog.direct_jog.isChecked()
+        assert dialog.jog_buttons["X",1].isEnabled()
         monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
         dialog.jog_buttons["X",1].click()
         assert dialog.jogging and not dialog.disconnect_button.isEnabled()
@@ -654,11 +652,12 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
             assert live.current_plan().effective_point_timeout_s==51
             live.probe_feed.setValue(5)
             assert live.current_plan().effective_point_timeout_s==69
-            assert live.run_scan.isEnabled()
-            monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
+            assert not live.run_scan.isEnabled()
             live.run_scan.click()
             assert not live.running
-            monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.Yes)
+            live.scan_consent.setChecked(True)
+            assert live.run_scan.isEnabled()
+            monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
             live.run_scan.click()
             assert live.running and dialog.scanning and not dialog.disconnect_button.isEnabled()
             assert not live.generate.isEnabled() and not live.close_button.isEnabled()

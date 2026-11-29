@@ -404,7 +404,7 @@ class GrblMonitorDialog(QDialog):
         self.abort_jog.clicked.connect(self.cancel_jog)
         jog_row.addWidget(self.abort_jog)
         layout.addLayout(jog_row)
-        self.direct_jog=QCheckBox("Arm direct Jog — one click per movement")
+        self.direct_jog=QCheckBox("Enable Jog — one click per movement")
         self.direct_jog.toggled.connect(self.arm_direct_jog)
         layout.addWidget(self.direct_jog)
         self.jog_status=QLabel("Jog locked until successful homing in this connection.")
@@ -729,14 +729,10 @@ class GrblMonitorDialog(QDialog):
         self.refresh()
 
     def arm_direct_jog(self,enabled):
-        if enabled:
-            answer=QMessageBox.warning(self,"Arm direct physical Jog",
-                "Each axis click immediately commands one move, including 5 or 10 mm. "
-                "Confirm spindle isolated, probe and cables clear, unobstructed travel and emergency stop accessible. "
-                "Stay at the machine. No continuous movement or queued repeats. Arm?",
-                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
-            if answer!=QMessageBox.StandardButton.Yes or not self.direct_jog.isEnabled():
-                self.direct_jog.setChecked(False)
+        if enabled and (not self.homing_verified or not self.direct_jog.isEnabled()):
+            self.direct_jog.blockSignals(True)
+            self.direct_jog.setChecked(False)
+            self.direct_jog.blockSignals(False)
         self.refresh()
 
     def start_jog(self,axis,sign):
@@ -750,14 +746,8 @@ class GrblMonitorDialog(QDialog):
             self.jog_status.setText(str(exc))
             return
         if not self.direct_jog.isChecked():
-            answer=QMessageBox.warning(self,"Confirm incremental physical jog",
-                f"Move {axis} to machine XYZ {preview.target} at {preview.feed_mm_min:g} mm/min. "
-                f"Nominal bounds {self.jog_envelope.minimum_machine_xyz} to {self.jog_envelope.maximum_machine_xyz}; margin 1 mm. "
-                "Confirm these bounds, actual clearance, spindle physically off, and emergency stop accessible. "
-                "Nominal limits cannot detect collisions. Proceed with one movement?",
-                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
-            if answer!=QMessageBox.StandardButton.Yes or not self.jog_buttons[axis,sign].isEnabled():
-                return
+            self.jog_status.setText("Enable Jog once to use the axis buttons.")
+            return
         if not self.jog_buttons[axis,sign].isEnabled():
             return
         if not self.worker.request_jog(preview):
@@ -1095,8 +1085,8 @@ class GrblMonitorDialog(QDialog):
             button.setEnabled(jog_ready)
         from pcb_studio.infrastructure.cnc.grbl_jog import make_preview
         for (axis,sign),button in self.jog_buttons.items():
-            allowed=jog_ready
-            hint="Requires a verified home and fresh stopped telemetry"
+            allowed=jog_ready and self.direct_jog.isChecked()
+            hint="Enable Jog; verified home and stopped telemetry required"
             if allowed:
                 try:
                     make_preview(self.jog_envelope,r.status.mpos,axis,sign*self.jog_step.currentData())
