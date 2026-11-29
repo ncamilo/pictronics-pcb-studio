@@ -489,7 +489,7 @@ def test_machine_profile_reopens_valid_snapshot_and_explains_disabled_actions(wi
 
 def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
     from pcb_studio.presentation import grbl_monitor_dialog as ui
-    from pcb_studio.infrastructure.cnc import grbl_monitor as m,grbl_homing,grbl_jog,grbl_work_zero
+    from pcb_studio.infrastructure.cnc import grbl_monitor as m,grbl_homing,grbl_jog,grbl_work_zero,grbl_probe
     from test_grbl_jog import SETTINGS,HOME
     from threading import get_ident
     monkeypatch.setattr(ui.inspector,"list_ports",lambda:(ui.inspector.PortInfo("COM5","Fake"),))
@@ -523,6 +523,11 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         assert axes=="XY" and position==(-376.9,-377.,-3.)
         return grbl_work_zero.ZeroResult(s.latest,(-376.9,-377.,-10.731),(0.,0.,7.731))
     monkeypatch.setattr(grbl_work_zero,"set_work_zero",zero)
+    def probe(s,envelope,plan,**kwargs):
+        calls.append(("probe",get_ident()))
+        assert plan.start==(-376.9,-377.,-3.) and plan.thickness_mm==1.5
+        return grbl_probe.ProbeResult(s.latest,(-376.9,-377.,-3.05),-4.55,1.5,(-376.9,-377.,-10.731))
+    monkeypatch.setattr(grbl_probe,"supervised_probe",probe)
     original=ui.MonitorWorker
     monkeypatch.setattr(ui,"MonitorWorker",lambda device,parent:original(device,parent,factory=FakeSession))
     dialog=ui.GrblMonitorDialog(window)
@@ -560,6 +565,23 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         assert dialog.values["WPos","X"].text()=="0.000"
         assert dialog.values["MPos","X"].text()=="-376.900"
         assert [x[0] for x in calls]==["home","jog","zero"] and all(x[1]!=get_ident() for x in calls)
+        assert not dialog.probe_start.isEnabled()
+        dialog.show_reading(m.parse_reading("<Idle|MPos:-376.9,-377,-3|Bf:35,254|FS:0,0|Pn:P>"))
+        assert not dialog.probe_start.isEnabled()
+        dialog.show_reading(m.parse_reading("<Idle|MPos:-376.9,-377,-3|Bf:35,254|FS:0,0>"))
+        assert dialog.probe_start.isEnabled()
+        dialog.probe_thickness.setValue(1.5)
+        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
+        dialog.probe_start.click()
+        assert len(calls)==3 and not dialog.probing
+        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.Yes)
+        dialog.probe_start.click()
+        assert dialog.probing and not dialog.disconnect_button.isEnabled()
+        assert not any(b.isEnabled() for b in dialog.zero_buttons.values())
+        wait_until(lambda:not dialog.probing)
+        assert "surface MPos Z=-4.550" in dialog.probe_status.text()
+        assert "G54 unchanged" in dialog.probe_status.text()
+        assert [x[0] for x in calls]==["home","jog","zero","probe"]
     finally:
         dialog.disconnect_port()
         wait_until(lambda:dialog.worker is None)

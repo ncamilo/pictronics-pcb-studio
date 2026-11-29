@@ -563,7 +563,7 @@ class GrblMonitorDialog(QDialog):
     def on_probed(self,result):
         self.probing=False
         self.show_reading(result.reading)
-        self.probe_status.setText(f"Contact MPos Z={result.contact[2]:.3f} mm; plate {result.thickness_mm:.3f} mm; "
+        self.probe_status.setText(f"Last measurement: contact MPos Z={result.contact[2]:.3f} mm; plate {result.thickness_mm:.3f} mm; "
                                   f"surface MPos Z={result.surface_z:.3f} mm. Returned to start. G54 unchanged.")
 
     def send_query(self):
@@ -623,6 +623,7 @@ class GrblMonitorDialog(QDialog):
         self.state.setText("Disconnected"+(" — session error" if self.error else ""))
         if not self.error:
             self.zero_status.setText("G54 stored in controller; no current verification.")
+            self.probe_status.setText("Disconnected; no current probe verification.")
         for label in self.values.values():
             label.setText("—")
         self.telemetry.setText("No current status")

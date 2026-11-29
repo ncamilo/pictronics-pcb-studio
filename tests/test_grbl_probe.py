@@ -87,3 +87,18 @@ def test_no_authorization():
         supervised_probe(s,e,v,authorized=False,abort_requested=lambda:False)
     assert p.sent==[b"?"]
     s.close()
+
+
+def test_contact_outside_requested_segment_never_retracts():
+    p,s,e,v=setup(reply=b"[PRB:-377,-377,-11.5:1]\nok\n")
+    p.replies.append((b"\x18",b""))
+    with pytest.raises(ValueError,match="outside requested segment"):
+        supervised_probe(s,e,v,authorized=True,abort_requested=lambda:False)
+    assert p.closed and BACK not in p.sent
+
+def test_probe_still_active_after_retract_fails():
+    p,s,e,v=setup(back=IDLE.replace(b">",b"|Pn:P>"))
+    p.replies.append((b"\x18",b""))
+    with pytest.raises(ValueError,match="released probe"):
+        supervised_probe(s,e,v,authorized=True,abort_requested=lambda:False)
+    assert p.closed and BACK in p.sent
