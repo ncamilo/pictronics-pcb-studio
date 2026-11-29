@@ -168,7 +168,8 @@ def test_double_side_dialog_entry_is_read_only(window,tmp_path,monkeypatch):
     hidden=set(window.board.hidden_layers)
     seen=[]
     class Stub:
-        def __init__(self,bounds,parent,*,stock_bounds):
+        def __init__(self,bounds,parent,*,stock_bounds,settings):
+            assert settings is None
             seen.append((bounds,stock_bounds))
         def exec(self):
             return 0
@@ -179,3 +180,21 @@ def test_double_side_dialog_entry_is_read_only(window,tmp_path,monkeypatch):
     assert window.board.hidden_layers==hidden and window.cam_geometry is None
     assert load(window,top=str(top),outline="")
     assert not window.double_side_setup.isEnabled()
+
+
+def test_double_side_dialog_saved_settings(app):
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.presentation.double_side_dialog import DoubleSideDialog
+    from PySide6.QtWidgets import QDialogButtonBox
+    settings=RegistrationSettings((17.,16.,18.,19.),"y",5.,4.5)
+    dialog=DoubleSideDialog((10.,10.,90.,50.),settings=settings)
+    assert dialog.selection()==settings
+    assert dialog.buttons.button(QDialogButtonBox.StandardButton.Save).isEnabled()
+    dialog.margins[0].setValue(1.)
+    assert not dialog.buttons.button(QDialogButtonBox.StandardButton.Save).isEnabled()
+    dialog.accept()
+    assert dialog.result()==0
+    dialog.margins[0].setValue(17.)
+    dialog.accept()
+    assert dialog.result()==1
+    dialog.close()
