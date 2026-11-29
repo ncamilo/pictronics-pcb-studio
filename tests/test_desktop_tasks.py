@@ -581,6 +581,7 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         assert dialog.zero_pending and not dialog.disconnect_button.isEnabled()
         assert not any(b.isEnabled() for b in dialog.jog_buttons.values())
         wait_until(lambda:not dialog.zero_pending)
+        assert dialog.direct_jog.isChecked(), "Successful G54 operation must preserve session Jog consent"
         assert "G54 verified" in dialog.zero_status.text()
         assert dialog.values["WPos","X"].text()=="0.000"
         assert dialog.values["MPos","X"].text()=="-376.900"
@@ -588,8 +589,12 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         assert not dialog.probe_start.isEnabled()
         dialog.show_reading(m.parse_reading("<Idle|MPos:-376.9,-377,-3|Bf:35,254|FS:0,0|Pn:P>"))
         assert not dialog.probe_start.isEnabled()
+        assert dialog.direct_jog.isChecked()
+        assert not dialog.jog_buttons["X",1].isEnabled()
         dialog.show_reading(m.parse_reading("<Idle|MPos:-376.9,-377,-3|Bf:35,254|FS:0,0>"))
         assert dialog.probe_start.isEnabled()
+        assert dialog.direct_jog.isChecked()
+        assert dialog.jog_buttons["X",1].isEnabled()
         dialog.probe_thickness.setValue(1.5)
         monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
         dialog.probe_start.click()
@@ -613,6 +618,7 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         dialog.apply_probe_button.click()
         wait_until(lambda:not dialog.zero_pending)
         assert "Measured Z zero applied" in dialog.probe_status.text()
+        assert dialog.direct_jog.isChecked()
         assert not dialog.apply_probe_button.isEnabled()
         assert dialog.values["WPos","Z"].text()=="1.550"
         assert [x[0] for x in calls]==["home","jog","zero","probe","probe","apply"]
@@ -659,6 +665,7 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
             assert "Autolevel watchdog: 69 s per point; 652 s total (automatic)." in dialog.console.toPlainText()
             wait_until(lambda:not live.running)
             assert live.progress.value()==9 and live.height_map.complete
+            assert dialog.direct_jog.isChecked()
             assert "Reference scan stored" in live.repeat_status.text()
             assert live.run_scan.isEnabled()
             live.run_scan.click()

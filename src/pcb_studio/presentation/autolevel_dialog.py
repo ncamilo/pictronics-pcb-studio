@@ -15,7 +15,8 @@ class AutolevelDialog(QDialog):
         layout=QVBoxLayout(self)
         note=QLabel("OFFLINE ONLY — Direct PCB contact (0 mm). Enter Z heights in the existing "
                     "work coordinate system. Example bounds are not verified machine clearance. "
-                    "No serial commands, automatic motion or G54 changes.")
+                    "No serial commands, automatic motion or G54 changes. For physical measurement, close this window "
+                    "and use Machine Control / LIVE Autolevel in the main window.")
         note.setWordWrap(True)
         layout.addWidget(note)
         inputs=QGridLayout()
@@ -472,7 +473,6 @@ class LiveAutolevelDialog(AutolevelDialog):
         self.active_plan=plan
         m.scanning=True
         m.last_probe=None
-        m.direct_jog.setChecked(False)
         self.height_map=HeightMap(plan.grid)
         self.invalid.clear()
         self.table.blockSignals(True)

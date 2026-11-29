@@ -279,7 +279,7 @@ class MonitorWorker(QThread):
 class GrblMonitorDialog(QDialog):
     def __init__(self,parent=None):
         super().__init__(parent)
-        self.setWindowTitle("GRBL USB Monitor — supervised Homing / Jog")
+        self.setWindowTitle("GRBL USB Monitor — Machine Control / LIVE Autolevel")
         self.resize(820,630)
         self.worker=None
         self.online=False
@@ -456,7 +456,7 @@ class GrblMonitorDialog(QDialog):
         self.probe_gate=QLabel("Probe requires homing and electrical contact test.")
         self.probe_gate.setWordWrap(True)
         layout.addWidget(self.probe_gate)
-        self.autolevel_button=QPushButton("Autolevel — live scan / repeatability")
+        self.autolevel_button=QPushButton("Autolevel — LIVE measurement")
         self.autolevel_button.clicked.connect(self.open_autolevel)
         layout.addWidget(self.autolevel_button)
         self.refresh_inputs()
@@ -875,7 +875,6 @@ class GrblMonitorDialog(QDialog):
         if not self.worker.request_probe(plan):
             self.probe_status.setText("Queue busy; probe not sent.")
             return
-        self.direct_jog.setChecked(False)
         self.last_probe=None
         self.probing=True
         self.console.appendPlainText(f"Probe method: {self.probe_method.currentText()} | compensation {plan.thickness_mm:.3f} mm")
@@ -1061,14 +1060,14 @@ class GrblMonitorDialog(QDialog):
             self.direct_jog.blockSignals(True)
             self.direct_jog.setChecked(True)
             self.direct_jog.blockSignals(False)
-        if not jog_ready and not self.jogging and self.direct_jog.isChecked():
+        if (not self.online or not self.homing_verified or self.critical_alarm) and self.direct_jog.isChecked():
             self.direct_jog.blockSignals(True)
             self.direct_jog.setChecked(False)
             self.direct_jog.blockSignals(False)
         probe_ready=jog_ready and self.input_diagnostics.completed("P") and self.input_diagnostics.state("P")=="not active"
         self.probe_start.setEnabled(probe_ready)
         self.autolevel_button.setEnabled(probe_ready and self.probe_method.currentData()=="direct")
-        self.autolevel_button.setToolTip("Select Direct PCB contact and verify the probe input; no manual limit test required.")
+        self.autolevel_button.setToolTip("Physical scan: home, select Direct PCB contact, verify probe input, release and start. No manual limit test required.")
         if self.autolevel_dialog is not None:
             self.autolevel_dialog.refresh_live()
         self.probe_distance.setEnabled(jog_ready)
