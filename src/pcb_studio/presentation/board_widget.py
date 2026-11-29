@@ -418,7 +418,8 @@ class BoardWidget(QWidget):
                 p.setPen(QPen(QColor("#9ab7a5"),1.5))
                 p.drawPath(outline)
         mark('outline')
-        for i,layer in enumerate(project.copper):
+        # Draw bottom first, top last; retain original indices for visibility/cache.
+        for i,layer in sorted(enumerate(project.copper),key=lambda item:item[1].side=="top"):
             if ("copper",i) in self.hidden_layers:
                 continue
             color=QColor("#dfb85d" if layer.side=="bottom" else "#df895c")
