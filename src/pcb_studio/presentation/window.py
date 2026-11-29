@@ -17,6 +17,7 @@ from pcb_studio.presentation.nc_dialog import NcDialog
 from pcb_studio.domain.work_frame import WorkFrame,corner_frame
 from pcb_studio.domain.pcb import BoardOutline, PanelOutline, outline_boards
 from pcb_studio.presentation.work_frame_dialog import WorkFrameDialog
+from pcb_studio.presentation.double_side_dialog import DoubleSideDialog
 from pcb_studio.presentation.task_worker import TaskWorker
 from pcb_studio.presentation.offline_tasks import import_inputs, write_geometry
 
@@ -138,6 +139,9 @@ class StudioWindow(QWidget):
         self.fit.clicked.connect(self.fit_board_view)
         self.work_setup=QPushButton("Work XY setup")
         self.work_setup.clicked.connect(self.open_work_frame)
+        self.double_side_setup=QPushButton("Double-Sided Setup")
+        self.double_side_setup.clicked.connect(self.open_double_side_setup)
+        self.double_side_setup.setToolTip("Offline fixture preview; no changes to CAM or work XY")
         self.pick_zero=QPushButton("Pick XY zero")
         self.pick_zero.setCheckable(True)
         self.pick_zero.toggled.connect(self.board.set_pick_origin)
@@ -171,6 +175,7 @@ class StudioWindow(QWidget):
         self.copper_view.setToolTip("Copper visibility only; does not change orientation, work zero, mirror or CAM. Drill, outline and CAM visibility remain independent.")
         self.copper_view.activated.connect(self.apply_copper_view)
         right.addWidget(self.copper_view)
+        right.addWidget(self.double_side_setup)
         right.addWidget(self.graphics_mode)
         right.addWidget(self.cpu_profile)
         right.addWidget(self.graphics_status)
@@ -625,6 +630,16 @@ class StudioWindow(QWidget):
             self.set_work_frame(dialog.selection())
             self.message.setText("Work XY updated | View refitted | Re-export JSON and NC")
 
+    def can_plan_double_side(self):
+        return (not self.busy and self.project is not None and self.project.outline is not None
+                and {layer.side for layer in self.project.copper}=={"top","bottom"})
+
+    def open_double_side_setup(self):
+        if not self.can_plan_double_side():
+            return
+        stock=tuple(self.cam_geometry["stock_bounds"]) if self.cam_geometry else None
+        DoubleSideDialog(self.outline_bounds(),self,stock_bounds=stock).exec()
+
     def open_cam(self):
         if self.project is None or self.project.outline is None:
             return
@@ -918,6 +933,7 @@ class StudioWindow(QWidget):
         self.gpu_preview.setEnabled(not self.busy and self.cam_geometry is not None and
                                     any(s["operation"]=="isolation" for s in self.cam_geometry["stages"]))
         self.copper_view.setEnabled(not self.busy and self.project is not None)
+        self.double_side_setup.setEnabled(self.can_plan_double_side())
         self.graphics_mode.setEnabled(self._worker is None and self.project is not None and self.cam_geometry is not None)
         self.cpu_profile.setEnabled(not self.busy and self.project is not None and self.cam_geometry is not None)
         nc_allowed=(self.cam_job is not None and
