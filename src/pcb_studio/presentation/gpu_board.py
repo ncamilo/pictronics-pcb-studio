@@ -177,18 +177,29 @@ def prepare_board(project,cam,frame,hidden=(),*,diagnostic=None):
 
 def write_board(path,project,cam,frame,hidden=()):
     batches,center,error=prepare_board(project,cam,frame,hidden)
+    write_board_arrays(path,batches,center,error)
+
+
+def write_board_arrays(path,batches,center,error):
     arrays=dict(styles=np.asarray([b.style for b in batches],dtype="U16"),
                 center=center,error=np.asarray(error))
     for i,b in enumerate(batches):
         arrays[f"p{i}"]=b.pos
         arrays[f"i{i}"]=b.indices
     np.savez(path,**arrays)
-    if Path(path).stat().st_size>MAX_SNAPSHOT_BYTES:
+    size=path.tell() if hasattr(path,"tell") else Path(path).stat().st_size
+    if size>MAX_SNAPSHOT_BYTES:
         raise ValueError("GPU scene snapshot size exceeded")
 
 
 def read_board(path):
-    if Path(path).stat().st_size>MAX_SNAPSHOT_BYTES:
+    if hasattr(path,"seek"):
+        path.seek(0,2)
+        size=path.tell()
+        path.seek(0)
+    else:
+        size=Path(path).stat().st_size
+    if size>MAX_SNAPSHOT_BYTES:
         raise ValueError("GPU scene snapshot size exceeded")
     with ZipFile(path) as z:
         if sum(i.file_size for i in z.infolist())>MAX_SNAPSHOT_BYTES:
@@ -232,7 +243,7 @@ def read_board(path):
     return batches,center,float(error)
 
 
-def make_board_canvas(batches,center,*,error=0.,optimize=True,parent=None,show=True,diagnostic=None):
+def make_board_canvas(batches,center,*,error=0.,optimize=True,parent=None,show=True,diagnostic=None,cache_lod=False):
     phase=diagnostic or (lambda *a,**kw:None)
     phase('gpu_vispy_import')
     import vispy
@@ -272,7 +283,11 @@ def make_board_canvas(batches,center,*,error=0.,optimize=True,parent=None,show=T
             if optimize and b.style=="isolation":
                 phase('gpu_lod_build',vertices=len(b.pos))
                 tick=perf_counter()
-                lod=IsolationLOD(b.pos,b.indices,extra_budget=extra_budget)
+                if cache_lod:
+                    from pcb_studio.presentation.gpu_cache import cached_lod
+                    lod=cached_lod(b.pos,b.indices,extra_budget,diagnostic=diagnostic)
+                else:
+                    lod=IsolationLOD(b.pos,b.indices,extra_budget=extra_budget)
                 extra_budget-=sum(len(level.pos) for t,level in lod.levels.items() if t)
                 controllers.append(IsolationVisual(visual,lod))
                 phase('gpu_lod_ready',seconds=perf_counter()-tick,

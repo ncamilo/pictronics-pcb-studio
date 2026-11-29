@@ -1,7 +1,8 @@
 """Explicitly opt-in native VisPy child for the offline Studio."""
 from importlib.util import find_spec
 from PySide6.QtWidgets import QApplication
-from pcb_studio.presentation.gpu_board import prepare_board,make_board_canvas
+from pcb_studio.presentation.gpu_board import make_board_canvas
+from pcb_studio.presentation.gpu_cache import cached_board
 
 
 class EmbeddedGPUView:
@@ -18,11 +19,11 @@ class EmbeddedGPUView:
         self.inspection=None
         self.frame=frame
         self.hidden=frozenset(hidden)
-        self.batches,self.center,self.error=prepare_board(project,cam,frame,hidden,diagnostic=diagnostic)
+        self.batches,self.center,self.error=cached_board(project,cam,frame,hidden,diagnostic=diagnostic)
         try:
             phase('gpu_canvas_creation')
             self.canvas,self.view,self.controllers,self.update_lod=make_board_canvas(
-                self.batches,self.center,error=self.error,parent=stack,show=False,diagnostic=diagnostic)
+                self.batches,self.center,error=self.error,parent=stack,show=False,diagnostic=diagnostic,cache_lod=True)
             phase('gpu_native_widget')
             self.native=self.canvas.native
             stack.addWidget(self.native)

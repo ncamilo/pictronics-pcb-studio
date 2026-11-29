@@ -178,3 +178,17 @@ capture and inspection. Inter-phase timings are wall-clock intervals,
 not asynchronous GPU execution times. First capture includes deferred GL
 work; there is no isolated GPU transfer measurement. Persistent GPU cache
 and asynchronous preparation remain future work.
+
+## Persistent scene and isolation LOD cache
+Embedded GPU uses content-addressed NPZ arrays (no pickle, no Qt/GL objects).
+Scene keys cover canonical outline/copper/drill/CAM paths, work frame,
+visibility and algorithm/library fingerprints. Reduced LOD keys cover
+exact scene positions/connectivity and remaining LOD budget. The full LOD
+is reconstructed without simplification on hit. The shared cache keeps
+its checksum, atomic replace, 512 MiB LRU and disable/clear controls;
+scene entries are bounded to 64 MiB and reduced LOD to 8 MiB plus envelope.
+Structural validation, index limits and endpoint checks reject bad data.
+--gpu-cache-compare reopens the native scene in the same process using a
+disposable warmed cache; timings include warm imports/driver state and
+are not a cold-start speedup measurement. Scene creation, GL upload and
+CPU buffer creation still occur. No asynchronous preparation yet.

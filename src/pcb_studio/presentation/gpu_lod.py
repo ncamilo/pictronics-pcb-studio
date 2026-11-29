@@ -52,19 +52,28 @@ def camera_view(rect,size,pixel_ratio):
     return (cx-vw/2-pad,cy-vh/2-pad,cx+vw/2+pad,cy+vh/2+pad),scale*pixel_ratio
 
 
+def level_from_arrays(pos,edges):
+    if (pos.dtype!=np.float32 or pos.ndim!=2 or pos.shape[1]!=2 or len(pos)<2
+            or not np.isfinite(pos).all() or edges.dtype!=np.uint32
+            or edges.ndim!=2 or edges.shape[1]!=2 or not len(edges)):
+        raise ValueError("Invalid isolation arrays")
+    starts=np.asarray(edges[:,0],dtype=np.int64)
+    gaps=np.flatnonzero(np.diff(starts)>1)
+    breaks=starts[gaps]+2
+    offsets=np.concatenate(([0],breaks,[len(pos)]))
+    if starts[0]!=0 or starts[-1]!=len(pos)-2 or np.any(np.diff(offsets)<2):
+        raise ValueError("Invalid isolation path connectivity")
+    buffer=PathBuffer.from_paths(tuple(pos[a:b] for a,b in zip(offsets[:-1],offsets[1:])))
+    level=Level.from_buffer(buffer)
+    if not np.array_equal(level.edges,edges):
+        raise ValueError("Invalid isolation path connectivity")
+    return level,buffer
+
+
 class IsolationLOD:
     def __init__(self,pos,edges,*,extra_budget=262144):
-        # Recover exact independent path boundaries from validated line pairs.
-        starts=np.asarray(edges[:,0],dtype=np.int64)
-        gaps=np.flatnonzero(np.diff(starts)>1)
-        breaks=starts[gaps]+2
-        offsets=np.concatenate(([0],breaks,[len(pos)]))
-        if starts[0]!=0 or starts[-1]!=len(pos)-2 or np.any(np.diff(offsets)<2):
-            raise ValueError("Invalid isolation path connectivity")
-        buffer=PathBuffer.from_paths(tuple(pos[a:b] for a,b in zip(offsets[:-1],offsets[1:])))
-        self.levels={0.:Level.from_buffer(buffer)}
-        if not np.array_equal(self.levels[0.].edges,edges):
-            raise ValueError("Invalid isolation path connectivity")
+        level,buffer=level_from_arrays(pos,edges)
+        self.levels={0.:level}
         if len(pos)>=MIN_STAGE_VERTICES:
             # Coarse levels first. Bound extra geometry, not just the input.
             for t in reversed(LOD_TOLERANCES):

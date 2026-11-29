@@ -181,7 +181,9 @@ def _prune(root):
         total-=size
 
 
-def read_cache_payload(key,*,limit=None):
+def read_cache_bytes(key,*,limit=None):
+    if not re.fullmatch(r'[0-9a-f]{64}',key):
+        return None
     root=cache_directory()
     if root is None:
         return None
@@ -197,13 +199,20 @@ def read_cache_payload(key,*,limit=None):
         checksum,payload=data.split(b"\n",1)
         if sha256(key.encode()+payload).hexdigest().encode()!=checksum:
             return None
-        record=json.loads(payload)
         try:
             os.utime(path,None)
         except OSError:
             pass
-        return record
+        return payload
     except (OSError,ValueError,TypeError,KeyError,OverflowError,RecursionError):
+        return None
+
+
+def read_cache_payload(key,*,limit=None):
+    payload=read_cache_bytes(key,limit=limit)
+    try:
+        return None if payload is None else json.loads(payload)
+    except (ValueError,TypeError,OverflowError,RecursionError):
         return None
 
 
@@ -224,13 +233,22 @@ def write_cache(key,project,job):
 
 
 def write_cache_payload(key,record,*,limit=None):
+    try:
+        payload=json.dumps(record,default=_json_default,
+                           allow_nan=False,separators=(",",":")).encode()
+    except (ValueError,TypeError,OverflowError,RecursionError):
+        return False
+    return write_cache_bytes(key,payload,limit=limit)
+
+
+def write_cache_bytes(key,payload,*,limit=None):
+    if not re.fullmatch(r"[0-9a-f]{64}",key) or not isinstance(payload,bytes):
+        return False
     root=cache_directory()
     if root is None:
         return False
     temp=None
     try:
-        payload=json.dumps(record,default=_json_default,
-                           allow_nan=False,separators=(",",":")).encode()
         data=sha256(key.encode()+payload).hexdigest().encode()+b"\n"+payload
         if len(data)>(MAX_ENTRY if limit is None else min(limit,MAX_ENTRY)):
             return False

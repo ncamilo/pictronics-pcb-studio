@@ -224,6 +224,7 @@ def run_engine(args,mem):
         gpu_prepare=0.0
         gpu_preparation_profile=[]
         gpu_mesh_profile=[]
+        gpu_cache_repeat=None
         if args.engine=="gpu":
             from pcb_studio.presentation.embedded_gpu import EmbeddedGPUView
             t=perf_counter()
@@ -238,6 +239,19 @@ def run_engine(args,mem):
             for a,b in zip(events,events[1:]):
                 gpu_preparation_profile.append(a|{'until_next_seconds':b['elapsed_seconds']-a['elapsed_seconds']})
             gpu_mesh_profile=[event for event in events if event['phase']=='gpu_mesh_timing']
+            if args.gpu_cache_compare:
+                # Recreate the native widget in the same process with warmed
+                # libraries. Preserve cold timings and use the warm view for capture.
+                gpu.close()
+                stack.setCurrentWidget(board)
+                app.processEvents()
+                gpu=None
+                events=[]
+                t=perf_counter()
+                gpu=EmbeddedGPUView(stack,project,cam,frame,board.hidden_layers,board=board,diagnostic=timed_phase)
+                gpu_cache_repeat=dict(seconds=perf_counter()-t,events=events)
+                gpu_cache_repeat["scene_hit"]=any(e["phase"]=="gpu_scene_cache" and e["status"]=="hit" for e in events)
+                gpu_cache_repeat["lod_hit"]=any(e["phase"]=="gpu_lod_cache" and e["status"]=="hit" for e in events)
             phase('gpu_identification')
             gpu.canvas.set_current()
             from vispy.gloo import gl as gl_api
@@ -346,6 +360,7 @@ def run_engine(args,mem):
                     project_prepare_seconds=project_prepare,cam_prepare_seconds=cam_prepare,
                     gpu_additional_prepare_seconds=gpu_prepare,
                     gpu_preparation_profile=gpu_preparation_profile,gpu_mesh_profile=gpu_mesh_profile,
+                    gpu_cache_repeat=gpu_cache_repeat,
                     cpu_raster_mode=args.cpu_raster,
                     cpu_buffers_retained=True,grid_enabled=board.show_grid,
                     views=results,rss_checkpoints_bytes=checkpoints,
@@ -415,6 +430,8 @@ def run_parent(args):
             if args.headless:
                 cmd.append("--headless")
             cmd.extend(("--cpu-raster",args.cpu_raster))
+            if args.gpu_cache_compare and engine=="gpu":
+                cmd.append("--gpu-cache-compare")
             if args.raster_compare and engine=="cpu":
                 cmd.append("--raster-compare")
             print(f"Measuring {engine.upper()} in a separate process...",flush=True)
@@ -459,6 +476,7 @@ def main():
     p.add_argument("--vertices",type=int,default=1_000_000)
     p.add_argument("--frames",type=int,default=5)
     p.add_argument("--headless",action="store_true")
+    p.add_argument("--gpu-cache-compare",action="store_true",help="Measure a second GPU preparation using the disposable cache")
     p.add_argument("--raster-compare",action="store_true",help="Compare six alternate CPU isolation stroke methods")
     p.add_argument("--cpu-raster",choices=("path","thin_noaa","polyline"),default="path",help="CPU baseline stroke; use thin_noaa to match Studio default")
     p.add_argument("--output",default="benchmark-graphics.json")
