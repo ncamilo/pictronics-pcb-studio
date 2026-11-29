@@ -5,7 +5,7 @@ from pcb_studio.domain.jog_preview import preview_jog
 from pcb_studio.infrastructure.cnc import grbl_inspector as g
 from pcb_studio.infrastructure.cnc.grbl_monitor import parse_reading
 
-INCREMENTS=(.1,.5,1.)
+INCREMENTS=(.1,.5,1.,5.,10.)
 MARGIN=1.
 TOLERANCE=.025
 
@@ -25,8 +25,10 @@ def envelope_from_home(settings,position):
 
 def make_preview(envelope,start,axis,delta):
     if axis not in "XYZ" or len(axis)!=1 or type(delta) not in (float,int) or abs(delta) not in INCREMENTS:
-        raise ValueError("Only a single axis and 0.1, 0.5 or 1 mm increments are allowed")
-    return preview_jog(envelope,start,axis,delta,30. if axis=="Z" else 60.,margin_mm=MARGIN)
+        raise ValueError("Only a single axis and 0.1, 0.5, 1, 5 or 10 mm increments are allowed")
+    feed=(120. if axis=="Z" else 300.) if abs(delta)>=5 else (30. if axis=="Z" else 60.)
+    feed=min(feed,envelope.profile.axes["XYZ".index(axis)].max_rate_mm_min)
+    return preview_jog(envelope,start,axis,delta,feed,margin_mm=MARGIN)
 
 def stopped(r,capacities):
     return (r.status.state=="Idle" and r.status.mpos is not None and not r.pins
@@ -66,7 +68,7 @@ def supervised_jog(session,envelope,preview,*,authorized,abort_requested):
         session.log("TX: "+command.decode().strip())
         if port.write(command)!=len(command):
             raise IOError("Incomplete jog write")
-        deadline=session.clock()+10.
+        deadline=session.clock()+max(10.,abs(delta)*60./checked.feed_mm_min+8.)
         total=0
         def line(until):
             nonlocal total

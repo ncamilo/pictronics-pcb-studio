@@ -41,7 +41,7 @@ def test_jog_rejects_wrong_home_and_units():
     with pytest.raises(ValueError,match="mm status"):
         j.envelope_from_home(SETTINGS.replace("$13=0","$13=1"),HOME)
 
-@pytest.mark.parametrize("delta",[0,2,5,100])
+@pytest.mark.parametrize("delta",[0,2,100])
 def test_only_small_increments(delta):
     e=j.envelope_from_home(SETTINGS,HOME)
     with pytest.raises(ValueError):
@@ -79,3 +79,16 @@ def test_cancel_after_send():
     with pytest.raises(ValueError,match="cancelled"):
         run(s,e,v,abort=lambda:CMD in p.sent)
     assert p.closed and p.sent[-2:]==[b"\x85",b"\x18"]
+
+
+@pytest.mark.parametrize("axis,delta,rate",[("X",5,300),("Y",10,300),("Z",-10,120)])
+def test_coarse_jog_preview(axis,delta,rate):
+    e=j.envelope_from_home(SETTINGS,HOME)
+    v=j.make_preview(e,HOME,axis,delta)
+    assert v.feed_mm_min==rate
+    assert v.target["XYZ".index(axis)]==HOME["XYZ".index(axis)]+delta
+
+def test_coarse_jog_respects_nominal_bounds():
+    e=j.envelope_from_home(SETTINGS,HOME)
+    with pytest.raises(ValueError):
+        j.make_preview(e,HOME,"X",-5)

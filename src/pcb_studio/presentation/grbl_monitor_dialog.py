@@ -326,7 +326,7 @@ class GrblMonitorDialog(QDialog):
         layout.addWidget(self.home_status)
         jog_row=QHBoxLayout()
         self.jog_step=QComboBox()
-        for step in (.1,.5,1.):
+        for step in (.1,.5,1.,5.,10.):
             self.jog_step.addItem(f"{step:g} mm",step)
         jog_row.addWidget(QLabel("Jog increment"))
         jog_row.addWidget(self.jog_step)
@@ -341,6 +341,9 @@ class GrblMonitorDialog(QDialog):
         self.abort_jog.clicked.connect(self.cancel_jog)
         jog_row.addWidget(self.abort_jog)
         layout.addLayout(jog_row)
+        self.direct_jog=QCheckBox("Arm direct Jog — one click per movement")
+        self.direct_jog.toggled.connect(self.arm_direct_jog)
+        layout.addWidget(self.direct_jog)
         self.jog_status=QLabel("Jog locked until successful homing in this connection.")
         self.jog_status.setWordWrap(True)
         layout.addWidget(self.jog_status)
@@ -430,6 +433,7 @@ class GrblMonitorDialog(QDialog):
         self.refresh()
 
     def connect_port(self):
+        self.direct_jog.setChecked(False)
         self.last_probe=None
         if self.worker is not None or not self.consent.isChecked() or self.ports.currentData() is None:
             return
@@ -474,6 +478,7 @@ class GrblMonitorDialog(QDialog):
             self.refresh()
 
     def on_controller_notice(self,data):
+        self.direct_jog.setChecked(False)
         self.last_probe=None
         notices,critical,has_status=data
         self.critical_alarm=critical
@@ -603,6 +608,7 @@ class GrblMonitorDialog(QDialog):
         if not self.worker.request_home():
             self.console.appendPlainText("Query queue busy; homing not requested")
             return
+        self.direct_jog.setChecked(False)
         self.last_probe=None
         self.homing=True
         self.jog_envelope=None
@@ -627,6 +633,17 @@ class GrblMonitorDialog(QDialog):
         self.jog_envelope=envelope if self.homing_verified else None
         self.refresh()
 
+    def arm_direct_jog(self,enabled):
+        if enabled:
+            answer=QMessageBox.warning(self,"Arm direct physical Jog",
+                "Each axis click immediately commands one move, including 5 or 10 mm. "
+                "Confirm spindle isolated, probe and cables clear, unobstructed travel and emergency stop accessible. "
+                "Stay at the machine. No continuous movement or queued repeats. Arm?",
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+            if answer!=QMessageBox.StandardButton.Yes or not self.direct_jog.isEnabled():
+                self.direct_jog.setChecked(False)
+        self.refresh()
+
     def start_jog(self,axis,sign):
         if not self.jog_buttons[axis,sign].isEnabled():
             return
@@ -637,13 +654,16 @@ class GrblMonitorDialog(QDialog):
         except ValueError as exc:
             self.jog_status.setText(str(exc))
             return
-        answer=QMessageBox.warning(self,"Confirm incremental physical jog",
-            f"Move {axis} to machine XYZ {preview.target} at {preview.feed_mm_min:g} mm/min. "
-            f"Nominal bounds {self.jog_envelope.minimum_machine_xyz} to {self.jog_envelope.maximum_machine_xyz}; margin 1 mm. "
-            "Confirm these bounds, actual clearance, spindle physically off, and emergency stop accessible. "
-            "Nominal limits cannot detect collisions. Proceed with one movement?",
-            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
-        if answer!=QMessageBox.StandardButton.Yes or not self.jog_buttons[axis,sign].isEnabled():
+        if not self.direct_jog.isChecked():
+            answer=QMessageBox.warning(self,"Confirm incremental physical jog",
+                f"Move {axis} to machine XYZ {preview.target} at {preview.feed_mm_min:g} mm/min. "
+                f"Nominal bounds {self.jog_envelope.minimum_machine_xyz} to {self.jog_envelope.maximum_machine_xyz}; margin 1 mm. "
+                "Confirm these bounds, actual clearance, spindle physically off, and emergency stop accessible. "
+                "Nominal limits cannot detect collisions. Proceed with one movement?",
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+            if answer!=QMessageBox.StandardButton.Yes or not self.jog_buttons[axis,sign].isEnabled():
+                return
+        if not self.jog_buttons[axis,sign].isEnabled():
             return
         if not self.worker.request_jog(preview):
             self.jog_status.setText("Query queue busy; jog not sent")
@@ -760,6 +780,7 @@ class GrblMonitorDialog(QDialog):
         if not self.worker.request_probe(plan):
             self.probe_status.setText("Queue busy; probe not sent.")
             return
+        self.direct_jog.setChecked(False)
         self.last_probe=None
         self.probing=True
         self.console.appendPlainText(f"Probe method: {self.probe_method.currentText()} | compensation {plan.thickness_mm:.3f} mm")
@@ -807,6 +828,7 @@ class GrblMonitorDialog(QDialog):
             self.refresh()
 
     def on_failure(self,message):
+        self.direct_jog.setChecked(False)
         self.last_probe=None
         self.error=message
         self.recovering=False
@@ -833,6 +855,7 @@ class GrblMonitorDialog(QDialog):
         self.refresh()
 
     def on_finished(self):
+        self.direct_jog.setChecked(False)
         self.last_probe=None
         worker=self.worker
         self.worker=None
@@ -890,6 +913,11 @@ class GrblMonitorDialog(QDialog):
                    and self.jog_envelope is not None and r is not None
                    and stopped(r,self.capacities))
         self.jog_step.setEnabled(jog_ready)
+        self.direct_jog.setEnabled(jog_ready)
+        if not jog_ready and not self.jogging and self.direct_jog.isChecked():
+            self.direct_jog.blockSignals(True)
+            self.direct_jog.setChecked(False)
+            self.direct_jog.blockSignals(False)
         probe_ready=jog_ready and self.input_diagnostics.completed("P") and self.input_diagnostics.state("P")=="not active"
         self.probe_start.setEnabled(probe_ready)
         self.probe_distance.setEnabled(jog_ready)
@@ -932,7 +960,7 @@ class GrblMonitorDialog(QDialog):
         if not motion and not jog_ready:
             self.jog_status.setText("Jog locked: requires verified home, stopped telemetry and known empty buffers.")
         elif jog_ready and self.jog_status.text().startswith("Jog locked"):
-            self.jog_status.setText("Jog ready for supervised single increments. XY 60, Z 30 mm/min.")
+            self.jog_status.setText("Jog ready. Fine XY/Z 60/30; coarse 300/120 mm/min (limited by profile).")
         # Profile handoff requires explicit disconnect, so no port remains open.
         valid=False
         if idle and self.settings:

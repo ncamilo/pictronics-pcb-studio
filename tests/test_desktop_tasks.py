@@ -554,10 +554,16 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         dialog.home_button.click()
         wait_until(lambda:dialog.jog_buttons["X",1].isEnabled())
         assert dialog.homing_verified and dialog.zero_buttons["XY"].isEnabled()
+        assert [dialog.jog_step.itemData(i) for i in range(dialog.jog_step.count())]==[.1,.5,1.,5.,10.]
         monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
         dialog.jog_buttons["X",1].click()
         assert len(calls)==1 and not dialog.jogging
+        dialog.direct_jog.setChecked(True)
+        assert not dialog.direct_jog.isChecked()
         monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.Yes)
+        dialog.direct_jog.setChecked(True)
+        assert dialog.direct_jog.isChecked()
+        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
         dialog.jog_buttons["X",1].click()
         assert dialog.jogging and not dialog.disconnect_button.isEnabled()
         assert not any(b.isEnabled() for b in dialog.jog_buttons.values())
