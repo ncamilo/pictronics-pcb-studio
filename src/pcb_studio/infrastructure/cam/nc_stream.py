@@ -47,7 +47,7 @@ def _collapsed(a,b):
         tuple(float(_number(v)) for v in a)==tuple(float(_number(v)) for v in b))
 
 
-def _prepare(job,setup,settings,start_xy,frame,*,vectorized=True):
+def _prepare(job,setup,settings,start_xy,frame,*,vectorized=True,isolation_only=False):
     require(isinstance(frame,WorkFrame) and isinstance(setup,DepthSetup),"Invalid frame or depth setup")
     validate_xy(start_xy)
     for v in (*start_xy,setup.safe_z_mm):
@@ -60,8 +60,11 @@ def _prepare(job,setup,settings,start_xy,frame,*,vectorized=True):
     require(len(settings)==len(job.stages),"One process setting per stage")
     ranks={"isolation":0,"drill":1,"mill_slot":2,"cutout_internal":3,"cutout_external":4}
     order=[ranks.get(s.operation,-1) for s in job.stages]
-    require(-1 not in order and order==sorted(order) and order[-1]==4 and order.count(4)==1,
-            "Invalid CAM stage order")
+    if isolation_only:
+        require(bool(order) and all(rank==0 for rank in order),"Expected isolation-only stages")
+    else:
+        require(-1 not in order and order==sorted(order) and order[-1]==4 and order.count(4)==1,
+                "Invalid CAM stage order")
     tools=tuple(CuttingTool(f"virtual-{i}","Virtual preview tool",
                 "drill" if s.operation=="drill" else "end_mill",
                 s.diameter_mm,p.depth_mm) for i,(s,p) in enumerate(zip(job.stages,settings)))
@@ -290,7 +293,7 @@ def verify_stream_stage(stream,job,stage,p,setup,frame,previous_xy,tick=lambda n
 
 def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),progress=None,
                   arc_project=None,arc_tolerance=0.001,profile=None,vectorized=True,
-                  proposal_vectorized=False):
+                  proposal_vectorized=False,isolation_only=False):
     started=perf_counter()
     if profile is not None:
         profile.clear()
@@ -298,7 +301,8 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
                        vectorized=vectorized,proposal_vectorized=proposal_vectorized)
     if progress:
         progress("Preparing NC streaming export")
-    settings,plans,budget=_prepare(job,setup,settings,start_xy,frame,vectorized=vectorized)
+    settings,plans,budget=_prepare(job,setup,settings,start_xy,frame,vectorized=vectorized,
+                                  isolation_only=isolation_only)
     if profile is not None:
         profile["preflight_seconds"]=perf_counter()-started
     phase_start=perf_counter()
