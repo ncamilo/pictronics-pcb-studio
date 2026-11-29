@@ -4,7 +4,7 @@ from threading import Event
 from time import monotonic
 from PySide6.QtCore import QThread,Signal
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QGridLayout,QLabel,
-    QPushButton,QComboBox,QCheckBox,QPlainTextEdit,QLineEdit)
+    QPushButton,QComboBox,QCheckBox,QPlainTextEdit,QLineEdit,QMessageBox)
 from pcb_studio.infrastructure.cnc import grbl_monitor as monitor
 from pcb_studio.infrastructure.cnc import grbl_inspector as inspector
 
@@ -15,18 +15,30 @@ class MonitorWorker(QThread):
     connected=Signal()
     metadata=Signal(object)
     failed=Signal(str)
+    homed=Signal(object)
 
     def __init__(self,device,parent=None,*,factory=monitor.QuerySession):
         super().__init__(parent)
         self.device,self.factory=device,factory
         self.stop_requested=Event()
         self.commands=Queue(maxsize=1)
+        self.home_abort=Event()
 
     def request(self,command):
         if command not in monitor.QUERIES or self.stop_requested.is_set():
             return False
         try:
             self.commands.put_nowait(command)
+            return True
+        except Full:
+            return False
+
+    def request_home(self):
+        if self.stop_requested.is_set():
+            return False
+        self.home_abort.clear()
+        try:
+            self.commands.put_nowait("supervised_home")
             return True
         except Full:
             return False
@@ -52,7 +64,13 @@ class MonitorWorker(QThread):
                     continue
                 if self.stop_requested.is_set():
                     break
-                session.query(command)
+                if command=="supervised_home":
+                    from pcb_studio.infrastructure.cnc.grbl_homing import supervised_home
+                    result=supervised_home(session,authorized=True,
+                        abort_requested=lambda:self.home_abort.is_set() or self.stop_requested.is_set())
+                    self.homed.emit(result)
+                else:
+                    session.query(command)
                 self.reading.emit(session.latest)
                 self.metadata.emit((session.capacities,session.settings))
         except Exception as exc:
@@ -68,10 +86,12 @@ class MonitorWorker(QThread):
 class GrblMonitorDialog(QDialog):
     def __init__(self,parent=None):
         super().__init__(parent)
-        self.setWindowTitle("GRBL USB Monitor — READ ONLY")
+        self.setWindowTitle("GRBL USB Monitor — supervised homing available")
         self.resize(820,630)
         self.worker=None
         self.online=False
+        self.homing=False
+        self.homing_verified=False
         self.close_pending=False
         self.error=None
         self.settings=None
@@ -80,7 +100,7 @@ class GrblMonitorDialog(QDialog):
         layout=QVBoxLayout(self)
         note=QLabel("Physical USB queries only. Opening the port may reset some controllers. "
                     "Stop the machine, switch off spindle and close other senders before connecting. "
-                    "No homing, unlock, movement, settings writes or G-code streaming.")
+                    "Queries only except explicitly supervised Homing. No jog, unlock, settings writes or G-code streaming.")
         note.setWordWrap(True)
         layout.addWidget(note)
         row=QHBoxLayout()
@@ -129,6 +149,17 @@ class GrblMonitorDialog(QDialog):
                               "Activate and release accessible sensors individually with machine stopped.")
         self.input_hint.setWordWrap(True)
         layout.addWidget(self.input_hint)
+        row=QHBoxLayout()
+        self.home_button=QPushButton("Homing ($H) — physical motion")
+        self.home_button.clicked.connect(self.start_home)
+        self.abort_home=QPushButton("Abort homing (Ctrl+X)")
+        self.abort_home.clicked.connect(self.cancel_home)
+        self.home_status=QLabel("Machine reference not established by this session")
+        self.home_status.setWordWrap(True)
+        for widget in (self.home_button,self.abort_home):
+            row.addWidget(widget)
+        layout.addLayout(row)
+        layout.addWidget(self.home_status)
         self.refresh_inputs()
         self.capacity_label=QLabel("Reported capacities: unknown (send $I)")
         layout.addWidget(self.capacity_label)
@@ -167,6 +198,8 @@ class GrblMonitorDialog(QDialog):
         if self.worker is not None or not self.consent.isChecked() or self.ports.currentData() is None:
             return
         self.settings=self.capacities=self.error=None
+        self.homing_verified=False
+        self.home_status.setText("Machine reference not established by this session")
         self.input_diagnostics.reset()
         self.refresh_inputs()
         self.capacity_label.setText("Reported capacities: unknown (send $I)")
@@ -179,6 +212,7 @@ class GrblMonitorDialog(QDialog):
         self.worker.connected.connect(self.on_connected)
         self.worker.metadata.connect(self.on_metadata)
         self.worker.failed.connect(self.on_failure)
+        self.worker.homed.connect(self.on_homed)
         self.worker.finished.connect(self.on_finished)
         self.refresh()
         self.worker.start()
@@ -227,12 +261,45 @@ class GrblMonitorDialog(QDialog):
                                 "Missing Pn may mean inactive or reporting unavailable. "
                                 "Sampled diagnostics only; not a motion safety interlock.")
 
+    def start_home(self):
+        if not self.home_button.isEnabled() or self.worker is None:
+            return
+        answer=QMessageBox.warning(self,"Confirm physical homing",
+            "All axes may move. Confirm correct homing directions, unobstructed travel, probe removed, "
+            "spindle physically off and emergency stop accessible. Stay at the machine. "
+            "On timeout or abort, the software attempts Ctrl+X; it cannot guarantee a physical stop. "
+            "Do not rely on USB to stop motion. Start homing now?",
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes or not self.home_button.isEnabled():
+            return
+        if not self.worker.request_home():
+            self.console.appendPlainText("Query queue busy; homing not requested")
+            return
+        self.homing=True
+        self.homing_verified=False
+        self.home_status.setText("Homing preflight / awaiting controller completion; status polling suspended")
+        self.refresh()
+
+    def cancel_home(self):
+        if self.homing and self.worker is not None:
+            self.worker.home_abort.set()
+            self.home_status.setText("Abort requested — use physical emergency stop if needed")
+            self.abort_home.setEnabled(False)
+
+    def on_homed(self,result):
+        self.homing=False
+        self.homing_verified=True
+        self.home_status.setText("Homing acknowledged; Idle machine position reported. Not a machining approval.")
+        self.show_reading(result)
+
     def send_query(self):
-        if self.online and self.worker is not None:
+        if self.online and not self.homing and self.worker is not None:
             if not self.worker.request(self.command.currentText()):
                 self.console.appendPlainText("Query queue busy")
 
     def disconnect_port(self):
+        if self.homing:
+            return
         if self.worker is not None:
             self.online=False
             self.state.setText("Disconnecting...")
@@ -243,6 +310,10 @@ class GrblMonitorDialog(QDialog):
 
     def on_failure(self,message):
         self.error=message
+        self.online=False
+        self.homing=False
+        self.homing_verified=False
+        self.home_status.setText("Reference not established / session failed; verify machine physically")
         self.input_diagnostics.reset()
         self.refresh_inputs()
         self.settings=self.capacities=None
@@ -253,6 +324,9 @@ class GrblMonitorDialog(QDialog):
         worker=self.worker
         self.worker=None
         self.online=False
+        self.homing=False
+        self.homing_verified=False
+        self.home_status.setText("Machine reference not established by this session")
         self.state.setText("Disconnected"+(" — session error" if self.error else ""))
         for label in self.values.values():
             label.setText("—")
@@ -272,11 +346,14 @@ class GrblMonitorDialog(QDialog):
     def refresh(self,*_):
         idle=self.worker is None
         self.connect_button.setEnabled(idle and self.consent.isChecked() and self.ports.currentData() is not None)
-        self.disconnect_button.setEnabled(not idle and not self.worker.stop_requested.is_set())
+        self.disconnect_button.setEnabled(not idle and not self.homing and not self.worker.stop_requested.is_set())
         for widget in (self.ports,self.scan,self.consent):
             widget.setEnabled(idle)
-        self.send.setEnabled(self.online)
-        self.command.setEnabled(self.online)
+        self.send.setEnabled(self.online and not self.homing)
+        self.command.setEnabled(self.online and not self.homing)
+        ready=self.online and not self.homing and all(self.input_diagnostics.completed(p) and self.input_diagnostics.state(p)=="not active" for p in "XYZ") and self.input_diagnostics.state("P")!="active"
+        self.home_button.setEnabled(ready)
+        self.abort_home.setEnabled(self.homing and not self.worker.home_abort.is_set())
         # Profile handoff requires explicit disconnect, so no port remains open.
         valid=False
         if idle and self.settings:
@@ -289,6 +366,9 @@ class GrblMonitorDialog(QDialog):
         self.use.setEnabled(valid)
 
     def done(self,result):
+        if self.homing:
+            self.console.appendPlainText("Homing pending; abort or wait for controller completion before closing.")
+            return
         if self.worker is not None:
             self.close_pending=True
             self.disconnect_port()
@@ -296,6 +376,10 @@ class GrblMonitorDialog(QDialog):
         super().done(result)
 
     def closeEvent(self,event):
+        if self.homing:
+            self.console.appendPlainText("Homing pending; abort or wait for controller completion before closing.")
+            event.ignore()
+            return
         if self.worker is not None:
             self.close_pending=True
             self.disconnect_port()

@@ -8,7 +8,7 @@ import re
 from math import isfinite
 from pcb_studio.infrastructure.cnc import grbl_inspector as g
 
-QUERIES=("?","$I","$$","$#","$G")
+QUERIES=("?","$I","$$","$#","$G","$N")
 _PREFIXES=tuple("["+x+":" for x in ("G54","G55","G56","G57","G58","G59","G28","G30","G92","TLO","PRB"))
 _OPT=re.compile(r"\[OPT:([^,]*),(\d+),(\d+)\]")
 
@@ -157,6 +157,7 @@ class QuerySession:
             "$$":lambda s:bool(g._SETTING.fullmatch(s)),
             "$#":lambda s:s.startswith(_PREFIXES) and s.endswith("]"),
             "$G":lambda s:s.startswith("[GC:") and s.endswith("]"),
+            "$N":lambda s:bool(re.fullmatch(r"\$N[01]=[^\r\n]*",s)),
         }
         self.log("TX: "+command)
         try:
