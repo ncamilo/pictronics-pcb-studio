@@ -64,7 +64,7 @@ def parse_contact(line):
         raise ValueError("Probe contact not successful")
     return values
 
-def supervised_probe(session,envelope,plan,*,authorized,abort_requested):
+def supervised_probe(session,envelope,plan,*,authorized,abort_requested,scan_plan=None,expected_g54=None):
     if authorized is not True or session.port is None:
         raise ValueError("Explicit supervised probe authorization required")
     def abort():
@@ -80,7 +80,27 @@ def supervised_probe(session,envelope,plan,*,authorized,abort_requested):
     r=session.poll(log=True)
     if not stopped(r,session.capacities) or not close_enough(r.status.mpos,plan.start,.001):
         raise ValueError("Stopped position changed or probe input active")
-    checked=plan_probe(envelope,r.status.mpos,round(plan.start[2]-plan.target[2],6),plan.thickness_mm)
+    probe_feed,retract_feed=FEED,RETRACT_FEED
+    if scan_plan is None:
+        checked=plan_probe(envelope,r.status.mpos,round(plan.start[2]-plan.target[2],6),plan.thickness_mm)
+    else:
+        from pcb_studio.domain.autolevel import ScanPlan
+        if (not isinstance(scan_plan,ScanPlan) or plan.thickness_mm!=0
+                or not close_enough(old,expected_g54,.001)
+                or scan_plan.check_machine(envelope,old)):
+            raise ValueError("Autolevel probe requires verified scan plan and unchanged G54")
+        # The only scan descent is from the configured safe work Z to Z min.
+        if (abs(r.status.mpos[2]-(old[2]+scan_plan.z_safe))>.002
+                or abs(plan.target[2]-(old[2]+scan_plan.z_min))>.001):
+            raise ValueError("Scan probe does not match safe Z and search limit")
+        if not any(abs(r.status.mpos[0]-(old[0]+x))<=TOLERANCE
+                   for x in scan_plan.grid.x) or not any(
+                   abs(r.status.mpos[1]-(old[1]+y))<=TOLERANCE for y in scan_plan.grid.y):
+            raise ValueError("Probe is not at a planned grid point")
+        probe_feed,retract_feed=scan_plan.probe_feed,scan_plan.retract_feed
+        preview=preview_jog(envelope,r.status.mpos,"Z",plan.target[2]-r.status.mpos[2],
+                            probe_feed,margin_mm=MARGIN)
+        checked=ProbePlan(preview.start,preview.target,0.)
     if not close_enough(checked.target,plan.target,.001):
         raise ValueError("Probe plan changed")
     if r.status.wco is not None and not close_enough(r.status.wco,old,.002):
@@ -125,8 +145,8 @@ def supervised_probe(session,envelope,plan,*,authorized,abort_requested):
         return rr
     try:
         # Absolute work-coordinate target; old G54 is verified, G92/TLO are zero.
-        send(f"G38.3 G90 G21 Z{checked.target[2]-old[2]:.3f} F{FEED:g}\n".encode())
-        deadline=session.clock()+12.
+        send(f"G38.3 G90 G21 Z{checked.target[2]-old[2]:.3f} F{probe_feed:g}\n".encode())
+        deadline=session.clock()+max(12.,60*(checked.start[2]-checked.target[2])/probe_feed+8.)
         contact=None
         success=False
         while True:
@@ -166,10 +186,10 @@ def supervised_probe(session,envelope,plan,*,authorized,abort_requested):
             raise ValueError("Contact position or stopped buffers not confirmed")
         # Return only to the same authorized Z start, at low feed. No XY movement.
         abort()
-        send(f"G53 G90 G21 G1 Z{checked.start[2]:.3f} F{RETRACT_FEED:g}\n".encode())
+        send(f"G53 G90 G21 G1 Z{checked.start[2]:.3f} F{retract_feed:g}\n".encode())
         if read(session.clock()+2.)!="ok":
             raise ValueError("Retract not acknowledged")
-        deadline=session.clock()+10.
+        deadline=session.clock()+max(10.,60*(checked.start[2]-checked.target[2])/retract_feed+8.)
         while session.clock()<deadline:
             rr=poll_segment(min(contact[2],rr.status.mpos[2]),checked.start[2],
                             allow_run=True,allow_probe=True)

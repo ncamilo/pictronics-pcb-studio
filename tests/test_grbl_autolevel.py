@@ -1,0 +1,84 @@
+"""Offline tests: fake session and scripted motion/probe results, never hardware."""
+from types import SimpleNamespace
+import pytest
+from pcb_studio.domain.autolevel import ScanPlan,plan_grid_counts
+from pcb_studio.infrastructure.cnc import grbl_autolevel as a
+from pcb_studio.infrastructure.cnc.grbl_monitor import parse_reading
+from pcb_studio.infrastructure.cnc.grbl_probe import ProbeResult,NoContact
+from pcb_studio.infrastructure.cnc.grbl_jog import envelope_from_home
+from test_grbl_jog import SETTINGS,HOME
+
+OLD=(-377.,-377.,-40.)
+def reading(p):
+    return parse_reading(f"<Idle|MPos:{p[0]},{p[1]},{p[2]}|Bf:35,254|FS:0,0>")
+class Session:
+    port=object()
+    settings=SETTINGS
+    capacities=(35,254)
+    def __init__(self):
+        self.latest=reading((-377.,-377.,-38.))
+    def poll(self,**kwargs):
+        return self.latest
+    def query(self,cmd):
+        if cmd=="$G":
+            return ("[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]",)
+        assert cmd=="$#"
+        return ("[G54:-377,-377,-40]",*[f"[G{i}:0,0,0]" for i in range(55,60)],
+                "[G92:0,0,0]","[TLO:0]")
+def setup(monkeypatch,fail_at=None):
+    s=Session()
+    e=envelope_from_home(SETTINGS,HOME)
+    plan=ScanPlan(plan_grid_counts(0,10,0,5,3,2),-2,2,5,1000,300)
+    calls=[]
+    def jog(session,envelope,preview,**kwargs):
+        assert kwargs["scan_travel"] and preview.start[2]==preview.target[2]==-38.
+        assert preview.feed_mm_min==1000
+        calls.append(("xy",preview.target))
+        session.latest=reading(preview.target)
+        return session.latest
+    def probe(session,envelope,p,**kwargs):
+        assert p.start[2]==-38. and p.target[2]==-42. and p.thickness_mm==0
+        assert kwargs["scan_plan"] is plan and kwargs["expected_g54"]==OLD
+        calls.append(("probe",p.start))
+        if sum(k=="probe" for k,_ in calls)==fail_at:
+            session.latest=reading(p.target)
+            return NoContact(session.latest,p.target)
+        contact=(*p.start[:2],-40.+.1*(p.start[0]+377)/10)
+        return ProbeResult(session.latest,contact,contact[2],0.,OLD)
+    monkeypatch.setattr(a,"supervised_jog",jog)
+    monkeypatch.setattr(a,"supervised_probe",probe)
+    return s,e,plan,calls
+
+def test_scan_complete_serpentine_and_progress(monkeypatch):
+    s,e,p,calls=setup(monkeypatch)
+    updates=[]
+    out=a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False,
+                         progress=lambda sample,n,total,r:updates.append((n,total)))
+    assert out.complete and len(out.samples)==6
+    assert updates==[(n,6) for n in range(1,7)]
+    assert [xy[:2] for kind,xy in calls if kind=="probe"]==[
+        (-377,-377),(-372,-377),(-367,-377),(-367,-372),(-372,-372),(-377,-372)]
+    assert out.height_map().interpolate(10,5)==pytest.approx(.1)
+
+def test_no_contact_stops_without_next_travel_or_compensation(monkeypatch):
+    s,e,p,calls=setup(monkeypatch,fail_at=2)
+    out=a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False)
+    assert not out.complete and out.reason=="no contact" and len(out.samples)==1
+    assert [k for k,_ in calls]==["probe","xy","probe"]
+    with pytest.raises(ValueError,match="Incomplete"):
+        out.height_map()
+
+def test_reject_wrong_start_and_no_consent(monkeypatch):
+    s,e,p,calls=setup(monkeypatch)
+    with pytest.raises(ValueError,match="authorization"):
+        a.scan_autolevel(s,e,p,authorized=False,abort_requested=lambda:False)
+    s.latest=reading((-377,-377,-39))
+    with pytest.raises(ValueError,match="first XY"):
+        a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False)
+    assert not calls
+
+def test_cancel_between_points(monkeypatch):
+    s,e,p,calls=setup(monkeypatch)
+    with pytest.raises(ValueError,match="cancelled"):
+        a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:len(calls)>0)
+    assert [k for k,_ in calls]==["probe"]

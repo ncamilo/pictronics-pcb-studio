@@ -35,7 +35,7 @@ def stopped(r,capacities):
             and r.rpm==0 and r.feed==0 and capacities is not None
             and (r.planner_free,r.rx_free)==capacities)
 
-def supervised_jog(session,envelope,preview,*,authorized,abort_requested):
+def supervised_jog(session,envelope,preview,*,authorized,abort_requested,scan_travel=False):
     """Requires a session-specific home envelope and explicitly confirmed preview.
     The worker owns the serial port. ACK alone never means movement completed.
     """
@@ -58,11 +58,16 @@ def supervised_jog(session,envelope,preview,*,authorized,abort_requested):
         raise ValueError("Stopped machine position or buffer state changed; jog not sent")
     k="XYZ".index(preview.axis)
     delta=round(preview.target[k]-preview.start[k],6)
-    checked=make_preview(envelope,r.status.mpos,preview.axis,delta)
+    if scan_travel is True:
+        if preview.axis not in ("X","Y"):
+            raise ValueError("Scan travel is horizontal only")
+        checked=preview_jog(envelope,r.status.mpos,preview.axis,delta,preview.feed_mm_min,margin_mm=MARGIN)
+    else:
+        checked=make_preview(envelope,r.status.mpos,preview.axis,delta)
     if not close_enough(checked.target,preview.target,.001):
         raise ValueError("Jog target changed; jog not sent")
     abort()
-    command=f"$J=G91 G21 {checked.axis}{delta:.3f} F{checked.feed_mm_min:.0f}\n".encode("ascii")
+    command=f"$J=G91 G21 {checked.axis}{delta:.3f} F{checked.feed_mm_min:g}\n".encode("ascii")
     port=session.port
     try:
         session.log("TX: "+command.decode().strip())
