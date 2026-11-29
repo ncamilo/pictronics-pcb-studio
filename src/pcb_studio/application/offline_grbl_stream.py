@@ -6,7 +6,7 @@ from pcb_studio.infrastructure.grbl_emulator import GrblEmulator
 class OfflineStreamer:
     """Intentionally accepts only the emulator; cannot open a physical port."""
 
-    def __init__(self,emulator,lines,*,window=None):
+    def __init__(self,emulator,lines,*,window=None,on_response=None):
         if type(emulator) is not GrblEmulator:
             raise ValueError("Offline emulator required")
         self.emulator=emulator
@@ -26,6 +26,7 @@ class OfflineStreamer:
         self.state="streaming"
         self.controller_state="Idle"
         self.error=None
+        self.on_response=on_response
 
     def _fail(self,message):
         self.error=message
@@ -63,6 +64,8 @@ class OfflineStreamer:
 
     def _consume(self):
         for response in self.emulator.read_lines():
+            if self.on_response is not None:
+                self.on_response(response)
             if response=="ok" or response.startswith("error:"):
                 if not self.pending:
                     self._fail("Unsolicited acknowledgement")
