@@ -1,0 +1,106 @@
+"""Offline rectangular height map in work coordinates (mm).
+No serial transport, motion authorization, extrapolation or G-code generation.
+"""
+from dataclasses import dataclass
+from bisect import bisect_right
+from math import ceil,isfinite
+
+MAX_POINTS=2500
+MIN_SPACING=.1
+
+def number(value):
+    if type(value) not in (float,int) or not isfinite(value):
+        raise ValueError("Finite numeric value required")
+    return float(value)
+
+@dataclass(frozen=True)
+class Grid:
+    x: tuple[float,...]
+    y: tuple[float,...]
+
+    def __post_init__(self):
+        for axis in (self.x,self.y):
+            if not isinstance(axis,tuple) or not 2<=len(axis)<=MAX_POINTS:
+                raise ValueError("At least two coordinates per axis required")
+            for v in axis:
+                if abs(number(v))>10000:
+                    raise ValueError("Coordinate outside offline planning range")
+            if any(b<=a for a,b in zip(axis,axis[1:])):
+                raise ValueError("Grid coordinates must increase")
+        if self.count>MAX_POINTS:
+            raise ValueError("Grid exceeds 2500 points")
+
+    @property
+    def count(self):
+        return len(self.x)*len(self.y)
+
+    def scan_indices(self):
+        """Serpentine order; indices are (row Y, column X)."""
+        for row in range(len(self.y)):
+            columns=range(len(self.x)) if row%2==0 else range(len(self.x)-1,-1,-1)
+            for column in columns:
+                yield row,column
+
+    def scan_points(self):
+        return tuple((self.x[c],self.y[r]) for r,c in self.scan_indices())
+
+def plan_grid(xmin,xmax,ymin,ymax,max_spacing):
+    xmin,xmax,ymin,ymax,s=map(number,(xmin,xmax,ymin,ymax,max_spacing))
+    if not MIN_SPACING<=s<=10000 or xmax<=xmin or ymax<=ymin:
+        raise ValueError("Increasing bounds and spacing >= 0.1 mm required")
+    if max(abs(v) for v in (xmin,xmax,ymin,ymax))>10000:
+        raise ValueError("Coordinate outside offline planning range")
+    nx,ny=ceil((xmax-xmin)/s)+1,ceil((ymax-ymin)/s)+1
+    if nx*ny>MAX_POINTS:
+        raise ValueError("Grid exceeds 2500 points; increase spacing")
+    def axis(lo,hi,n):
+        return tuple(lo+(hi-lo)*i/(n-1) for i in range(n-1))+(hi,)
+    return Grid(axis(xmin,xmax,nx),axis(ymin,ymax,ny))
+
+class HeightMap:
+    """Samples are signed Z heights relative to existing work zero.
+    Missing samples stay missing; no assumed zero or re-centering.
+    """
+    def __init__(self,grid):
+        if not isinstance(grid,Grid):
+            raise ValueError("Grid required")
+        self.grid=grid
+        self.samples={}
+
+    def set_sample(self,row,column,height):
+        if type(row) is not int or type(column) is not int or not (
+                0<=row<len(self.grid.y) and 0<=column<len(self.grid.x)):
+            raise ValueError("Sample outside grid")
+        key=(row,column)
+        if height is None:
+            self.samples.pop(key,None)
+        else:
+            self.samples[key]=number(height)
+
+    @property
+    def complete(self):
+        return len(self.samples)==self.grid.count
+
+    def stats(self):
+        if not self.samples:
+            return None
+        lo,hi=min(self.samples.values()),max(self.samples.values())
+        return lo,hi,hi-lo
+
+    def interpolate(self,x,y):
+        x,y=number(x),number(y)
+        if not self.complete:
+            raise ValueError("Complete all samples before interpolation")
+        def cell(axis,v):
+            if not axis[0]<=v<=axis[-1]:
+                raise ValueError("Point outside measured grid; no extrapolation")
+            i=min(bisect_right(axis,v)-1,len(axis)-2)
+            return i,(v-axis[i])/(axis[i+1]-axis[i])
+        c,u=cell(self.grid.x,x)
+        r,v=cell(self.grid.y,y)
+        z00,z10=self.samples[r,c],self.samples[r,c+1]
+        z01,z11=self.samples[r+1,c],self.samples[r+1,c+1]
+        return (1-v)*((1-u)*z00+u*z10)+v*((1-u)*z01+u*z11)
+
+    def compensated_z(self,x,y,programmed_z):
+        return number(programmed_z)+self.interpolate(x,y)

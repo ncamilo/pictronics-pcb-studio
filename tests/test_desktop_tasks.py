@@ -619,3 +619,25 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         wait_until(lambda:dialog.worker is None)
         assert all(not b.isEnabled() for b in dialog.jog_buttons.values())
         dialog.close()
+
+
+def test_offline_autolevel_grid_and_manual_heights(window):
+    from pcb_studio.presentation.autolevel_dialog import AutolevelDialog
+    assert window.autolevel_button.isEnabled()
+    dialog=AutolevelDialog(window)
+    assert not dialog.evaluate.isEnabled()
+    dialog.bounds[1].setValue(5)
+    dialog.bounds[3].setValue(5)
+    dialog.generate.click()
+    assert dialog.table.rowCount()==2 and dialog.table.columnCount()==2
+    for r,c,z in ((0,0,"0"),(0,1,"0,2"),(1,0,"-0.1"),(1,1,"bad")):
+        dialog.table.item(r,c).setText(z)
+    assert not dialog.evaluate.isEnabled()
+    dialog.table.item(1,1).setText("0.5")
+    assert dialog.evaluate.isEnabled()
+    dialog.query_x.setValue(2.5)
+    dialog.query_y.setValue(2.5)
+    dialog.evaluate.click()
+    assert "Z=0.150 mm" in dialog.result.text()
+    assert "compensated Z=0.050 mm" in dialog.result.text()
+    dialog.close()
