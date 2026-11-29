@@ -1,0 +1,217 @@
+"""Independent two-face CAM parameters and read-only phase inspection."""
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen, QPainterPath
+from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
+    QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit, QDialogButtonBox, QGroupBox,
+    QPlainTextEdit, QWidget)
+from pcb_studio.domain.pcb import outline_boards
+from pcb_studio.infrastructure.cam.multi_tool_preview import ToolSpec
+from pcb_studio.infrastructure.cam.cutout_preview import Tab
+
+
+def number(value, lo, hi, decimals=3):
+    field=QDoubleSpinBox()
+    field.setDecimals(decimals)
+    field.setRange(lo,hi)
+    field.setValue(value)
+    return field
+
+
+class FaceSettings(QGroupBox):
+    def __init__(self,title):
+        super().__init__(title)
+        form=QFormLayout(self)
+        self.diameter=number(.15,.001,10)
+        self.target=number(.15,.003,10)
+        self.passes=QSpinBox()
+        self.passes.setRange(1,100)
+        self.overlap=number(20,0,99.9,1)
+        self.mode=QComboBox()
+        for label,key in (("Fixed passes","fixed"),("Adaptive","adaptive"),("Legacy","legacy")):
+            self.mode.addItem(label,key)
+        for label,field in (("Effective diameter (mm)",self.diameter),("Target width (mm)",self.target),
+                            ("Passes",self.passes),("Overlap (%)",self.overlap),("Mode",self.mode)):
+            form.addRow(label,field)
+
+    def selection(self):
+        return (ToolSpec(self.diameter.value(),self.passes.value(),
+                         self.overlap.value()/100,self.mode.currentData()),),self.target.value()
+
+
+class DoubleCamDialog(QDialog):
+    def __init__(self,project,registration,parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Plan Double-Sided CAM (offline)")
+        self.project=project
+        self.registration=registration
+        layout=QVBoxLayout(self)
+        note=QLabel("Separate nominal isolation tools per face. Fixture settings define stock and XY. "
+                    "Drilling and cutout are planned once, on Bottom. No NC or physical machine commands.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        row=QHBoxLayout()
+        self.top=FaceSettings("Top isolation")
+        self.bottom=FaceSettings("Bottom isolation")
+        row.addWidget(self.top)
+        row.addWidget(self.bottom)
+        layout.addLayout(row)
+        form=QFormLayout()
+        self.cutter=number(1,.001,10)
+        self.width=number(2,.001,20)
+        self.anchors=QLineEdit()
+        self.anchors.setPlaceholderText("x,y; x,y (original outline XY)")
+        form.addRow("Cutout cutter (mm)",self.cutter)
+        form.addRow("Tab width (mm)",self.width)
+        form.addRow("Tab anchors",self.anchors)
+        layout.addLayout(form)
+        self.status=QLabel("No anchors = no holding tabs. Physical retention is not verified.")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Generate preview")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def selection(self):
+        top,tt=self.top.selection()
+        bottom,bt=self.bottom.selection()
+        anchors=tuple(tuple(float(v.strip()) for v in part.split(","))
+                      for part in self.anchors.text().split(";") if part.strip())
+        tabs=tuple(Tab(xy,self.width.value()) for xy in anchors)
+        return dict(top_tools=top,bottom_tools=bottom,top_target_mm=tt,bottom_target_mm=bt,
+                    cutout_diameter_mm=self.cutter.value(),tabs=tabs)
+
+    def accept(self):
+        try:
+            self.selection()
+        except (ValueError,TypeError) as exc:
+            self.status.setText(str(exc))
+            return
+        super().accept()
+
+
+# Preview remains bounded; oversized phases show a summary instead of a misleading partial path.
+MAX_PREVIEW_VERTICES=150000
+
+
+class PhaseCanvas(QWidget):
+    def __init__(self,project,job):
+        super().__init__()
+        self.project=project
+        self.job=job
+        self.phase=None
+        self.paths=()
+        self.omitted=False
+        self.setMinimumSize(480,320)
+
+    def set_phase(self,phase):
+        self.phase=phase
+        self.paths=()
+        self.omitted=False
+        # Count existing canonical paths first, without duplicating the full geometry.
+        total=0
+        for stage in phase.stages:
+            if stage.operation=="isolation":
+                iso=self.job.top_isolation if phase.face=="top" else self.job.bottom_job.isolation
+                total+=sum(len(r.coordinates) for r in iso.stages[stage.source_index].rings)
+            elif stage.operation in ("drill","mill_slot"):
+                total+=2*stage.feature_count
+            elif stage.operation=="cutout_internal":
+                total+=sum(map(len,self.job.bottom_job.cutout.internal_paths))
+            elif stage.operation=="cutout_external":
+                total+=sum(map(len,self.job.bottom_job.cutout.exterior_paths))
+        if total>MAX_PREVIEW_VERTICES:
+            self.omitted=True
+        else:
+            self.paths=tuple((s.operation,self.job.paths_work(phase,s)) for s in phase.stages)
+        self.update()
+
+    def paintEvent(self,event):
+        p=QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(self.rect(),QColor("#182638"))
+        if self.phase is None:
+            return
+        frame=self.phase.frame
+        stock=tuple(frame.to_work(xy) for xy in self.job.stock.exterior)
+        w=max(x for x,y in stock)
+        h=max(y for x,y in stock)
+        scale=min((self.width()-48)/w,(self.height()-48)/h)
+        left,bottom=(self.width()-w*scale)/2,(self.height()+h*scale)/2
+        def point(xy):
+            return QPointF(left+xy[0]*scale,bottom-xy[1]*scale)
+        def path_for(coords):
+            path=QPainterPath()
+            path.moveTo(point(coords[0]))
+            for xy in coords[1:]:
+                path.lineTo(point(xy))
+            return path
+        p.setPen(QPen(QColor("#b79861"),1.5))
+        p.drawPath(path_for(stock))
+        p.setPen(QPen(QColor("#9ab7a5"),1))
+        for board in outline_boards(self.project.outline):
+            for ring in (board.exterior,*board.holes):
+                p.drawPath(path_for(tuple(frame.to_work(xy) for xy in ring)))
+        p.setPen(QPen(QColor("#69b9ff"),1))
+        p.setBrush(QColor("#69b9ff"))
+        for xy in self.job.registration_centers_work:
+            radius=self.job.registration.pin_diameter_mm*scale/2
+            p.drawEllipse(point(xy),radius,radius)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        colors={"isolation":"#56e0b2","drill":"#69b9ff","mill_slot":"#c69bff",
+                "cutout_internal":"#f1b66e","cutout_external":"#f1b66e"}
+        for op,paths in self.paths:
+            p.setPen(QPen(QColor(colors[op]),1.2))
+            for coords in paths:
+                if len(coords)==1:
+                    p.drawEllipse(point(coords[0]),3,3)
+                elif coords:
+                    p.drawPath(path_for(coords))
+        p.setPen(QColor("#ffffff"))
+        p.drawText(point((0,0))+QPointF(4,15),"X0 Y0")
+
+
+class DoubleCamPreview(QDialog):
+    def __init__(self,project,job,parent=None):
+        super().__init__(parent)
+        self.job=job
+        self.setWindowTitle("Double-Sided CAM phases (offline)")
+        self.resize(850,650)
+        layout=QVBoxLayout(self)
+        self.phase=QComboBox()
+        for i,phase in enumerate(job.phases,1):
+            self.phase.addItem(f"{i:02d} — {phase.name.replace('_',' ').title()}",phase.name)
+        layout.addWidget(self.phase)
+        self.canvas=PhaseCanvas(project,job)
+        layout.addWidget(self.canvas,1)
+        self.summary=QLabel()
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+        self.diagnostics=QPlainTextEdit()
+        self.diagnostics.setReadOnly(True)
+        self.diagnostics.setMaximumHeight(130)
+        self.diagnostics.setPlainText("\n".join(f"{side}: {d.code} — {d.detail}"
+                                                for side,d in job.diagnostics) or "No geometry diagnostics reported")
+        layout.addWidget(self.diagnostics)
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.phase.currentIndexChanged.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self,*_):
+        phase=self.job.phases[self.phase.currentIndex()]
+        self.canvas.set_phase(phase)
+        rows=[f"{phase.face.upper()} | Mirror: {phase.frame.mirror} | OFFLINE ONLY"]
+        if phase.name=="registration":
+            rows.append("Nominal pin locations only; no registration drilling instructions.")
+        elif phase.name=="manual_flip":
+            rows.append("Manual intervention: verify XY registration and reset Z for the new surface.")
+        for s in phase.stages:
+            rows.append(f"{s.operation}: {s.feature_count} features | tool {s.diameter_mm:g} mm")
+        if self.canvas.omitted:
+            rows.append("Path display omitted: phase exceeds preview vertex budget. Geometry retained.")
+        rows.append("Isolation checks: "+("no rejected stages" if self.job.isolation_complete else "incomplete / rejected"))
+        rows.append("Not manufacturing-ready. No NC export from this window.")
+        self.summary.setText("\n".join(rows))
