@@ -960,7 +960,7 @@ class GrblMonitorDialog(QDialog):
         if self.scanning:
             self.scanning=False
             if self.autolevel_dialog is not None:
-                self.autolevel_dialog.fail_scan("Controller event or session failure; map incomplete.")
+                self.autolevel_dialog.fail_scan(message+"; map incomplete.")
         self.arm_after_home=False
         self.direct_jog.setChecked(False)
         self.last_probe=None

@@ -146,6 +146,8 @@ class ScanPlan:
     xy_feed: float=1000.
     retract_feed: float=300.
     start_corner: str="min-min"
+    point_timeout_s: float=0.
+    scan_timeout_s: float=0.
 
     def __post_init__(self):
         if not isinstance(self.grid,Grid):
@@ -157,6 +159,9 @@ class ScanPlan:
             raise ValueError("Positive finite travel feeds required")
         if self.start_corner not in ("min-min","max-min","min-max","max-max"):
             raise ValueError("Select one of the four exact grid corners")
+        for timeout in (self.point_timeout_s,self.scan_timeout_s):
+            if not 0<=number(timeout)<=864000:
+                raise ValueError("Timeout must be 0 (automatic) or positive seconds, up to 10 days")
 
     def scan_indices(self):
         """Start at the selected corner, keeping table indices unchanged."""
@@ -207,6 +212,19 @@ class ScanPlan:
         """
         return 60*(self.nominal_xy_mm()/self.xy_feed+
                    self.grid.count*self.max_probe_travel*(1/self.probe_feed+1/self.retract_feed))
+
+    @property
+    def effective_point_timeout_s(self):
+        # Include worst in-grid positioning, full Z descent/retract and
+        # protocol/acceleration allowance. A user can explicitly choose less.
+        xy=(self.grid.x[-1]-self.grid.x[0])+(self.grid.y[-1]-self.grid.y[0])
+        return self.point_timeout_s or ceil(60*(xy/self.xy_feed+
+            self.max_probe_travel*(1/self.probe_feed+1/self.retract_feed))+30)
+
+    @property
+    def effective_scan_timeout_s(self):
+        return self.scan_timeout_s or (self.grid.count*self.effective_point_timeout_s+
+                ceil(60*self.max_probe_travel/self.retract_feed)+30)
 
     def check_machine(self,envelope,wco):
         """Pure preflight against explicit nominal machine bounds and axis rates.

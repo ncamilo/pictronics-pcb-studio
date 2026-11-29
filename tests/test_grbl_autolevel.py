@@ -17,6 +17,9 @@ class Session:
     capacities=(35,254)
     def __init__(self):
         self.latest=reading((-377.,-377.,-38.))
+        self.now=0.
+    def clock(self):
+        return self.now
     def poll(self,**kwargs):
         return self.latest
     def query(self,cmd):
@@ -108,3 +111,33 @@ def test_repeatability_detects_known_deviation(monkeypatch):
     assert a.repeatability(first,second)==pytest.approx((.01,.01,.01))
     with pytest.raises(ValueError,match="matching"):
         a.repeatability(first,replace(second,g54=(-377,-377,-41)))
+
+
+@pytest.mark.parametrize("which",["point","total"])
+def test_timeout_inside_probe_prevents_next_point(monkeypatch,which):
+    from dataclasses import replace
+    s,e,p,calls=setup(monkeypatch)
+    p=replace(p,point_timeout_s=2 if which=="point" else 0,
+              scan_timeout_s=2 if which=="total" else 0)
+    def expired(session,envelope,probe,**kwargs):
+        calls.append(("probe",probe.start))
+        session.now+=3
+        kwargs["abort_requested"]()
+        pytest.fail("Timeout did not propagate to active probe")
+    monkeypatch.setattr(a,"supervised_probe",expired)
+    with pytest.raises(ValueError,match="point 1 timeout" if which=="point" else "total timeout"):
+        a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False)
+    assert [k for k,_ in calls]==["probe"]
+
+def test_total_timeout_during_preflight_never_moves(monkeypatch):
+    from dataclasses import replace
+    s,e,p,calls=setup(monkeypatch)
+    p=replace(p,scan_timeout_s=1)
+    query=s.query
+    def delayed(cmd):
+        s.now+=2
+        return query(cmd)
+    s.query=delayed
+    with pytest.raises(ValueError,match="total timeout"):
+        a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False)
+    assert not calls

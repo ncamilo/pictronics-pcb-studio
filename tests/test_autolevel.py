@@ -105,3 +105,15 @@ def test_scan_preview_orders_xy_probe_and_conditional_retract():
         assert a.target==z.target==(x,y,1)
         assert b.target==(x,y,-2) and b.sample==(r,c)
         assert (a.feed_mm_min,b.feed_mm_min,z.feed_mm_min)==(1000,10,300)
+
+
+def test_automatic_and_explicit_scan_timeouts():
+    from pcb_studio.domain.autolevel import ScanPlan,plan_grid_counts
+    from dataclasses import replace
+    p=ScanPlan(plan_grid_counts(0,20,0,20,3,3),-2,1,5,1000,300)
+    assert p.effective_point_timeout_s==69
+    assert p.effective_scan_timeout_s==652
+    q=replace(p,point_timeout_s=90,scan_timeout_s=900)
+    assert (q.effective_point_timeout_s,q.effective_scan_timeout_s)==(90,900)
+    with pytest.raises(ValueError,match="Timeout"):
+        replace(p,point_timeout_s=-1)

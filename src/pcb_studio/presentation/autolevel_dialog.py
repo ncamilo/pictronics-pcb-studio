@@ -59,6 +59,17 @@ class AutolevelDialog(QDialog):
             travel.addWidget(widget,1,i)
         travel.addWidget(self.first_point,2,0,1,3)
         layout.addLayout(travel)
+        timeouts=QHBoxLayout()
+        self.point_timeout=self.field(0,0,864000)
+        self.scan_timeout=self.field(0,0,864000)
+        for name,widget in (("Point timeout (s; 0 = auto)",self.point_timeout),
+                            ("Total timeout (s; 0 = auto)",self.scan_timeout)):
+            timeouts.addWidget(QLabel(name))
+            timeouts.addWidget(widget)
+        self.timeout_hint=QLabel("Effective timeouts: generate grid first.")
+        self.timeout_hint.setWordWrap(True)
+        layout.addLayout(timeouts)
+        layout.addWidget(self.timeout_hint)
         actions=QHBoxLayout()
         self.margins=QPushButton("Margins from PCB outline")
         self.margins.setEnabled(outline_bounds is not None)
@@ -111,7 +122,7 @@ class AutolevelDialog(QDialog):
         self.grid_mode.currentIndexChanged.connect(self.update_mode)
         self.start_corner.currentIndexChanged.connect(self.update_scan_order)
         self.grid_mode.currentIndexChanged.connect(self.update_scan_order)
-        for widget in (*self.bounds,self.x_count,self.y_count,self.z_min,self.z_safe,self.probe_feed,self.xy_feed,self.retract_feed):
+        for widget in (*self.bounds,self.x_count,self.y_count,self.z_min,self.z_safe,self.probe_feed,self.xy_feed,self.retract_feed,self.point_timeout,self.scan_timeout):
             widget.valueChanged.connect(self.update_scan_order)
         self.update_mode()
         self.update_summary()
@@ -162,15 +173,19 @@ class AutolevelDialog(QDialog):
         if g!=self.requested_grid():
             raise ValueError("Grid parameters changed; generate the new grid first")
         return ScanPlan(g,self.z_min.value(),self.z_safe.value(),self.probe_feed.value(),
-                        self.xy_feed.value(),self.retract_feed.value(),self.start_corner.currentData())
+                        self.xy_feed.value(),self.retract_feed.value(),self.start_corner.currentData(),
+                        self.point_timeout.value(),self.scan_timeout.value())
 
     def update_scan_order(self,*_):
         try:
             plan=self.current_plan()
         except ValueError as exc:
             self.first_point.setText(str(exc))
+            self.timeout_hint.setText("Effective timeouts: unavailable until plan is valid.")
             self.result.setText(str(exc))
             return
+        self.timeout_hint.setText(f"Effective timeouts: {plan.effective_point_timeout_s:g} s per point; "
+                                  f"{plan.effective_scan_timeout_s:g} s total (software watchdog, not E-stop).")
         x,y=plan.first_xy
         self.first_point.setText(f"First contact XY: ({x:.3f}, {y:.3f}) mm in work coordinates")
         # Tooltips are item data too: avoid emitting cellChanged and
@@ -386,6 +401,8 @@ class LiveAutolevelDialog(AutolevelDialog):
         self.probe_feed.setValue(5)
         self.xy_feed.setValue(1000)
         self.retract_feed.setValue(300)
+        self.point_timeout.setValue(0)
+        self.scan_timeout.setValue(0)
         self.start_corner.setCurrentIndex(0)
         self.build_grid()
         self.refresh_live()
@@ -421,6 +438,7 @@ class LiveAutolevelDialog(AutolevelDialog):
         self.close_button.setEnabled(not self.running)
         for widget in (*self.bounds,self.grid_mode,self.x_count,self.y_count,self.start_corner,
                        self.z_min,self.z_safe,self.probe_feed,self.xy_feed,self.retract_feed,
+                       self.point_timeout,self.scan_timeout,
                        self.generate,self.small,self.bcnc_example,self.perimeter,self.scan_plan,
                        self.clear_map,self.map_zero,self.absolute_map,self.evaluate):
             widget.setEnabled(not self.running)
@@ -457,6 +475,7 @@ class LiveAutolevelDialog(AutolevelDialog):
             f"{plan.grid.count} direct-contact points; first XY {plan.first_xy}; "
             f"work Z {plan.z_min:g} to {plan.z_safe:g}; feeds XY/up/probe "
             f"{plan.xy_feed:g}/{plan.retract_feed:g}/{plan.probe_feed:g}. "
+            f"Timeouts: {plan.effective_point_timeout_s:g} s per point, {plan.effective_scan_timeout_s:g} s total. "
             f"Current work XYZ {w}; G54 {g54}. Initial upward lift and XY positioning inside grid. "
             "Confirm bare copper at every point, unobstructed safe Z including clamps, secured PCB and tool, "
             "spindle power isolated and emergency stop accessible. Stay at machine. Start?",

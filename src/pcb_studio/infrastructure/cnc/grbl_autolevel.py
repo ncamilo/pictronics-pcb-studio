@@ -49,11 +49,22 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
         raise ValueError("Explicit supervised scan authorization required")
     if parse_grbl_settings(session.settings)!=envelope.profile:
         raise ValueError("Verified homing profile required")
+    scan_deadline=session.clock()+plan.effective_scan_timeout_s
+    point_deadline=None
+    point_number=0
+
     def abort():
         if abort_requested():
             raise ValueError("Autolevel cancelled; no automatic resume")
+        now=session.clock()
+        if now>=scan_deadline:
+            raise ValueError("Autolevel total timeout exceeded; no automatic resume")
+        if point_deadline is not None and now>=point_deadline:
+            raise ValueError(f"Autolevel point {point_number} timeout exceeded; no automatic resume")
     def fresh(expected=None):
+        abort()
         r=session.poll(log=True)
+        abort()
         if not stopped(r,session.capacities):
             raise ValueError("Autolevel requires stopped controller, released inputs and empty buffers")
         if expected is not None and not close_enough(r.status.mpos,expected,.001):
@@ -63,9 +74,11 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
         return r
     abort()
     modal=session.query("$G")
+    abort()
     if len(modal)!=1 or not {"G54","G21","G90","G94","M5"}.issubset(modal[0][4:-1].split()):
         raise ValueError("Autolevel requires G54, G21, G90, G94, spindle off")
     old,_=offsets(session.query("$#"))
+    abort()
     if expected_g54 is not None and not close_enough(old,expected_g54,.001):
         raise ValueError("G54 changed since scan confirmation")
     failures=plan.check_machine(envelope,old)
@@ -92,7 +105,7 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
             abort()
             lift=preview_jog(envelope,pos,"Z",round(safe-pos[2],3),plan.retract_feed,margin_mm=MARGIN)
             r=supervised_jog(session,envelope,lift,authorized=True,
-                             abort_requested=abort_requested,scan_travel=True)
+                             abort_requested=abort,scan_travel=True)
         if abs(r.status.mpos[2]-safe)>.002:
             raise ValueError("Initial safe Z not confirmed")
     elif not close_enough(r.status.mpos[:2],first[:2]) or abs(r.status.mpos[2]-safe)>.002:
@@ -100,6 +113,8 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
     samples=[]
     for row,column in plan.scan_indices():
         abort()
+        point_number=len(samples)+1
+        point_deadline=session.clock()+plan.effective_point_timeout_s
         r=fresh(r.status.mpos)
         target=(old[0]+plan.grid.x[column],old[1]+plan.grid.y[row],safe)
         if abs(r.status.mpos[2]-safe)>.002:
@@ -113,7 +128,7 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
                 continue
             preview=preview_jog(envelope,r.status.mpos,axis,delta,plan.xy_feed,margin_mm=MARGIN)
             r=supervised_jog(session,envelope,preview,authorized=True,
-                             abort_requested=abort_requested,scan_travel=True)
+                             abort_requested=abort,scan_travel=True)
             if abs(r.status.mpos[2]-safe)>.002:
                 raise ValueError("Z changed during XY travel")
         if not close_enough(r.status.mpos[:2],target[:2]):
@@ -122,7 +137,8 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
         current=r.status.mpos
         probe=ProbePlan(current,(*current[:2],low),0.)
         result=supervised_probe(session,envelope,probe,authorized=True,
-                                abort_requested=abort_requested,scan_plan=plan,expected_g54=old)
+                                abort_requested=abort,scan_plan=plan,expected_g54=old)
+        abort()
         if isinstance(result,NoContact):
             return ScanOutcome(tuple(samples),plan.grid,old,result.reading,"no contact")
         if (not isinstance(result,ProbeResult) or result.thickness_mm!=0
@@ -139,6 +155,7 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
         if progress is not None:
             progress(sample,len(samples),plan.grid.count,r)
         abort()
+        point_deadline=None
     return ScanOutcome(tuple(samples),plan.grid,old,r,"complete")
 
 
