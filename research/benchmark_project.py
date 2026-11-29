@@ -45,15 +45,20 @@ def read_project(path):
     record=json.loads(raw)
     if (record.get("format")!="pictronics-pcb-studio"
             or type(record.get("schema_version")) is not int
-            or record["schema_version"] not in (1,2)
+            or record["schema_version"] not in (1,2,3)
             or record.get("manufacturing_ready") is not False
             or not isinstance(record.get("cam"),dict)):
         raise ValueError("Expected a supported project with saved CAM settings")
     pf.verify_sources(record["name"],record["sources"])
-    if record["schema_version"]==2:
+    if record["schema_version"] in (2,3):
         RegistrationSettings.from_record(record.get("registration"))
     elif "registration" in record:
         raise ValueError("Registration requires project schema 2")
+    if record["schema_version"]==3:
+        from pcb_studio.infrastructure.cam.double_side_cache import DoubleCamSettings
+        DoubleCamSettings.from_record(record.get("double_cam"))
+    elif "double_cam" in record:
+        raise ValueError("Double CAM requires project schema 3")
     return record
 
 
@@ -152,7 +157,7 @@ def benchmark(record,*,single_only=False,progress=None,mode=None,nc=False,nc_mem
     def import_once():
         start=perf_counter()
         project=pf.import_sources(name,sources,progress=progress)
-        if record.get("schema_version")==2:
+        if record.get("schema_version") in (2,3):
             RegistrationSettings.from_record(record.get("registration")).for_project(project)
         return project,perf_counter()-start
 
