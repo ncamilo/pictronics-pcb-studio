@@ -444,3 +444,20 @@ def test_persistent_grbl_monitor_dialog(window,monkeypatch):
     assert dialog.use.isEnabled() and dialog.values["MPos","X"].text()=="—"
     assert threads==closed and threads[0]!=get_ident()
     dialog.close()
+
+
+def test_machine_profile_reopens_valid_snapshot_and_explains_disabled_actions(window):
+    from pcb_studio.presentation.machine_profile_dialog import MachineProfileDialog
+    from test_machine_profile import snapshot
+    dialog=MachineProfileDialog(None,window,snapshot=("Masuter Pro",snapshot()))
+    assert dialog.profile is not None and dialog.save_profile.isEnabled()
+    assert not dialog.check.isEnabled() and not dialog.timing.isEnabled()
+    assert "GRBL USB Monitor" in dialog.workflow_hint.text()
+    assert "Load Double-Sided NC Simulation" in dialog.workflow_hint.text()
+    assert not dialog.confirm.isEnabled()
+    assert all(not field.isEnabled() for fields in dialog.coordinates for field in fields)
+    assert "Masuter Pro" in dialog.result.toPlainText()
+    dialog.settings.setPlainText("invalid")
+    assert dialog.profile is None and not dialog.save_profile.isEnabled()
+    assert "Inspect settings" in dialog.workflow_hint.text()
+    dialog.close()

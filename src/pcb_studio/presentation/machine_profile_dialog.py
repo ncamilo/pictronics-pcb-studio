@@ -19,6 +19,10 @@ class MachineProfileDialog(QDialog):
                        "No physical machine calibration or collision approval.")
         warning.setWordWrap(True)
         layout.addWidget(warning)
+        self.workflow_hint=QLabel()
+        self.workflow_hint.setWordWrap(True)
+        self.workflow_hint.setStyleSheet("QLabel { color: #a9d9ff; padding: 6px; }")
+        layout.addWidget(self.workflow_hint)
         form=QFormLayout()
         self.name=QLineEdit("FoxAlien Masuter Pro")
         self.name.setMaxLength(100)
@@ -80,8 +84,10 @@ class MachineProfileDialog(QDialog):
         if snapshot:
             self.name.setText(snapshot[0])
             self.settings.setPlainText(snapshot[1])
-        self.result.setPlainText("No settings inspected. "+(
-            "Verified NC simulation loaded." if simulation else "Load a verified double-sided NC simulation to compare limits."))
+            self.inspect()
+        else:
+            self.result.setPlainText("No settings inspected. Open a profile JSON or paste settings and inspect.")
+        self.update_check()
 
     def snapshot(self):
         return self.name.text(),self.settings.toPlainText()
@@ -93,13 +99,33 @@ class MachineProfileDialog(QDialog):
     def invalidate_bounds(self,*_):
         self.reports=()
         self.confirm.setChecked(False)
-        self.result.setPlainText("Inputs changed. Inspect settings and confirm the nominal bounds again.")
+        self.result.setPlainText("Inputs changed. "+("Confirm the nominal bounds again." if self.profile is not None else "Inspect settings first."))
         self.update_check()
 
     def update_check(self,*_):
         self.check.setEnabled(self.profile is not None and self.simulation is not None and self.confirm.isChecked())
         self.save_profile.setEnabled(self.profile is not None)
         self.timing.setEnabled(self.profile is not None and self.simulation is not None)
+        for fields in self.coordinates:
+            for field in fields:
+                field.setEnabled(self.simulation is not None)
+        profile_ready=self.profile is not None
+        if not profile_ready:
+            hint="1. Open profile JSON, or paste settings and click Inspect settings."
+        elif self.simulation is None:
+            hint=("Profile loaded for this session. Close this dialog to continue. "
+                  "For live CNC data use GRBL USB Monitor (queries only). "
+                  "For offline limits and timing: Double-Sided Setup → Plan Double-Sided CAM → "
+                  "Export Double-Sided NC Preview → Load Double-Sided NC Simulation; then reopen this dialog.")
+        elif not self.confirm.isChecked():
+            hint=("Profile and verified NC loaded. Estimate motion time is available. "
+                  "For limit checks enter established machine lower XYZ and both work offsets, then confirm.")
+        else:
+            hint="Profile and verified NC loaded. Nominal limit check is available; this is not machining approval."
+        self.workflow_hint.setText(hint)
+        self.check.setToolTip("Requires a valid profile, verified double-sided NC simulation and explicit coordinate confirmation.")
+        self.timing.setToolTip("Requires a valid profile and verified double-sided NC simulation; all movements must be retained.")
+        self.save_profile.setToolTip("Save the validated settings to a reusable JSON file, without work offsets.")
 
     def summary(self):
         p=self.profile
