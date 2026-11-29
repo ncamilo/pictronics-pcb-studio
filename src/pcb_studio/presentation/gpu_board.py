@@ -245,7 +245,7 @@ def read_board(path):
     return batches,center,float(error)
 
 
-def make_board_canvas(batches,center,*,error=0.,optimize=True,parent=None,show=True,diagnostic=None,cache_lod=False):
+def make_board_canvas(batches,center,*,error=0.,optimize=True,parent=None,show=True,diagnostic=None,cache_lod=False,prepared_lods=None):
     phase=diagnostic or (lambda *a,**kw:None)
     phase('gpu_vispy_import')
     import vispy
@@ -285,7 +285,9 @@ def make_board_canvas(batches,center,*,error=0.,optimize=True,parent=None,show=T
             if optimize and b.style=="isolation":
                 phase('gpu_lod_build',vertices=len(b.pos))
                 tick=perf_counter()
-                if cache_lod:
+                if prepared_lods is not None:
+                    lod=prepared_lods[order]
+                elif cache_lod:
                     from pcb_studio.presentation.gpu_cache import cached_lod
                     lod=cached_lod(b.pos,b.indices,extra_budget,diagnostic=diagnostic)
                 else:

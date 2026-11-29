@@ -2,11 +2,11 @@
 from importlib.util import find_spec
 from PySide6.QtWidgets import QApplication
 from pcb_studio.presentation.gpu_board import make_board_canvas
-from pcb_studio.presentation.gpu_cache import cached_board
+from pcb_studio.presentation.gpu_prepare import prepare_graphics
 
 
 class EmbeddedGPUView:
-    def __init__(self,stack,project,cam,frame,hidden,*,board,diagnostic=None):
+    def __init__(self,stack,project,cam,frame,hidden,*,board,diagnostic=None,prepared=None):
         phase=diagnostic or (lambda *a,**kw:None)
         phase('gpu_dependencies')
         if find_spec("vispy") is None:
@@ -19,11 +19,13 @@ class EmbeddedGPUView:
         self.inspection=None
         self.frame=frame
         self.hidden=frozenset(hidden)
-        self.batches,self.center,self.error=cached_board(project,cam,frame,hidden,diagnostic=diagnostic)
+        if prepared is None:
+            prepared=prepare_graphics(project,cam,frame,self.hidden,diagnostic=diagnostic)
+        self.batches,self.center,self.error,lods=prepared
         try:
             phase('gpu_canvas_creation')
             self.canvas,self.view,self.controllers,self.update_lod=make_board_canvas(
-                self.batches,self.center,error=self.error,parent=stack,show=False,diagnostic=diagnostic,cache_lod=True)
+                self.batches,self.center,error=self.error,parent=stack,show=False,diagnostic=diagnostic,prepared_lods=lods)
             phase('gpu_native_widget')
             self.native=self.canvas.native
             stack.addWidget(self.native)

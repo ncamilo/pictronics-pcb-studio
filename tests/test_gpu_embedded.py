@@ -19,7 +19,7 @@ def test_embedded_gpu_switch_fit_layers_frame_and_inspection(window,app):
     source=window.cam_geometry
     original=window.cam_job
     window.graphics_mode.setCurrentIndex(2)
-    wait_until(lambda:window._graphics_checked)
+    wait_until(lambda:window._graphics_checked and not window.busy)
     assert window._gpu_view is not None,window.graphics_status.text()
     app.processEvents()
     assert window.graphics_mode.currentData()=="gpu",window.message.text()
@@ -34,11 +34,13 @@ def test_embedded_gpu_switch_fit_layers_frame_and_inspection(window,app):
     assert (r.left,r.bottom,r.width,r.height)==pytest.approx(gpu.fit_rect)
     root=window.tree.topLevelItem(0)
     root.child(0).setCheckState(0,Qt.CheckState.Unchecked)
+    wait_until(lambda:not window.busy)
     app.processEvents()
     assert window._gpu_view is not None,window.message.text()
     assert ("copper",0) in window._gpu_view.hidden
     assert all(b.style!="bottom" for b in window._gpu_view.batches)
     window.set_work_frame(WorkFrame((30,20),"x"))
+    wait_until(lambda:not window.busy)
     app.processEvents()
     assert window._gpu_view is not None,window.message.text()
     assert window._gpu_view.frame==window.work_frame
@@ -57,7 +59,7 @@ def test_native_gpu_inspection_events(window,app):
     assert load(window)
     assert window.generate_cam(**SETTINGS)
     window.graphics_mode.setCurrentIndex(2)
-    wait_until(lambda:window._graphics_checked)
+    wait_until(lambda:window._graphics_checked and not window.busy)
     assert window._gpu_view is not None,window.graphics_status.text()
     app.processEvents()
     gpu=window._gpu_view
@@ -89,6 +91,7 @@ def test_native_gpu_inspection_events(window,app):
     assert not window.pick_zero.isChecked()
     window.pick_zero.click()
     click((0.,0.))
+    wait_until(lambda:not window.busy)
     assert window.work_frame.origin==(0.,0.)
     assert not window.pick_zero.isChecked()
     assert window._gpu_view is not None and window.views.currentWidget() is window._gpu_view.native

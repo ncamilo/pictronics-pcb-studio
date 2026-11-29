@@ -32,6 +32,8 @@ class StudioWindow(QWidget):
         self.service=service
         self._worker=None
         self._gpu_view=None
+        self._gpu_worker=None
+        self._gpu_request=None
         self._graphics_checked=False
         self._graphics_caps=None
         self._graphics_reason='Not tested'
@@ -230,7 +232,7 @@ class StudioWindow(QWidget):
 
     @property
     def busy(self):
-        return self._worker is not None
+        return self._worker is not None or self._gpu_worker is not None
 
     def start_task(self,name,task,apply):
         """Start from the GUI thread; install results only after worker exit."""
@@ -346,6 +348,8 @@ class StudioWindow(QWidget):
     def graphics_mode_changed(self,*_):
         self.leave_gpu_view()
         self._graphics_failed=False
+        if self._gpu_worker is not None:
+            self.graphics_status.setText("Active: QPainter | Waiting for current preparation to finish")
         self.apply_graphics_mode()
 
     def graphics_probe_finished(self,caps,reason):
@@ -374,24 +378,86 @@ class StudioWindow(QWidget):
             return
         if self._gpu_view is not None:
             return
-        from pcb_studio.presentation.embedded_gpu import EmbeddedGPUView
-        try:
-            self._gpu_view=EmbeddedGPUView(self.views,self.project,self.cam_geometry,
-                                           self.work_frame,self.board.hidden_layers,
-                                           board=self.board)
-        except Exception as exc:
-            self.leave_gpu_view()
-            self._graphics_failed=True
-            self.graphics_status.setText("Active: QPainter | OpenGL scene failed")
-            self.message.setText(f"OpenGL unavailable: {exc}. QPainter remains active.")
+        # Capture the exact current scene on the GUI thread. Worker receives
+        # only read-only source geometry and value objects, never a QWidget.
+        project,cam,frame,hidden=self.project,self.cam_geometry,self.work_frame,frozenset(self.board.hidden_layers)
+        self._gpu_request=(project,cam,frame,hidden,mode)
+        from pcb_studio.presentation.gpu_prepare import prepare_graphics,progress_label
+        def task(report):
+            return prepare_graphics(project,cam,frame,hidden,
+                                    diagnostic=lambda name,**kw:report(progress_label(name,kw)))
+        self._task_name="OpenGL preparation"
+        self._task_started=monotonic()
+        self.task_status.setText("OpenGL preparation: starting...")
+        self.task_progress.setRange(0,0)
+        self.graphics_status.setText("Active: QPainter | Preparing OpenGL…")
+        self.update_task_clock()
+        worker=TaskWorker(task,self)
+        self._gpu_worker=worker
+        worker.progress.connect(self.show_task_progress,Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self.finish_gpu_preparation,Qt.ConnectionType.QueuedConnection)
+        self._task_timer.start()
+        self.refresh()
+        worker.start()
+
+    @Slot()
+    def finish_gpu_preparation(self):
+        worker=self._gpu_worker
+        if worker is None:
             return
+        project,cam,frame,hidden,mode=self._gpu_request
+        valid=(self.project is project and self.cam_geometry is cam and
+               self.work_frame==frame and frozenset(self.board.hidden_layers)==hidden
+               and self.graphics_mode.currentData()==mode)
+        error=worker.error
+        try:
+            if valid and error is None:
+                # Native canvas, widgets and GL context must stay on the GUI thread.
+                self.task_status.setText("OpenGL preparation: creating native context...")
+                self.task_status.repaint()
+                self.task_progress.repaint()
+                self.install_gpu_view(worker.result)
+        except Exception as exc:
+            error=str(exc) or type(exc).__name__
+        finally:
+            self._task_timer.stop()
+            self.update_task_clock()
+            self._gpu_worker=None
+            self._gpu_request=None
+            worker.deleteLater()
+            self.task_progress.setRange(0,100)
+            self.task_progress.setValue(100 if valid and error is None else 0)
+            self.refresh()
+        if not valid:
+            self.task_status.setText("OpenGL preparation: obsolete result discarded")
+            self.apply_graphics_mode()
+        elif error is not None:
+            self.gpu_activation_failed(error)
+            self.task_status.setText("OpenGL preparation: failed")
+        else:
+            self.task_status.setText("OpenGL preparation: complete")
+
+    def install_gpu_view(self,prepared):
+        from pcb_studio.presentation.embedded_gpu import EmbeddedGPUView
+        self._gpu_view=EmbeddedGPUView(self.views,self.project,self.cam_geometry,
+                                       self.work_frame,self.board.hidden_layers,
+                                       board=self.board,prepared=prepared)
         self.graphics_status.setText("Active: OpenGL | "+self._graphics_caps.renderer[:100])
         self.grid.setEnabled(True)
         self.cursor.setText("Work X —  Y —")
         self.update_gpu_inspection()
         self.message.setText("Experimental embedded OpenGL | OFFLINE ONLY")
 
+    def gpu_activation_failed(self,exc):
+        self.leave_gpu_view()
+        self._graphics_failed=True
+        self.graphics_status.setText("Active: QPainter | OpenGL scene failed")
+        self.message.setText(f"OpenGL unavailable: {exc}. QPainter remains active.")
+
     def sync_gpu_view(self):
+        if self._gpu_worker is not None:
+            # Completion compares the current request and discards stale results.
+            return
         if self._gpu_view is not None:
             # A new scene captures all layer visibility and the current frame.
             # Never leave an obsolete scene visible after a project change.
@@ -800,7 +866,7 @@ class StudioWindow(QWidget):
         self.save_cam.setEnabled(not self.busy and self.cam_geometry is not None)
         self.gpu_preview.setEnabled(not self.busy and self.cam_geometry is not None and
                                     any(s["operation"]=="isolation" for s in self.cam_geometry["stages"]))
-        self.graphics_mode.setEnabled(not self.busy and self.project is not None and self.cam_geometry is not None)
+        self.graphics_mode.setEnabled(self._worker is None and self.project is not None and self.cam_geometry is not None)
         self.cpu_profile.setEnabled(not self.busy and self.project is not None and self.cam_geometry is not None)
         nc_allowed=(self.cam_job is not None and
                     any(s.operation=="isolation" for s in self.cam_job.stages) and

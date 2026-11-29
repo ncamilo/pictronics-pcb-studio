@@ -192,3 +192,17 @@ Structural validation, index limits and endpoint checks reject bad data.
 disposable warmed cache; timings include warm imports/driver state and
 are not a cold-start speedup measurement. Scene creation, GL upload and
 CPU buffer creation still occur. No asynchronous preparation yet.
+
+## Threaded embedded graphics preparation
+The GUI captures project/CAM references, immutable work frame and frozen
+visibility. A TaskWorker computes/reads scene arrays and isolation LODs
+without importing VisPy or creating Qt widgets in the worker. The existing
+status bar shows indeterminate progress, stage names and elapsed time.
+Other offline tasks and close are blocked while the worker runs; CPU
+navigation and engine selection remain usable. Frame/visibility/mode
+changes invalidate the pending scene; after worker completion stale results
+are discarded and the latest eligible request is prepared. No forced
+thread termination. Only the GUI thread attaches the native canvas and
+performs the initial GL capture, which may still cause a brief stall.
+The synchronous benchmark uses the same prepare_graphics function; native
+context creation time remains separately instrumented.

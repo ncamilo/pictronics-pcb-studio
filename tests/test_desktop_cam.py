@@ -79,6 +79,8 @@ def test_embedded_gpu_unavailable_preserves_board(window,app,monkeypatch):
     window._graphics_checked=True
     window._graphics_caps=Capabilities("4.5","test hardware","test vendor",0.01)
     window.graphics_mode.setCurrentIndex(2)
+    from test_desktop_tasks import wait_until
+    wait_until(lambda:not window.busy)
     assert window.views.currentWidget() is window.board
     assert window.graphics_mode.currentData()=="gpu"
     assert window.cam_geometry is source and window._gpu_view is None
@@ -128,3 +130,84 @@ def test_cpu_profiles_keep_canonical_cam_and_work_frame(window,app):
         assert not window.board.grab().isNull()
         assert window.cam_geometry is source and window.cam_job is job
         assert window.work_frame==frame and window.board.viewport is viewport
+
+
+def test_gpu_worker_responsive_and_cpu_override(window,monkeypatch):
+    from threading import Event,get_ident
+    from PySide6.QtCore import QTimer
+    from pcb_studio.presentation import gpu_prepare,embedded_gpu
+    from pcb_studio.presentation.graphics_policy import Capabilities
+    from test_desktop_tasks import wait_until
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    source=window.cam_geometry
+    entered,release=Event(),Event()
+    main=get_ident()
+    calls=[]
+    def prepare(*a,diagnostic=None,**kw):
+        calls.append(get_ident())
+        diagnostic("gpu_copper_mesh",side="bottom",polygons=144)
+        entered.set()
+        if not release.wait(5):
+            raise RuntimeError("test release timed out")
+        return object()
+    def attach(*a,**kw):
+        raise AssertionError("Obsolete GPU scene must not be attached")
+    monkeypatch.setattr(gpu_prepare,"prepare_graphics",prepare)
+    monkeypatch.setattr(embedded_gpu,"EmbeddedGPUView",attach)
+    window._graphics_checked=True
+    window._graphics_caps=Capabilities("4.5","test hardware","vendor",0.01)
+    window.graphics_mode.setCurrentIndex(2)
+    try:
+        wait_until(lambda:entered.is_set() and "Triangulating" in window.task_status.text())
+        assert window.busy and window.task_progress.maximum()==0
+        assert calls[0]!=main
+        assert window.views.currentWidget() is window.board
+        assert window.graphics_mode.isEnabled() and not window.import_button.isEnabled()
+        ticks=[]
+        QTimer.singleShot(20,lambda:ticks.append(True))
+        wait_until(lambda:bool(ticks))
+        window.graphics_mode.setCurrentIndex(0)
+    finally:
+        release.set()
+        wait_until(lambda:not window.busy)
+    assert window._gpu_view is None and window.cam_geometry is source
+    assert window.views.currentWidget() is window.board
+    assert "obsolete" in window.task_status.text()
+
+
+def test_gpu_worker_discards_stale_frame_and_retries(window,monkeypatch):
+    from threading import Event,get_ident
+    from pcb_studio.presentation import gpu_prepare
+    from pcb_studio.presentation.graphics_policy import Capabilities
+    from pcb_studio.domain.work_frame import WorkFrame
+    from test_desktop_tasks import wait_until
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    entered,release=Event(),Event()
+    calls=[]
+    attached=[]
+    def prepare(project,cam,frame,hidden,*,diagnostic=None):
+        calls.append(frame)
+        if len(calls)==1:
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("test release timed out")
+        return frame
+    def attach(result):
+        attached.append((result,get_ident()))
+    monkeypatch.setattr(gpu_prepare,"prepare_graphics",prepare)
+    monkeypatch.setattr(window,"install_gpu_view",attach)
+    window._graphics_checked=True
+    window._graphics_caps=Capabilities("4.5","test hardware","vendor",0.01)
+    window.graphics_mode.setCurrentIndex(2)
+    try:
+        wait_until(entered.is_set)
+        new=WorkFrame((10.,20.),"x")
+        window.set_work_frame(new)
+    finally:
+        release.set()
+        wait_until(lambda:not window.busy)
+    assert len(calls)==2 and calls[-1]==new
+    assert attached==[(new,get_ident())]
+    assert window.task_progress.value()==100
