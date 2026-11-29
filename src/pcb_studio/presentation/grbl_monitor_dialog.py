@@ -90,11 +90,11 @@ class MonitorWorker(QThread):
         except Full:
             return False
 
-    def request_recovery(self):
-        if self.stop_requested.is_set():
+    def request_recovery(self,command="reset_controller"):
+        if self.stop_requested.is_set() or command not in ("reset_controller","unlock_alarm"):
             return False
         try:
-            self.commands.put_nowait("recover_critical_alarm")
+            self.commands.put_nowait(command)
             return True
         except Full:
             return False
@@ -139,12 +139,27 @@ class MonitorWorker(QThread):
                     continue
                 if self.stop_requested.is_set():
                     break
-                if command=="recover_critical_alarm":
-                    session.recover_critical_alarm(authorized=True)
+                if command in ("reset_controller","unlock_alarm"):
                     self.probe_result=None
                     envelope=None
                     self.jog_ready.emit(None)
-                    self.controller_notice.emit((session.notices,False,False))
+                    try:
+                        if command=="reset_controller":
+                            success=session.reset_controller(authorized=True)
+                            r=None
+                            message="Reset completed; homing required." if success else "Reset not confirmed; review controller."
+                        else:
+                            r=session.unlock_alarm(authorized=True)
+                            message="Unlocked; homing required." if r is not None else "Unlock not confirmed; review controller."
+                    except ValueError as exc:
+                        if session.port is None:
+                            raise
+                        r=None
+                        message="Recovery rejected: "+str(exc)
+                    self.log.emit(message)
+                    self.controller_notice.emit((session.notices+(message,),session.critical_alarm,r is not None))
+                    if r is not None:
+                        self.reading.emit(r)
                     continue
                 if command=="?":
                     observe()
@@ -255,7 +270,7 @@ class GrblMonitorDialog(QDialog):
         outer.addWidget(scroll,3)
         note=QLabel("Physical USB queries only. Opening the port may reset some controllers. "
                     "Stop the machine, switch off spindle and close other senders before connecting. "
-                    "Queries and explicitly supervised Homing / incremental Jog only. Explicit G54 updates and bounded Z probe; no unlock, firmware settings writes or G-code streaming.")
+                    "Queries and explicitly supervised Homing / incremental Jog only. Explicit G54 updates, bounded Z probe and manual reset/unlock. No firmware settings writes or G-code streaming.")
         note.setWordWrap(True)
         layout.addWidget(note)
         row=QHBoxLayout()
@@ -278,10 +293,15 @@ class GrblMonitorDialog(QDialog):
         layout.addWidget(self.state)
         self.recovery_status=QLabel("Connection does not require manual limit switch activation.")
         self.recovery_status.setWordWrap(True)
-        self.recover_button=QPushButton("Reset critical alarm (Ctrl+X)")
+        self.recover_button=QPushButton("Reset controller (Ctrl+X)")
         self.recover_button.clicked.connect(self.recover_alarm)
+        self.unlock_button=QPushButton("Unlock alarm ($X)")
+        self.unlock_button.clicked.connect(self.unlock_alarm)
+        recovery_row=QHBoxLayout()
+        recovery_row.addWidget(self.recover_button)
+        recovery_row.addWidget(self.unlock_button)
         layout.addWidget(self.recovery_status)
-        layout.addWidget(self.recover_button)
+        layout.addLayout(recovery_row)
         grid=QGridLayout()
         self.values={}
         for i,name in enumerate(("MPos","WPos","WCO")):
@@ -516,7 +536,7 @@ class GrblMonitorDialog(QDialog):
     def recover_alarm(self):
         if not self.recover_button.isEnabled() or self.worker is None:
             return
-        answer=QMessageBox.warning(self,"Confirm critical alarm reset",
+        answer=QMessageBox.warning(self,"Confirm controller reset",
             "Confirm machine physically stopped, all limit switches released, spindle power isolated "
             "and emergency stop accessible. Reset invalidates position; no unlock or automatic homing. "
             "Send Ctrl+X once?",
@@ -527,6 +547,24 @@ class GrblMonitorDialog(QDialog):
             self.recovery_status.setText("Queue busy; reset not sent.")
             return
         self.recovering=True
+        self.direct_jog.setChecked(False)
+        self.refresh()
+
+    def unlock_alarm(self):
+        if not self.unlock_button.isEnabled() or self.worker is None:
+            return
+        answer=QMessageBox.warning(self,"Confirm GRBL unlock",
+            "Unlock clears a noncritical GRBL alarm without establishing machine position. "
+            "Confirm machine stopped, inputs released and spindle isolated. "
+            "Jog, probe and zero remain locked until homing. Send $X once?",
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes or not self.unlock_button.isEnabled():
+            return
+        if not self.worker.request_recovery("unlock_alarm"):
+            self.recovery_status.setText("Queue busy; unlock not sent.")
+            return
+        self.recovering=True
+        self.direct_jog.setChecked(False)
         self.refresh()
 
     def on_metadata(self,data):
@@ -903,8 +941,11 @@ class GrblMonitorDialog(QDialog):
         ready=(self.online and not motion and not self.critical_alarm and r is not None
                and r.status.state in ("Idle","Alarm") and not r.pins
                and r.feed==0 and r.rpm==0)
-        self.recover_button.setEnabled(self.online and not motion and self.critical_alarm
-            and (r is None or (r.status.state=="Alarm" and not r.pins and r.feed==0 and r.rpm==0)))
+        stopped_for_recovery=(r is not None and r.status.state in ("Idle","Alarm")
+                              and not r.pins and r.feed==0 and r.rpm==0)
+        self.recover_button.setEnabled(self.online and not motion and (r is None or stopped_for_recovery))
+        self.unlock_button.setEnabled(self.online and not motion and not self.critical_alarm
+                                      and stopped_for_recovery and r.status.state=="Alarm")
         self.home_button.setToolTip("Requires stopped controller, no active reported inputs, and operator confirmation of working limit switches.")
         self.home_button.setEnabled(ready)
         self.abort_home.setEnabled(self.homing and not self.worker.home_abort.is_set())

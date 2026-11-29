@@ -1,6 +1,6 @@
-"""Persistent query-only GRBL session. All port operations belong to one worker.
+"""Persistent GRBL session with read queries and separately confirmed reset/unlock.
 
-No reset, unlock, motion, settings writes, automatic reconnect or raw TX.
+All serial operations belong to one worker. No automatic unlock, reset or replay.
 """
 from dataclasses import dataclass
 from time import monotonic,sleep
@@ -201,12 +201,12 @@ class QuerySession:
                     line=self.reader.line(deadline)
                 except TimeoutError:
                     self.latest=None
-                    self.missed_status+=1
-                    if self.notices or self.critical_alarm or self.missed_status<3:
-                        if not self.notices and not self.critical_alarm and self.missed_status==1:
-                            self._notice("Status timeout; reference invalidated")
-                        return None
-                    raise
+                    self.missed_status=min(3,self.missed_status+1)
+                    if not self.notices and not self.critical_alarm and self.missed_status==1:
+                        self._notice("Status timeout; reference invalidated")
+                    # Silence is not proof of a physical USB failure. Preserve the
+                    # port for operator-confirmed reset or explicit disconnect.
+                    return None
                 total+=len(line)+1
                 if total>g.MAX_RESPONSE:
                     raise ValueError("Excessive monitor response")
@@ -224,14 +224,21 @@ class QuerySession:
 
     def recover_critical_alarm(self,*,authorized):
         """One explicitly confirmed reset; never unlock, home or replay."""
-        if authorized is not True or self.port is None or not self.critical_alarm:
+        if authorized is not True or not self.critical_alarm:
             raise ValueError("Explicit critical alarm recovery required")
-        if self.latest is not None and (self.latest.status.state!="Alarm" or self.latest.pins
+        return self.reset_controller(authorized=True)
+
+    def reset_controller(self,*,authorized):
+        """Explicit reset of stopped or unresponsive controller; no reference retained."""
+        if authorized is not True or self.port is None:
+            raise ValueError("Explicit controller reset required")
+        if self.latest is not None and (self.latest.status.state not in ("Idle","Alarm") or self.latest.pins
                                        or self.latest.feed!=0 or self.latest.rpm!=0):
             raise ValueError("Release inputs and verify physical stop before reset")
         self.notices=()
+        self.latest=self.capacities=self.settings=None
         try:
-            self.log("TX: Ctrl+X (operator-confirmed critical alarm reset)")
+            self.log("TX: Ctrl+X (operator-confirmed controller reset)")
             if self.port.write(b"\x18")!=1:
                 raise IOError("Incomplete reset write")
             deadline=self.clock()+5.
@@ -244,7 +251,54 @@ class QuerySession:
                 self._notice(line)
                 if line.startswith("Grbl 1.1"):
                     self.missed_status=0
-                    return
+                    return True
+        except TimeoutError:
+            self._notice("Reset banner not received; controller state unknown")
+            return False
+        except Exception:
+            self.close()
+            raise
+
+    def unlock_alarm(self,*,authorized):
+        """One explicit $X. Never establish machine reference or permit motion."""
+        if authorized is not True or self.port is None:
+            raise ValueError("Explicit unlock required")
+        if self.critical_alarm:
+            raise ValueError("Critical alarm requires reset before unlock")
+        r=self.observe()
+        if (r is None or self.notices or self.critical_alarm or r.status.state!="Alarm"
+            or r.pins or r.feed!=0 or r.rpm!=0):
+            raise ValueError("Unlock requires current stopped noncritical Alarm with released inputs")
+        self.latest=self.capacities=self.settings=None
+        self.log("TX: $X (operator-confirmed unlock; reference remains invalid)")
+        try:
+            if self.port.write(b"$X\n")!=3:
+                raise IOError("Incomplete unlock write")
+            deadline=self.clock()+3.
+            total=0
+            while True:
+                line=self.reader.line(deadline)
+                total+=len(line)+1
+                if total>g.MAX_RESPONSE:
+                    raise ValueError("Excessive unlock response")
+                if line=="ok":
+                    self.log("RX: ok")
+                    break
+                if line.startswith(("ALARM:","error:","Grbl ")):
+                    self._notice(line)
+                    return None
+                if line.startswith("[MSG:"):
+                    self.log("RX: "+line)
+                else:
+                    self._notice("Unexpected unlock reply: "+line)
+                    return None
+            r=self.observe()
+            if r is None or self.notices or r.status.state!="Idle" or r.pins or r.feed!=0 or r.rpm!=0:
+                return None
+            return r
+        except TimeoutError:
+            self._notice("Unlock response timeout; reference invalidated")
+            return None
         except Exception:
             self.close()
             raise

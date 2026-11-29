@@ -140,15 +140,17 @@ def test_critical_alarm_keeps_port_and_never_resets_automatically():
     assert p.sent==[b"?",b"?",b"?",b"\x18",b"?"]
     s.close()
 
-def test_monitor_silent_transport_times_out_bounded():
-    p=FakePort([(b"?",ALARM),(b"?",b""),(b"?",b""),(b"?",b"")])
+def test_monitor_silence_keeps_port_for_explicit_recovery():
+    p=FakePort([(b"?",ALARM),(b"?",b""),(b"?",b""),(b"?",b""),
+                (b"\x18",b"Grbl 1.1h ['$' for help]\n"),(b"?",ALARM)])
     s=session(p)
     s.open()
-    assert s.observe() is None
-    assert s.observe() is None
-    with pytest.raises(TimeoutError):
-        s.observe()
-    assert p.closed
+    for _ in range(3):
+        assert s.observe() is None
+    assert not p.closed and s.latest is None and s.missed_status==3
+    assert s.reset_controller(authorized=True)
+    assert s.observe().status.state=="Alarm" and not p.closed
+    s.close()
 
 
 def test_initial_status_with_delayed_banner_keeps_port_open():
@@ -163,4 +165,36 @@ def test_initial_critical_alarm_keeps_port_open_without_reset():
     s=session(p)
     assert s.open() is None and s.critical_alarm and not p.closed
     assert p.sent==[b"?"]
+    s.close()
+
+
+def test_explicit_unlock_does_not_home_or_move():
+    idle=ALARM.replace(b"Alarm",b"Idle")
+    p=FakePort([(b"?",ALARM),(b"?",ALARM),(b"$X\n",b"[MSG:Caution: Unlocked]\nok\n"),(b"?",idle)])
+    s=session(p)
+    s.open()
+    s.capacities=(35,254)
+    s.settings="old"
+    with pytest.raises(ValueError,match="Explicit unlock"):
+        s.unlock_alarm(authorized=False)
+    assert s.unlock_alarm(authorized=True).status.state=="Idle"
+    assert s.capacities is None and s.settings is None and not p.closed
+    assert p.sent==[b"?",b"?",b"$X\n",b"?"]
+    s.close()
+
+def test_unlock_rejects_critical_alarm():
+    p=FakePort([(b"?",b"ALARM:1\n[MSG:Reset to continue]\n")])
+    s=session(p)
+    s.open()
+    with pytest.raises(ValueError,match="requires reset"):
+        s.unlock_alarm(authorized=True)
+    assert p.sent==[b"?"] and not p.closed
+    s.close()
+
+def test_reset_timeout_keeps_port_open():
+    p=FakePort([(b"?",ALARM),(b"\x18",b"")])
+    s=session(p)
+    s.open()
+    assert not s.reset_controller(authorized=True)
+    assert s.latest is None and not p.closed
     s.close()
