@@ -166,3 +166,67 @@ def test_async_circular_export(window,tmp_path):
     assert manifest["interpolation"]=="experimental_arcs"
     assert manifest["stages"][0]["arc_commands"]>0
     assert "Experimental G1/G2/G3" in window.message.text()
+
+
+def test_double_cam_async_and_phase_preview(window,tmp_path,app,monkeypatch):
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.presentation import double_cam_dialog as dc
+    from pcb_studio.presentation import window as module
+    top=tmp_path/"top.gbr"
+    top.write_bytes((ROOT/"bottom.gbr").read_bytes())
+    assert load(window,top=str(top))
+    assert not window.plan_double_cam.isEnabled()
+    assert not window.view_double_cam.isEnabled()
+    settings=RegistrationSettings((10.,)*4,"x",3.,1.)
+    window.registration=settings
+    window.refresh()
+    assert window.plan_double_cam.isEnabled()
+    dialog=dc.DoubleCamDialog(window.project,settings)
+    dialog.top.diameter.setValue(.4)
+    dialog.top.target.setValue(.4)
+    dialog.bottom.diameter.setValue(.3)
+    dialog.bottom.target.setValue(.3)
+    dialog.anchors.setText("15,0; 30,10; 15,20; 0,10")
+    args=dialog.selection()
+    assert args["top_tools"][0].diameter_mm==.4
+    assert args["bottom_tools"][0].diameter_mm==.3
+    frame=window.work_frame
+    project=window.project
+    hidden=set(window.board.hidden_layers)
+    assert window.start_double_cam(**args)
+    assert not window.plan_double_cam.isEnabled()
+    assert not window.view_double_cam.isEnabled()
+    wait_until(lambda:not window.busy)
+    assert window.double_cam_job is not None,window.message.text()
+    assert window.task_progress.value()==100
+    assert window.view_double_cam.isEnabled()
+    assert window.work_frame==frame and window.project is project
+    assert window.cam_job is None and window.board.hidden_layers==hidden
+    assert not window.save_nc.isEnabled()
+    view=dc.DoubleCamPreview(project,window.double_cam_job)
+    view.show()
+    for i in range(6):
+        view.phase.setCurrentIndex(i)
+        app.processEvents()
+        assert view.canvas.phase is window.double_cam_job.phases[i]
+        assert not view.canvas.grab().isNull()
+    view.phase.setCurrentIndex(3)
+    assert view.canvas.paths
+    monkeypatch.setattr(dc,"MAX_PREVIEW_VERTICES",0)
+    view.refresh()
+    assert view.canvas.omitted and not view.canvas.paths
+    assert "omitted" in view.summary.text()
+    view.close()
+    dialog.close()
+    class ChangeFixture:
+        def __init__(self,*args,**kwargs):
+            pass
+        def exec(self):
+            return 1
+        def selection(self):
+            return RegistrationSettings((12.,)*4,"y",3.,1.)
+    monkeypatch.setattr(module,"DoubleSideDialog",ChangeFixture)
+    window.open_double_side_setup()
+    assert window.double_cam_job is None and not window.view_double_cam.isEnabled()
+    assert load(window)
+    assert window.registration is None and not window.plan_double_cam.isEnabled()
