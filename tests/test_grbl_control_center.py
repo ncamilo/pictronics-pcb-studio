@@ -113,3 +113,16 @@ def test_virtual_fault_controls(center):
     assert center.stream.state=="failed" and not center.demo.isEnabled()
     center.reset.click()
     assert center.demo.isEnabled()
+
+
+def test_configurable_virtual_buffers(center):
+    center.rx_capacity.setValue(254)
+    center.planner_capacity.setValue(35)
+    center.apply_buffers.click()
+    assert center.rx.maximum()==254 and center.planner.maximum()==35
+    center.demo_count.setValue(10000)
+    center.demo.click()
+    assert not center.apply_buffers.isEnabled()
+    finish(center)
+    assert center.stream.state=="complete" and center.stream.acknowledged==10000
+    assert center.emulator.overflow_count==0 and center.apply_buffers.isEnabled()

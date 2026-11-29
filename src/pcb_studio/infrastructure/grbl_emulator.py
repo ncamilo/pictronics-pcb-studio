@@ -11,13 +11,15 @@ import re
 _WORD=re.compile(r"([XYZF])(-?(?:\d+(?:\.\d*)?|\.\d+))")
 _MOVE=re.compile(r"G([01])\s+(.+)")
 _BANNER="Grbl 1.1h ['$' for help]"
+MAX_RX_CAPACITY=4096
+MAX_PLANNER_CAPACITY=256
 
 
 class GrblEmulator:
     def __init__(self,*,rx_capacity=127,planner_capacity=15,ack_delay_ticks=0):
-        if type(rx_capacity) is not int or not 8<=rx_capacity<=127:
+        if type(rx_capacity) is not int or not 8<=rx_capacity<=MAX_RX_CAPACITY:
             raise ValueError("Invalid RX capacity")
-        if type(planner_capacity) is not int or not 1<=planner_capacity<=15:
+        if type(planner_capacity) is not int or not 1<=planner_capacity<=MAX_PLANNER_CAPACITY:
             raise ValueError("Invalid planner capacity")
         if type(ack_delay_ticks) is not int or not 0<=ack_delay_ticks<=100000:
             raise ValueError("Invalid acknowledgement delay")
@@ -117,7 +119,7 @@ class GrblEmulator:
             return "ok",None
         if line=="$I":
             self.responses.append("[VER:1.1h:OFFLINE-EMULATOR]")
-            self.responses.append(f"[OPT:V,{self.planner_capacity},{self.rx_capacity+1}]")
+            self.responses.append(f"[OPT:V,{self.planner_capacity},{self.rx_capacity}]")
             return "ok",None
         m=_MOVE.fullmatch(line)
         if not m:

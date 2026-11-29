@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QGridLayout,QLabel,
     QPushButton,QProgressBar,QPlainTextEdit,QLineEdit,QSpinBox,QFileDialog)
-from pcb_studio.infrastructure.grbl_emulator import GrblEmulator
+from pcb_studio.infrastructure.grbl_emulator import GrblEmulator,MAX_RX_CAPACITY,MAX_PLANNER_CAPACITY
 from pcb_studio.application.offline_grbl_stream import OfflineStreamer
 
 TERMINAL=("complete","failed","cancelled")
@@ -44,6 +44,19 @@ class GrblControlCenter(QDialog):
             row.addWidget(QLabel(name))
             row.addWidget(bar,1)
             layout.addLayout(row)
+        config=QHBoxLayout()
+        self.rx_capacity=QSpinBox()
+        self.rx_capacity.setRange(8,MAX_RX_CAPACITY)
+        self.rx_capacity.setValue(self.emulator.rx_capacity)
+        self.planner_capacity=QSpinBox()
+        self.planner_capacity.setRange(1,MAX_PLANNER_CAPACITY)
+        self.planner_capacity.setValue(self.emulator.planner_capacity)
+        self.apply_buffers=QPushButton("Apply buffers / new virtual session")
+        self.apply_buffers.clicked.connect(self.configure_buffers)
+        for widget in (QLabel("RX capacity (usable bytes)"),self.rx_capacity,
+                       QLabel("Planner capacity (blocks)"),self.planner_capacity,self.apply_buffers):
+            config.addWidget(widget)
+        layout.addLayout(config)
         self.counts=QLabel()
         layout.addWidget(self.counts)
         row=QHBoxLayout()
@@ -137,6 +150,21 @@ class GrblControlCenter(QDialog):
         self.timer.start()
         self.refresh()
         return True
+
+    def configure_buffers(self):
+        if self.active:
+            return
+        self.timer.stop()
+        self.close_source()
+        self.stream=None
+        self.emulator=GrblEmulator(rx_capacity=self.rx_capacity.value(),
+                                   planner_capacity=self.planner_capacity.value())
+        self.rx.setRange(0,self.emulator.rx_capacity)
+        self.planner.setRange(0,self.emulator.planner_capacity)
+        self.record(f"New virtual session: RX {self.emulator.rx_capacity}, planner {self.emulator.planner_capacity}")
+        for line in self.emulator.read_lines():
+            self.record(line)
+        self.refresh()
 
     def start_demo(self):
         count=self.demo_count.value()
@@ -258,6 +286,8 @@ class GrblControlCenter(QDialog):
             widget.setEnabled(ready)
         if e.recovery_required:
             self.state.setText(self.state.text()+" | Explicit reset required")
+        for widget in (self.rx_capacity,self.planner_capacity,self.apply_buffers):
+            widget.setEnabled(not active)
         self.hold.setEnabled(active and not held)
         self.resume.setEnabled(held)
         self.cancel.setEnabled(active)

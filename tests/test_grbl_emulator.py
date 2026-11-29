@@ -188,3 +188,28 @@ def test_late_ack_not_reused_after_reset():
     new=OfflineStreamer(e,["G0 X2"])
     finish(new)
     assert new.state=="complete" and new.acknowledged==1
+
+
+@pytest.mark.parametrize("rx,planner",[(127,15),(254,35),(512,64)])
+def test_reported_capacity_matches_status_and_flow(rx,planner):
+    e=GrblEmulator(rx_capacity=rx,planner_capacity=planner)
+    e.read_lines()
+    e.write(b"$I\n")
+    e.tick()
+    assert f"[OPT:V,{planner},{rx}]" in e.read_lines()
+    assert f"|Bf:{planner},{rx}>" in e.status()
+    count=10000
+    s=OfflineStreamer(e,(f"G1 X{i} F100" for i in range(count)),timeout_ticks=1000)
+    for _ in range(planner+10):
+        s.tick(execute=False)
+    assert len(e.planner)==planner
+    assert s.buffered<=rx
+    finish(s)
+    assert s.state=="complete" and s.acknowledged==count and e.completed==count
+    assert e.max_rx_used<=rx and e.overflow_count==0
+
+
+@pytest.mark.parametrize("rx,planner",[(7,35),(4097,35),(254,0),(254,257)])
+def test_capacity_configuration_rejects_out_of_range(rx,planner):
+    with pytest.raises(ValueError):
+        GrblEmulator(rx_capacity=rx,planner_capacity=planner)
