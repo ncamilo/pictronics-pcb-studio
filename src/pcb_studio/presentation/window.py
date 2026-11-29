@@ -134,6 +134,9 @@ class StudioWindow(QWidget):
         disconnect.clicked.connect(lambda: self.status.setText(service.disconnect().state.value))
         right.addWidget(connect)
         right.addWidget(disconnect)
+        self.grbl_center=QPushButton("GRBL Control Center (virtual)")
+        self.grbl_center.clicked.connect(self.open_grbl_center)
+        right.addWidget(self.grbl_center)
         split.addWidget(panel)
         split.setSizes([205,680,235])
         layout.addWidget(split,1)
@@ -832,6 +835,12 @@ class StudioWindow(QWidget):
             self.start_task("CAM JSON export",task,
                 lambda _:self.message.setText("CAM JSON exported | Not G-code or a machine program"))
 
+    def open_grbl_center(self):
+        if self.busy:
+            return
+        from pcb_studio.presentation.grbl_control_center import GrblControlCenter
+        GrblControlCenter(self).exec()
+
     def open_double_simulation(self):
         if self.busy or self.double_cam_job is None:
             return
@@ -1070,6 +1079,7 @@ class StudioWindow(QWidget):
             self.sync_gpu_view()
 
     def refresh(self,*_):
+        self.grbl_center.setEnabled(not self.busy)
         for button in (self.load,self.import_button,self.open_project_button,self.cache_manager):
             button.setEnabled(not self.busy)
         self.save_project_button.setEnabled(not self.busy and bool(self.project_sources))
