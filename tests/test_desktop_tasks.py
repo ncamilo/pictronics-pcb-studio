@@ -641,11 +641,13 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         try:
             assert live.current_plan().grid.count==9
             assert live.current_plan().effective_point_timeout_s==69
-            live.point_timeout.setValue(90)
-            live.scan_timeout.setValue(900)
-            assert live.current_plan().effective_point_timeout_s==90
-            assert live.current_plan().effective_scan_timeout_s==900
-            assert "90 s per point" in live.timeout_hint.text()
+            assert live.current_plan().effective_scan_timeout_s==652
+            assert not hasattr(live,"point_timeout") and not hasattr(live,"scan_timeout")
+            assert not hasattr(live,"timeout_hint")
+            live.probe_feed.setValue(10)
+            assert live.current_plan().effective_point_timeout_s==51
+            live.probe_feed.setValue(5)
+            assert live.current_plan().effective_point_timeout_s==69
             assert live.run_scan.isEnabled()
             monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
             live.run_scan.click()
@@ -654,7 +656,7 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
             live.run_scan.click()
             assert live.running and dialog.scanning and not dialog.disconnect_button.isEnabled()
             assert not live.generate.isEnabled() and not live.close_button.isEnabled()
-            assert not live.point_timeout.isEnabled() and not live.scan_timeout.isEnabled()
+            assert "Autolevel watchdog: 69 s per point; 652 s total (automatic)." in dialog.console.toPlainText()
             wait_until(lambda:not live.running)
             assert live.progress.value()==9 and live.height_map.complete
             assert "Reference scan stored" in live.repeat_status.text()
