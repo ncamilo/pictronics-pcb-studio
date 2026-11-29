@@ -80,3 +80,49 @@ def test_double_face_offsets_even_without_animation():
                                   bottom_wco=(-100.,-100.,-2.))
     assert [r.within_envelope for r in reports]==[True,False,False,False]
     assert [r.face for r in reports]==["top","bottom","bottom","bottom"]
+
+
+def test_profile_file_roundtrip_and_rejection(tmp_path):
+    import json
+    from pcb_studio.infrastructure.cnc.profile_file import save_profile,load_profile
+    path=tmp_path/"machine.json"
+    p=save_profile(path,"Fixture",snapshot())
+    assert load_profile(path)==(p,snapshot())
+    data=json.loads(path.read_text())
+    assert set(data)=={"format","schema_version","name","settings","hardware_verified"}
+    old=path.read_bytes()
+    with pytest.raises(ValueError):
+        save_profile(path,"Fixture","$100=0")
+    assert path.read_bytes()==old
+    data["hardware_verified"]=True
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        load_profile(path)
+
+
+def test_motion_timing_triangular_trapezoid_and_axis_projection():
+    from pcb_studio.domain.motion_timing import segment_timing
+    p=parse_grbl_settings(snapshot(VALUES|{110:600,111:300,120:100,121:100}))
+    short=segment_timing(p,(0.,0.,0.),(.25,0.,0.))
+    assert short.stop_to_stop_seconds==pytest.approx(.1)
+    long=segment_timing(p,(0.,0.,0.),(100.,0.,0.),1200)
+    assert long.cruise_seconds==pytest.approx(10)
+    assert long.stop_to_stop_seconds==pytest.approx(10.1) and long.feed_limited
+    diagonal=segment_timing(p,(0.,0.,0.),(10.,10.,0.))
+    assert diagonal.cruise_seconds==pytest.approx(2)
+    assert diagonal.stop_to_stop_seconds==pytest.approx(2.05)
+    assert segment_timing(p,(0.,)*3,(0.,)*3).stop_to_stop_seconds==0
+
+
+def test_motion_timing_complete_or_unavailable():
+    from types import SimpleNamespace as S
+    from pcb_studio.domain.motion_timing import estimate_simulation_timing
+    p=parse_grbl_settings(snapshot())
+    moves=(S(kind="rapid_xy",end=(1.,0.,3.),feed_mm_min=None),
+           S(kind="plunge",end=(1.,0.,-1.),feed_mm_min=30.))
+    stage=S(initial=(0.,0.,3.),moves=moves,count=2)
+    report=estimate_simulation_timing(S(stages=(stage,)),p)
+    assert report.segments==2 and report.stop_to_stop_seconds>report.cruise_seconds>8
+    stage.moves=None
+    with pytest.raises(ValueError,match="memory budget"):
+        estimate_simulation_timing(S(stages=(stage,)),p)

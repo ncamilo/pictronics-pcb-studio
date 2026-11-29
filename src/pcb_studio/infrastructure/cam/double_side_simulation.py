@@ -21,6 +21,7 @@ MAX_MANIFEST_BYTES=8*1024*1024
 class SimMove:
     kind: str
     end: tuple[float,float,float]
+    feed_mm_min: float | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,7 @@ def _scan(stream,phase,operation,name,keep,stock_bounds):
             if m is None:
                 continue
             values=_values(m)
+            feed=None
             if kind=="rapid_xy":
                 require(pos[2]==safe,"Rapid below safe Z")
                 end=(*values,safe)
@@ -108,7 +110,7 @@ def _scan(stream,phase,operation,name,keep,stock_bounds):
                 if len(moves)>=MAX_ANIMATION_MOVES:
                     moves=None
                 else:
-                    moves.append(SimMove(kind,end))
+                    moves.append(SimMove(kind,end,feed))
             count+=1
             require(count<=MAX_STREAM_EVENTS,"Simulation movement limit exceeded")
             pos=end

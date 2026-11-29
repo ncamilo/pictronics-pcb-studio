@@ -287,6 +287,14 @@ def test_double_side_nc_export_and_atomic_failure(tmp_path,monkeypatch,mirror):
     assert [s.count for s in loaded.stages]==[r["movements"] for r in manifest["stages"]]
     assert all(s.moves and s.moves[-1].end[2]==setup.safe_z_mm for s in loaded.stages)
     assert loaded.nominal_seconds(1000,300)>0
+    from test_machine_profile import snapshot
+    from pcb_studio.domain.machine_profile import parse_grbl_settings
+    from pcb_studio.domain.motion_timing import estimate_simulation_timing
+    timing=estimate_simulation_timing(loaded,parse_grbl_settings(snapshot()))
+    assert timing.segments==sum(s.count for s in loaded.stages)
+    assert timing.stop_to_stop_seconds>=timing.cruise_seconds>0
+    assert all(m.feed_mm_min is not None for s in loaded.stages for m in s.moves
+               if m.kind in ("plunge","cut_xy"))
     assert loaded.nominal_seconds(500,150)>loaded.nominal_seconds(1000,300)
     with pytest.raises(ValueError,match="rapid rates"):
         loaded.nominal_seconds(0,300)

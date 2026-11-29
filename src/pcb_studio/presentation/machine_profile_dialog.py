@@ -1,6 +1,6 @@
 """Read-only copied GRBL configuration and offline envelope inspection."""
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QFormLayout,QHBoxLayout,QLabel,
-    QLineEdit,QPlainTextEdit,QPushButton,QCheckBox,QDoubleSpinBox)
+    QLineEdit,QPlainTextEdit,QPushButton,QCheckBox,QDoubleSpinBox,QFileDialog)
 from pcb_studio.domain.machine_profile import (
     parse_grbl_settings,MachineEnvelope,check_double_simulation)
 
@@ -57,9 +57,20 @@ class MachineProfileDialog(QDialog):
         self.check.setEnabled(False)
         close=QPushButton("Close")
         close.clicked.connect(self.accept)
+        self.save_profile=QPushButton("Save profile JSON")
+        self.load_profile=QPushButton("Open profile JSON")
+        self.timing=QPushButton("Estimate motion time")
+        self.save_profile.clicked.connect(self.save_profile_dialog)
+        self.load_profile.clicked.connect(self.open_profile_dialog)
+        self.timing.clicked.connect(self.estimate_time)
         for button in (self.parse,self.check,close):
             row.addWidget(button)
         layout.addLayout(row)
+        files=QHBoxLayout()
+        for button in (self.save_profile,self.load_profile,self.timing):
+            files.addWidget(button)
+        layout.addLayout(files)
+        self.update_check()
         self.name.textChanged.connect(self.invalidate)
         self.settings.textChanged.connect(self.invalidate)
         for fields in self.coordinates:
@@ -87,6 +98,8 @@ class MachineProfileDialog(QDialog):
 
     def update_check(self,*_):
         self.check.setEnabled(self.profile is not None and self.simulation is not None and self.confirm.isChecked())
+        self.save_profile.setEnabled(self.profile is not None)
+        self.timing.setEnabled(self.profile is not None and self.simulation is not None)
 
     def summary(self):
         p=self.profile
@@ -125,5 +138,59 @@ class MachineProfileDialog(QDialog):
                 rows.extend(report.violations)
             rows.append("Initial approach, inter-stage motion, fixture, tool length, spindle and actual limits NOT validated.")
             self.result.setPlainText("\n".join(rows))
+        except ValueError as exc:
+            self.result.setPlainText(str(exc))
+
+    def save_to(self,path):
+        from pcb_studio.infrastructure.cnc.profile_file import save_profile
+        try:
+            save_profile(path,self.name.text(),self.settings.toPlainText())
+            self.result.setPlainText("Offline machine profile saved. Work offsets are not stored.")
+            return True
+        except (ValueError,OSError) as exc:
+            self.result.setPlainText(str(exc))
+            return False
+
+    def load_from(self,path):
+        from pcb_studio.infrastructure.cnc.profile_file import load_profile
+        try:
+            profile,settings=load_profile(path)
+        except (ValueError,OSError,RecursionError) as exc:
+            self.result.setPlainText(str(exc))
+            return False
+        self.name.setText(profile.name)
+        self.settings.setPlainText(settings)
+        # Never transfer a previously confirmed work coordinate system.
+        for fields in self.coordinates:
+            for field in fields:
+                field.setValue(0)
+        self.invalidate_bounds()
+        self.inspect()
+        return True
+
+    def save_profile_dialog(self):
+        path,_=QFileDialog.getSaveFileName(self,"Save offline machine profile",
+                                         "machine.pcbstudio-machine.json","Machine profile (*.json)")
+        if path:
+            self.save_to(path)
+
+    def open_profile_dialog(self):
+        path,_=QFileDialog.getOpenFileName(self,"Open offline machine profile","","Machine profile (*.json)")
+        if path:
+            self.load_from(path)
+
+    def estimate_time(self):
+        from pcb_studio.domain.motion_timing import estimate_simulation_timing
+        if not self.timing.isEnabled():
+            return
+        try:
+            result=estimate_simulation_timing(self.simulation,self.profile)
+            self.result.setPlainText("\n".join(self.summary()+[
+                f"Segments: {result.segments:,}",
+                f"Rate-limited cruise model: {result.cruise_seconds/60:.3f} min",
+                f"Full stop at every segment model: {result.stop_to_stop_seconds/60:.3f} min",
+                f"Segments capped by axis maximum rate: {result.feed_limited_segments:,}",
+                "Illustrative models, not measured duration or guaranteed bounds.",
+                "GRBL junction look-ahead, approach, spindle and manual operations excluded."]))
         except ValueError as exc:
             self.result.setPlainText(str(exc))
