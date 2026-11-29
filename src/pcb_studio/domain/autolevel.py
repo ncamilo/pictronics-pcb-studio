@@ -128,6 +128,15 @@ class HeightMap:
         return number(programmed_z)+self.correction(x,y)
 
 @dataclass(frozen=True)
+class ScanStep:
+    """An offline action, not executable G-code or motion permission."""
+    kind: str
+    target: tuple[float,float,float]
+    feed_mm_min: float
+    sample: tuple[int,int] | None = None
+
+
+@dataclass(frozen=True)
 class ScanPlan:
     """Offline geometry only. Z values are work coordinates, not travel distances."""
     grid: Grid
@@ -179,6 +188,17 @@ class ScanPlan:
     def nominal_xy_mm(self):
         points=self.scan_points()
         return sum(dist(a,b) for a,b in zip(points,points[1:]))
+
+    def preview_steps(self):
+        """Conditional path after initial safe-Z positioning.
+        Each retract requires confirmed contact; no automatic continuation
+        is authorized by this preview. XY targets are all at safe Z.
+        """
+        for r,c in self.scan_indices():
+            x,y=self.grid.x[c],self.grid.y[r]
+            yield ScanStep("travel_xy",(x,y,self.z_safe),self.xy_feed)
+            yield ScanStep("probe_z",(x,y,self.z_min),self.probe_feed,(r,c))
+            yield ScanStep("retract_if_contact",(x,y,self.z_safe),self.retract_feed)
 
     def full_depth_seconds(self):
         """Constant-speed budget if every probe traversed the full depth and returned.

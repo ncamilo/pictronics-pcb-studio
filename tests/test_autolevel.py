@@ -91,3 +91,17 @@ def test_scan_machine_preflight_checks_z_window_and_rates():
     assert any("Z" in v for v in ScanPlan(g,-2,1,10).check_machine(e,(-377.,-377.,-47.293)))
     assert "XY feed exceeds axis rate" in ScanPlan(g,-2,1,10,2500,300).check_machine(e,(-377.,-377.,-40.))
     assert "Z feed exceeds axis rate" in ScanPlan(g,-2,1,10,1000,600).check_machine(e,(-377.,-377.,-40.))
+
+
+def test_scan_preview_orders_xy_probe_and_conditional_retract():
+    from pcb_studio.domain.autolevel import ScanPlan
+    p=ScanPlan(plan_grid(0,10,0,5,5),-2,1,10,1000,300,"max-min")
+    steps=list(p.preview_steps())
+    assert len(steps)==3*p.grid.count
+    for i,(r,c) in enumerate(p.scan_indices()):
+        a,b,z=steps[3*i:3*i+3]
+        x,y=p.grid.x[c],p.grid.y[r]
+        assert (a.kind,b.kind,z.kind)==("travel_xy","probe_z","retract_if_contact")
+        assert a.target==z.target==(x,y,1)
+        assert b.target==(x,y,-2) and b.sample==(r,c)
+        assert (a.feed_mm_min,b.feed_mm_min,z.feed_mm_min)==(1000,10,300)

@@ -35,10 +35,12 @@ class AutolevelDialog(QDialog):
             spin.setRange(2,1000)
             spin.setValue(5)
         self.z_min=self.field(-2,-10000,10000)
+        self.z_min.setToolTip("Absolute work-coordinate limit; -2 means 2 mm below estimated work Z0.")
         self.z_safe=self.field(1,-10000,10000)
+        self.z_safe.setToolTip("Absolute work-coordinate clearance height, not a fixed retract distance.")
         self.probe_feed=self.field(10,.1,500)
         for i,(name,widget) in enumerate((("Grid mode",self.grid_mode),("N X",self.x_count),
-                ("N Y",self.y_count),("Z min (mm)",self.z_min),("Safe Z (mm)",self.z_safe),
+                ("N Y",self.y_count),("Z min below zero (mm)",self.z_min),("Safe work Z (mm)",self.z_safe),
                 ("Probe feed (mm/min)",self.probe_feed))):
             config.addWidget(QLabel(name),0,i)
             config.addWidget(widget,1,i)
@@ -106,6 +108,9 @@ class AutolevelDialog(QDialog):
         layout.addWidget(close)
         self.grid_mode.currentIndexChanged.connect(self.update_mode)
         self.start_corner.currentIndexChanged.connect(self.update_scan_order)
+        self.grid_mode.currentIndexChanged.connect(self.update_scan_order)
+        for widget in (*self.bounds,self.x_count,self.y_count,self.z_min,self.z_safe,self.probe_feed,self.xy_feed,self.retract_feed):
+            widget.valueChanged.connect(self.update_scan_order)
         self.update_mode()
         self.update_summary()
 
@@ -146,12 +151,19 @@ class AutolevelDialog(QDialog):
             plan=self.current_plan()
         except ValueError as exc:
             self.first_point.setText(str(exc))
+            self.result.setText(str(exc))
             return
         x,y=plan.first_xy
         self.first_point.setText(f"First contact XY: ({x:.3f}, {y:.3f}) mm in work coordinates")
-        for order,(r,c) in enumerate(plan.scan_indices(),1):
-            self.table.item(r,c).setToolTip(f"Planned scan point {order}: X={plan.grid.x[c]:.3f}, Y={plan.grid.y[r]:.3f}")
-        self.result.setText("Scan order updated; measurements unchanged.")
+        # Tooltips are item data too: avoid emitting cellChanged and
+        # invalidating the map reference when only the scan order changes.
+        self.table.blockSignals(True)
+        try:
+            for order,(r,c) in enumerate(plan.scan_indices(),1):
+                self.table.item(r,c).setToolTip(f"Planned scan point {order}: X={plan.grid.x[c]:.3f}, Y={plan.grid.y[r]:.3f}")
+        finally:
+            self.table.blockSignals(False)
+        self.result.setText("Scan parameters updated; measurements unchanged.")
 
     def requested_grid(self):
         values=[v.value() for v in self.bounds]
@@ -175,6 +187,7 @@ class AutolevelDialog(QDialog):
                 f"max descent {p.max_probe_travel:.3f} mm; XY / retract / probe feeds "
                 f"{p.xy_feed:g} / {p.retract_feed:g} / {p.probe_feed:g} mm/min. "
                 f"Full-depth constant-speed budget {p.full_depth_seconds()/60:.2f} min (excluding positioning and overhead). "
+                "Initial lift to safe Z required. Each probe must confirm contact before retract/next XY. "
                 "No physical clearance verified; no commands sent.")
         except ValueError as exc:
             self.result.setText(str(exc))

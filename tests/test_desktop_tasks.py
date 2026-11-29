@@ -651,6 +651,8 @@ def test_offline_autolevel_grid_and_manual_heights(window):
     dialog.start_corner.setCurrentIndex(3)
     assert "(5.000, 5.000)" in dialog.first_point.text()
     assert "point 1:" in dialog.table.item(1,1).toolTip()
+    assert dialog.height_map.reference is not None
+    assert dialog.height_map.complete
     dialog.scan_plan.click()
     assert "1000 / 300 / 10" in dialog.result.text()
     dialog.perimeter.click()
