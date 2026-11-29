@@ -98,3 +98,13 @@ def test_scan_rejects_stale_g54_before_motion(monkeypatch):
         a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False,
                         allow_positioning=True,expected_g54=(-377,-377,-41))
     assert not calls
+
+
+def test_repeatability_detects_known_deviation(monkeypatch):
+    from dataclasses import replace
+    s,e,p,calls=setup(monkeypatch)
+    first=a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False)
+    second=replace(first,samples=tuple(replace(v,height=v.height+.01) for v in first.samples))
+    assert a.repeatability(first,second)==pytest.approx((.01,.01,.01))
+    with pytest.raises(ValueError,match="matching"):
+        a.repeatability(first,replace(second,g54=(-377,-377,-41)))

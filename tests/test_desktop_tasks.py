@@ -616,6 +616,50 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         assert not dialog.apply_probe_button.isEnabled()
         assert dialog.values["WPos","Z"].text()=="1.550"
         assert [x[0] for x in calls]==["home","jog","zero","probe","probe","apply"]
+        from pcb_studio.presentation.autolevel_dialog import LiveAutolevelDialog
+        from pcb_studio.infrastructure.cnc import grbl_autolevel as a
+        # Reuse same worker; stub only the physical scan backend.
+        dialog.probe_method.setCurrentIndex(1)
+        assert dialog.autolevel_button.isEnabled()
+        def scan(s,envelope,plan,**kwargs):
+            calls.append(("scan",get_ident()))
+            assert plan.grid.count==9 and kwargs["allow_positioning"]
+            old=kwargs["expected_g54"]
+            samples=[]
+            for row,col in plan.scan_indices():
+                z=.01*row+.02*col
+                sample=a.ScanSample(row,col,(old[0]+plan.grid.x[col],old[1]+plan.grid.y[row],old[2]+z),z)
+                samples.append(sample)
+                kwargs["progress"](sample,len(samples),9,s.latest)
+            return a.ScanOutcome(tuple(samples),plan.grid,old,s.latest,"complete")
+        monkeypatch.setattr(a,"scan_autolevel",scan)
+        # Mock measured work Z to lie inside the configured test window.
+        sreading=m.parse_reading("<Idle|MPos:-376.9,-377,-3|Bf:35,254|FS:0,0|WCO:-376.9,-377,-3>")
+        dialog.show_reading(sreading)
+        live=LiveAutolevelDialog(dialog)
+        dialog.autolevel_dialog=live
+        try:
+            assert live.current_plan().grid.count==9
+            assert live.run_scan.isEnabled()
+            monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
+            live.run_scan.click()
+            assert not live.running
+            monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.Yes)
+            live.run_scan.click()
+            assert live.running and dialog.scanning and not dialog.disconnect_button.isEnabled()
+            assert not live.generate.isEnabled() and not live.close_button.isEnabled()
+            wait_until(lambda:not live.running)
+            assert live.progress.value()==9 and live.height_map.complete
+            assert "Reference scan stored" in live.repeat_status.text()
+            assert live.run_scan.isEnabled()
+            live.run_scan.click()
+            wait_until(lambda:not live.running)
+            assert "maximum difference 0.0" in live.repeat_status.text()
+            assert [v[0] for v in calls][-2:]==["scan","scan"]
+            assert calls[-1][1]!=get_ident()
+        finally:
+            dialog.autolevel_dialog=None
+            live.close()
     finally:
         dialog.disconnect_port()
         wait_until(lambda:dialog.worker is None)

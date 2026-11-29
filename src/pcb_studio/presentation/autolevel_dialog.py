@@ -514,7 +514,12 @@ class LiveAutolevelDialog(AutolevelDialog):
                 self.repeat_status.setText(f"Vs first scan: maximum difference {peak*1000:.1f} µm; RMS {rms*1000:.1f} µm; mean {bias*1000:.1f} µm")
         else:
             self.live_status.setText("Scan incomplete: "+outcome.reason+". No automatic retract or next point. Verify physical position.")
+            self.baseline=None
+            self.baseline_plan=None
+            self.repeat_status.setText("Incomplete scan; repeatability reference cleared.")
             self.height_map=HeightMap(outcome.grid)
+            for sample in outcome.samples:
+                self.height_map.set_sample(sample.row,sample.column,sample.height)
         self.update_summary()
         self.refresh_live()
 
@@ -525,6 +530,12 @@ class LiveAutolevelDialog(AutolevelDialog):
         self.repeat_status.setText("Repeatability reference invalidated by controller event.")
         if self.active_plan is not None:
             self.height_map=HeightMap(self.active_plan.grid)
+            self.table.blockSignals(True)
+            try:
+                for r,c in self.active_plan.grid.scan_indices():
+                    self.table.item(r,c).setText("")
+            finally:
+                self.table.blockSignals(False)
         self.live_status.setText(message+" — verify physical stop; no automatic resume.")
         self.update_summary()
         self.refresh_live()
