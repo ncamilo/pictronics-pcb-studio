@@ -99,3 +99,52 @@ def test_actual_nc_preserves_four_gaps_at_both_depths(window,tmp_path):
     assert window.generate_cam(**(SETTINGS|{"tab_anchors":()}))
     assert "Tabs: 0" in window.tab_count.text()
     assert window.nc_settings is None
+
+
+def test_registration_portable_roundtrip_and_legacy(window,tmp_path):
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    top=tmp_path/"top.gbr"
+    top.write_bytes((ROOT/"bottom.gbr").read_bytes())
+    assert load(window,top=str(top))
+    window.registration=RegistrationSettings((17.,16.,18.,19.),"x",5.,4.5)
+    saved=window.registration
+    plan=saved.for_project(window.project)
+    frame=WorkFrame((3.,4.),"none")
+    window.set_work_frame(frame)
+    path=tmp_path/"registration.pcbstudio.json"
+    window.write_project(path)
+    data=json.loads(path.read_text())
+    assert data["schema_version"]==2 and data["registration"]["mirror"]=="x"
+    assert data["manufacturing_ready"] is False
+    top.unlink()
+    assert load(window)
+    assert window.registration is None
+    assert window.read_project(path),window.message.text()
+    assert window.registration==saved
+    assert window.registration.for_project(window.project)==plan
+    assert window.work_frame==frame and window.cam_job is None
+    data.pop("registration")
+    data["schema_version"]=1
+    path.write_text(json.dumps(data))
+    assert window.read_project(path)
+    assert window.registration is None
+
+
+@pytest.mark.parametrize("bad",[
+    {"mirror":"none"},{"margins":[0,0,0,0]},{"pin_diameter_mm":-1},
+    {"clearance_mm":True},{"margins":"bad"}])
+def test_invalid_registration_retains_current_project(window,tmp_path,bad):
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    top=tmp_path/"top.gbr"
+    top.write_bytes((ROOT/"bottom.gbr").read_bytes())
+    assert load(window,top=str(top))
+    window.registration=RegistrationSettings((10.,10.,10.,10.),"x",3.,1.)
+    path=tmp_path/"invalid-registration.pcbstudio.json"
+    window.write_project(path)
+    data=json.loads(path.read_text())
+    data["registration"].update(bad)
+    path.write_text(json.dumps(data))
+    old=window.project
+    saved=window.registration
+    assert not window.read_project(path)
+    assert window.project is old and window.registration==saved
