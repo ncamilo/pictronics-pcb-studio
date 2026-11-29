@@ -11,7 +11,7 @@ class ToolpathWidget(QWidget):
         self.step = 0
         self.stage_filter = None
         self.show_rapid = True
-        self.setMinimumSize(430, 380)
+        self.setMinimumSize(430, 300)
 
     def set_data(self, data):
         self.data = data

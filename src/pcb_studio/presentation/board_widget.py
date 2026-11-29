@@ -43,7 +43,7 @@ class BoardWidget(QWidget):
         self.measure_points = []
         self._drag = None
         self.setMouseTracking(True)
-        self.setMinimumSize(430, 380)
+        self.setMinimumSize(430, 300)
 
     def set_project(self, project):
         self.project = project

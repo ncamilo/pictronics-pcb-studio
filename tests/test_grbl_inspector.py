@@ -18,7 +18,7 @@ class FakePort:
         return len(self.buffer)
 
     def read(self,n):
-        self.time+=.01
+        self.time+=.005  # 1100 fragmented bytes can reach the line limit before timeout
         # Fragment every response regardless of requested size.
         n=min(n,3)
         data=bytes(self.buffer[:n])

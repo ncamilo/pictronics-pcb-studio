@@ -128,3 +128,53 @@ def test_copper_view_single_side(window):
     assert not window.copper_view.model().item(window.copper_view.findData("top")).isEnabled()
     window.apply_copper_view(window.copper_view.findData("top"))
     assert not window.board.hidden_layers
+
+
+@pytest.mark.parametrize("width,height",[(1120,650),(1366,720)])
+def test_sidebar_scroll_and_footer_after_import(app,tmp_path,width,height):
+    from PySide6.QtCore import QPoint
+    from pcb_studio.application.machine_service import MachineService
+    from pcb_studio.infrastructure.cnc.simulator import SimulatedMachine
+    from pcb_studio.presentation.window import create_window
+    w=create_window(MachineService(SimulatedMachine()))
+    w.resize(width,height)
+    w.show()
+    try:
+        def assert_layout():
+            app.processEvents()
+            assert w.width()==width and w.height()==height, (w.size(),w.minimumSizeHint())
+            viewport=w.sidebar.viewport()
+            scroll=w.sidebar.verticalScrollBar()
+            assert scroll.maximum()>0
+            # Sidebar buttons remain full natural height even when disabled.
+            for control in (w.coords,w.grbl_inspector_button,w.double_side_setup,
+                            w.plan_double_cam,w.play_double_sim,w.cpu_profile,w.graphics_status):
+                assert control.height()>=control.minimumSizeHint().height(), control
+            scroll.setValue(scroll.maximum())
+            app.processEvents()
+            top=w.graphics_status.mapTo(viewport,QPoint(0,0))
+            assert 0<=top.y() and top.y()+w.graphics_status.height()<=viewport.height()
+            # Footer stays visible independently of the sidebar scrollbar.
+            for widget in (w.previous,w.slider,w.task_status,w.task_progress,w.cache_manager):
+                assert widget.isVisible()
+                top=widget.mapTo(w,QPoint(0,0))
+                assert 0<=top.y() and top.y()+widget.height()<=w.height(),widget
+            scroll.setValue(0)
+            app.processEvents()
+            top=w.coords.mapTo(viewport,QPoint(0,0))
+            assert 0<=top.y() and top.y()+w.coords.height()<=viewport.height()
+        assert w.project is None
+        assert_layout()
+        top=tmp_path/"top.gbr"
+        top.write_bytes((ROOT/"bottom.gbr").read_bytes())
+        assert load(w,top=str(top)),w.message.text()
+        assert w.inspect_bar.isVisible() and w.views.currentWidget() is w.board
+        assert w.double_side_setup.isEnabled()
+        assert_layout()
+        w.diagnostics.setText("Diagnostics:\n"+"Long CAM diagnostic with wrapped detail.\n"*12)
+        assert_layout()
+        w.load.click()
+        assert not w.inspect_bar.isVisible()
+        assert_layout()
+    finally:
+        w.close()

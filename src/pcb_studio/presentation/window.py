@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSlider,
     QComboBox, QCheckBox, QTreeWidget, QTreeWidgetItem, QSplitter, QFrame, QStackedWidget, QDialog, QFileDialog, QProgressBar,
+    QScrollArea, QSizePolicy, QLayout,
 )
 from pcb_studio.application.machine_service import MachineService
 from pcb_studio.presentation.toolpath_widget import ToolpathWidget
@@ -101,7 +102,9 @@ class StudioWindow(QWidget):
         layout.addWidget(QLabel("OFFLINE ONLY  |  Hardware disabled"))
         layout.addLayout(bar)
         split=QSplitter(Qt.Orientation.Horizontal)
+        split.setChildrenCollapsible(False)
         self.tree=QTreeWidget()
+        self.tree.setMinimumWidth(160)
         self.tree.setHeaderLabels(["Project / CAM stages"])
         split.addWidget(self.tree)
         self.canvas=ToolpathWidget()
@@ -114,6 +117,8 @@ class StudioWindow(QWidget):
         panel=QFrame()
         panel.setObjectName("panel")
         right=QVBoxLayout(panel)
+        right.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        right.setAlignment(Qt.AlignmentFlag.AlignTop)
         right.addWidget(QLabel("SIMULATED TOOL POSITION"))
         self.coords=QLabel("X  —\nY  —\nZ  —")
         self.coords.setStyleSheet("font-family: monospace; font-size: 20px; color: #69b9ff; padding: 8px;")
@@ -124,7 +129,6 @@ class StudioWindow(QWidget):
         self.diagnostics=QLabel("Diagnostics: —")
         self.diagnostics.setWordWrap(True)
         right.addWidget(self.diagnostics)
-        right.addStretch()
         right.addWidget(QLabel("MACHINE SIMULATOR"))
         self.status=QLabel(service.status().state.value)
         right.addWidget(self.status)
@@ -144,12 +148,27 @@ class StudioWindow(QWidget):
         self.grbl_inspector_button.clicked.connect(self.open_grbl_inspector)
         right.addWidget(self.grbl_inspector_button)
         right.addWidget(self.grbl_center)
-        split.addWidget(panel)
-        split.setSizes([205,680,235])
+        # Keep the sidebar's full natural height inside a separately scrolling
+        # viewport. It must never impose that height on the main window.
+        self.sidebar=QScrollArea()
+        self.sidebar.setObjectName("controlSidebar")
+        self.sidebar.setWidgetResizable(True)
+        self.sidebar.setFrameShape(QFrame.Shape.NoFrame)
+        self.sidebar.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.sidebar.setMinimumWidth(290)
+        self.sidebar.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Ignored)
+        split.addWidget(self.sidebar)
+        split.setStretchFactor(0,0)
+        split.setStretchFactor(1,1)
+        split.setStretchFactor(2,0)
         layout.addWidget(split,1)
         self.inspect_bar=QFrame()
-        inspect=QHBoxLayout(self.inspect_bar)
-        inspect.setContentsMargins(0,0,0,0)
+        inspect_layout=QVBoxLayout(self.inspect_bar)
+        inspect_layout.setContentsMargins(0,0,0,0)
+        inspect_layout.setSpacing(3)
+        inspect=QHBoxLayout()
+        inspect_layout.addLayout(inspect)
         self.fit=QPushButton("Fit to View")
         self.fit.clicked.connect(self.fit_board_view)
         self.work_setup=QPushButton("Work XY setup")
@@ -199,6 +218,7 @@ class StudioWindow(QWidget):
         self.copper_view.model().item(3).setEnabled(False)
         self.copper_view.setToolTip("Copper visibility only; does not change orientation, work zero, mirror or CAM. Drill, outline and CAM visibility remain independent.")
         self.copper_view.activated.connect(self.apply_copper_view)
+        right.addWidget(QLabel("PCB / DOUBLE-SIDED CAM"))
         right.addWidget(self.copper_view)
         right.addWidget(self.double_side_setup)
         right.addWidget(self.plan_double_cam)
@@ -206,9 +226,21 @@ class StudioWindow(QWidget):
         right.addWidget(self.export_double_nc)
         right.addWidget(self.load_double_sim)
         right.addWidget(self.play_double_sim)
+        right.addWidget(QLabel("GRAPHICS"))
         right.addWidget(self.graphics_mode)
         right.addWidget(self.cpu_profile)
         right.addWidget(self.graphics_status)
+        # Use natural font/style-dependent widget heights, including at high
+        # DPI. Word-wrapped diagnostics can grow and are scrollable.
+        for index in range(right.count()):
+            widget=right.itemAt(index).widget()
+            if widget is not None:
+                policy=widget.sizePolicy()
+                policy.setVerticalPolicy(QSizePolicy.Policy.Minimum)
+                widget.setSizePolicy(policy)
+        self.tab_count.setWordWrap(True)
+        self.sidebar.setWidget(panel)
+        split.setSizes([205,600,315])
         from pcb_studio.presentation.graphics_controller import GraphicsProbe
         self.graphics_probe=GraphicsProbe(self)
         self.graphics_probe.completed.connect(self.graphics_probe_finished)
@@ -226,9 +258,16 @@ class StudioWindow(QWidget):
         self.measurement=QLabel("Measurement: —")
         self.board.cursor_changed.connect(self.cursor.setText)
         self.board.measurement_changed.connect(self.measurement.setText)
-        for widget in (self.fit,self.work_setup,self.pick_zero,self.grid,self.measure,self.gpu_preview,self.cursor,self.measurement):
+        for widget in (self.fit,self.work_setup,self.pick_zero,self.grid,self.measure,self.gpu_preview):
             inspect.addWidget(widget)
         inspect.addStretch()
+        # Keep changing coordinate strings from expanding the minimum width of
+        # the button row (especially after importing a board).
+        readouts=QHBoxLayout()
+        for widget in (self.cursor,self.measurement):
+            widget.setWordWrap(True)
+            readouts.addWidget(widget,1)
+        inspect_layout.addLayout(readouts)
         layout.addWidget(self.inspect_bar)
         self.inspect_bar.hide()
         controls=QHBoxLayout()
