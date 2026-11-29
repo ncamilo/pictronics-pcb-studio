@@ -72,7 +72,7 @@ def export_double_side_nc(directory,job,top_setup,top_settings,bottom_setup,bott
                     if message.startswith("NC progress "):
                         head,sep,tail=message.partition("%")
                         percent=int(head.split()[-1])
-                        progress(f"NC progress {i*50+percent//2}%{tail} | {name}")
+                        progress(f"NC progress {min(99,i*50+percent//2)}%{tail} | {name}")
                     else:
                         progress(f"{name}: {message}")
             folder=nc_stream.export_stream(root,face,setup,settings,start_xy=frame.origin,
@@ -125,4 +125,6 @@ def export_double_side_nc(directory,job,top_setup,top_settings,bottom_setup,bott
     except BaseException:
         shutil.rmtree(root,ignore_errors=True)
         raise
+    if progress:
+        progress("NC progress 100% | Both face previews verified and published")
     return final
