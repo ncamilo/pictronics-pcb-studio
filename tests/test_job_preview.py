@@ -281,6 +281,33 @@ def test_double_side_nc_export_and_atomic_failure(tmp_path,monkeypatch,mirror):
     assert f"G0 X{x:.6f} Y{y:.6f}" in (folder/drill_row["file"]).read_text()
     percents=[int(m.partition("%")[0].split()[-1]) for m in messages if m.startswith("NC progress ")]
     assert percents==sorted(percents) and percents[-1]==100 and percents.count(100)==1
+    from pcb_studio.infrastructure.cam import double_side_simulation as sim
+    loaded=sim.load_double_simulation(folder,job)
+    assert loaded.phases==tuple(p.name for p in job.phases)
+    assert [s.count for s in loaded.stages]==[r["movements"] for r in manifest["stages"]]
+    assert all(s.moves and s.moves[-1].end[2]==setup.safe_z_mm for s in loaded.stages)
+    assert loaded.nominal_seconds(1000,300)>0
+    assert loaded.nominal_seconds(500,150)>loaded.nominal_seconds(1000,300)
+    with pytest.raises(ValueError,match="rapid rates"):
+        loaded.nominal_seconds(0,300)
+    monkeypatch.setattr(sim,"MAX_ANIMATION_MOVES",0)
+    limited=sim.load_double_simulation(folder,job)
+    assert all(s.moves is None for s in limited.stages)
+    assert limited.nominal_seconds(1000,300)==loaded.nominal_seconds(1000,300)
+    target=folder/manifest["stages"][0]["file"]
+    original=target.read_bytes()
+    altered=original.replace(b"F30.000000",b"F31.000000",1)
+    assert altered!=original
+    target.write_bytes(altered)
+    with pytest.raises(ValueError,match="checksum"):
+        sim.load_double_simulation(folder,job)
+    manifest["stages"][0]["sha256"]=sha256(altered).hexdigest()
+    (folder/"manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError,match="feed mismatch"):
+        sim.load_double_simulation(folder,job)
+    target.write_bytes(original)
+    manifest["stages"][0]["sha256"]=sha256(original).hexdigest()
+    (folder/"manifest.json").write_text(json.dumps(manifest))
     before=set(tmp_path.iterdir())
     with pytest.raises(ValueError,match="thickness"):
         export_double_side_nc(tmp_path,job,setup,top_params,DepthSetup(2,3,.1),bottom_params)
