@@ -9,7 +9,7 @@ import tempfile
 from time import perf_counter
 
 from pcb_studio.application.import_project import import_project
-from pcb_studio.domain.work_frame import WorkFrame
+from pcb_studio.domain.work_frame import WorkFrame, RegistrationSettings
 from pcb_studio.domain.pcb import PanelOutline
 from pcb_studio.domain.depth import DepthSetup, validate_depth
 from pcb_studio.domain.tools import ProcessSettings
@@ -217,7 +217,7 @@ def plan_cached_cam(project,sources,*,side,diameter,target,passes,overlap,cutter
     return cam,job,status,perf_counter()-started
 
 
-def save_project(path,project,sources,frame,cam,nc,*,job=None,progress=None):
+def save_project(path,project,sources,frame,cam,nc,*,job=None,progress=None,registration=None):
     path=Path(path)
     if not path.name.lower().endswith(".pcbstudio.json"):
         raise ValueError("Use .pcbstudio.json")
@@ -229,6 +229,10 @@ def save_project(path,project,sources,frame,cam,nc,*,job=None,progress=None):
             "nc":None if nc is None else {"setup":asdict(nc[0]),
                          "settings":[asdict(p) for p in nc[1]],
                          "stages":None if job is None else [[s.operation,s.diameter_mm] for s in job.stages]}}
+    if registration is not None:
+        registration.for_project(project)
+        record["schema_version"]=2
+        record["registration"]=asdict(registration)
     verify_sources(project.name,sources,progress=progress)
     payload=json.dumps(record,allow_nan=False,indent=2).encode("utf-8")
     if len(payload)>MAX_PROJECT:
@@ -254,7 +258,7 @@ def save_project(path,project,sources,frame,cam,nc,*,job=None,progress=None):
             pass
 
 
-def load_project(path,*,progress=None,with_cache_status=False):
+def load_project(path,*,progress=None,with_cache_status=False,with_registration=False):
     if progress:
         progress('Reading project archive')
     path=Path(path)
@@ -262,8 +266,13 @@ def load_project(path,*,progress=None,with_cache_status=False):
         raise ValueError("Project archive too large")
     d=json.loads(path.read_text(encoding="utf-8"))
     if (d["format"]!="pictronics-pcb-studio" or type(d["schema_version"]) is not int
-            or d["schema_version"]!=1 or d["manufacturing_ready"] is not False):
+            or d["schema_version"] not in (1,2) or d["manufacturing_ready"] is not False):
         raise ValueError("Unsupported project format/version")
+    registration=None
+    if d["schema_version"]==2:
+        registration=RegistrationSettings.from_record(d.get("registration"))
+    elif "registration" in d:
+        raise ValueError("Registration requires project schema 2")
     verified=verify_sources(d["name"],d["sources"],progress=progress)
     frame=WorkFrame(tuple(d["work_frame"]["origin"]),d["work_frame"]["mirror"])
     settings=None
@@ -311,6 +320,8 @@ def load_project(path,*,progress=None,with_cache_status=False):
             if progress:
                 progress("Updating local project cache")
             write_cache(key,project,job)
+    if registration is not None:
+        registration.for_project(project)
     if d["nc"] is not None:
         if progress:
             progress("Checking saved NC settings")
@@ -336,4 +347,6 @@ def load_project(path,*,progress=None,with_cache_status=False):
                     raise ValueError("NC feed does not match operation")
             nc=(setup,params)
     result=(project,d["sources"],frame,cam,job,nc)
-    return (*result,hit) if with_cache_status else result
+    if with_cache_status:
+        result=(*result,hit)
+    return (*result,registration) if with_registration else result
