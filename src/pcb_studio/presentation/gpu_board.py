@@ -122,7 +122,8 @@ def prepare_board(project,cam,frame,hidden=(),*,diagnostic=None):
         phase("gpu_outline_mesh",polygons=len(boards))
         add(_mesh_batch("board",(Polygon(b.exterior,b.holes) for b in boards),diagnostic=diagnostic))
         add(_line_batch("outline",(r for b in boards for r in (b.exterior,*b.holes))))
-    for i,layer in enumerate(project.copper):
+    # Draw bottom first, top last; retain original indices for visibility.
+    for i,layer in sorted(enumerate(project.copper),key=lambda item:item[1].side=="top"):
         if ("copper",i) not in hidden:
             phase("gpu_copper_mesh",layer=i,side=layer.side,polygons=len(layer.polygons),
                   source_vertices=sum(len(p.exterior)+sum(map(len,p.holes)) for p in layer.polygons))
