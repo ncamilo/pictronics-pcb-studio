@@ -106,3 +106,49 @@ def plan_double_side_registration(board_bounds,stock_bounds,mirror,*,pin_diamete
         pins.append((axis,along) if k==0 else (along,axis))
     return DoubleSideRegistration(corner_frame(s),corner_frame(s,mirror),mirror,
                                   axis,tuple(pins),pin_diameter_mm,clearance_mm)
+
+
+@dataclass(frozen=True)
+class RegistrationSettings:
+    """Persist inputs only; recompute the nominal fixture against the outline."""
+    margins: tuple[float,float,float,float]
+    mirror: str
+    pin_diameter_mm: float
+    clearance_mm: float
+
+    def __post_init__(self):
+        if (type(self.margins) is not tuple or len(self.margins)!=4
+                or any(type(v) not in (int,float) or not isfinite(v) or not 0<=v<=10000
+                       for v in self.margins)
+                or self.mirror not in ("x","y")
+                or type(self.pin_diameter_mm) not in (int,float)
+                or not isfinite(self.pin_diameter_mm) or not .01<=self.pin_diameter_mm<=100
+                or type(self.clearance_mm) not in (int,float)
+                or not isfinite(self.clearance_mm) or not 0<=self.clearance_mm<=100):
+            raise ValueError("Invalid registration settings")
+
+    def stock_bounds(self,board_bounds):
+        a,b,c,d=board_bounds
+        left,bottom,right,top=self.margins
+        return (a-left,b-bottom,c+right,d+top)
+
+    def plan(self,board_bounds):
+        return plan_double_side_registration(
+            board_bounds,self.stock_bounds(board_bounds),self.mirror,
+            pin_diameter_mm=self.pin_diameter_mm,clearance_mm=self.clearance_mm)
+
+    @classmethod
+    def from_record(cls,record):
+        if not isinstance(record,dict) or set(record)!={"margins","mirror","pin_diameter_mm","clearance_mm"}:
+            raise ValueError("Invalid registration record")
+        if not isinstance(record["margins"],(list,tuple)):
+            raise ValueError("Invalid registration margins")
+        return cls(tuple(record["margins"]),record["mirror"],
+                   record["pin_diameter_mm"],record["clearance_mm"])
+
+    def for_project(self,project):
+        from pcb_studio.domain.pcb import outline_boards
+        if project.outline is None or {layer.side for layer in project.copper}!={"top","bottom"}:
+            raise ValueError("Registration requires both copper faces and a board outline")
+        xs,ys=zip(*(xy for board in outline_boards(project.outline) for xy in board.exterior))
+        return self.plan((min(xs),min(ys),max(xs),max(ys)))
