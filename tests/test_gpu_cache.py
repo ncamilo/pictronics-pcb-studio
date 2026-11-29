@@ -44,6 +44,8 @@ def test_scene_key_and_recovery(root,monkeypatch):
     assert key!=gc.scene_key(p,c,frame,{("copper",0)})
     changed=c|{"tab_gaps":[((1.,1.),(2.,2.))]}
     assert key!=gc.scene_key(p,changed,frame,())
+    changed=c|{"stages":[dict(operation="isolation",paths=(((0.,0.),(2.,2.)),)),*c["stages"][1:]]}
+    assert key!=gc.scene_key(p,changed,frame,())
     a=gc.cached_board(p,c,frame)
     (root/(key+".cache")).write_bytes(b"corrupted")
     same(a,gc.cached_board(p,c,frame))

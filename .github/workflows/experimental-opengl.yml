@@ -52,6 +52,8 @@ jobs:
 
       - name: Compare isolated Studio engines and process memory
         run: xvfb-run -a -s "-screen 0 1600x1000x24 +extension GLX" python research/benchmark_graphics.py --engine both --vertices 1000000 --frames 3 --gpu-cache-compare --output graphics-comparison.json --require-all
+      - name: Assert real native warm-cache hits
+        run: python -c "import json; r=json.load(open('graphics-comparison.json'))['engines']['gpu']['gpu_cache_repeat']; assert r['scene_hit'] and r['lod_hit'], r; print('GPU CACHE REOPEN', r['seconds'])"
       - uses: actions/upload-artifact@v4
         with:
           name: graphics-comparison-mesa

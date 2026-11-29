@@ -204,6 +204,8 @@ def read_board(path):
     with ZipFile(path) as z:
         if sum(i.file_size for i in z.infolist())>MAX_SNAPSHOT_BYTES:
             raise ValueError("GPU scene uncompressed size exceeded")
+    if hasattr(path,"seek"):
+        path.seek(0)
     with np.load(path,allow_pickle=False) as data:
         styles=data["styles"]
         center=data["center"]

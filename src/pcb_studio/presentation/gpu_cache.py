@@ -27,6 +27,9 @@ def fingerprint():
     for name in ("gpu_cache.py","gpu_board.py","gpu_lod.py","gpu_preview.py","render_buffers.py"):
         h.update(name.encode())
         h.update((root/name).read_bytes())
+    for name in ("pcb.py","work_frame.py"):
+        h.update(name.encode())
+        h.update((root.parent/"domain"/name).read_bytes())
     return h.digest()
 
 
@@ -125,6 +128,7 @@ def _decode_lod(payload,pos,edges,budget):
     with ZipFile(stream) as z:
         if sum(i.file_size for i in z.infolist())>LOD_LIMIT:
             raise ValueError("LOD cache size exceeded")
+    stream.seek(0)
     with np.load(stream,allow_pickle=False) as data:
         ts=data["tolerances"]
         if ts.dtype!=np.float64 or ts.ndim!=1 or len(ts)>len(LOD_TOLERANCES):
