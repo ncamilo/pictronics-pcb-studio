@@ -489,7 +489,7 @@ def test_machine_profile_reopens_valid_snapshot_and_explains_disabled_actions(wi
 
 def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
     from pcb_studio.presentation import grbl_monitor_dialog as ui
-    from pcb_studio.infrastructure.cnc import grbl_monitor as m,grbl_homing,grbl_jog
+    from pcb_studio.infrastructure.cnc import grbl_monitor as m,grbl_homing,grbl_jog,grbl_work_zero
     from test_grbl_jog import SETTINGS,HOME
     from threading import get_ident
     monkeypatch.setattr(ui.inspector,"list_ports",lambda:(ui.inspector.PortInfo("COM5","Fake"),))
@@ -518,6 +518,11 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         return s.latest
     monkeypatch.setattr(grbl_homing,"supervised_home",home)
     monkeypatch.setattr(grbl_jog,"supervised_jog",jog)
+    def zero(s,envelope,axes,position,**kwargs):
+        calls.append(("zero",get_ident()))
+        assert axes=="XY" and position==(-376.9,-377.,-3.)
+        return grbl_work_zero.ZeroResult(s.latest,(-376.9,-377.,-10.731),(0.,0.,7.731))
+    monkeypatch.setattr(grbl_work_zero,"set_work_zero",zero)
     original=ui.MonitorWorker
     monkeypatch.setattr(ui,"MonitorWorker",lambda device,parent:original(device,parent,factory=FakeSession))
     dialog=ui.GrblMonitorDialog(window)
@@ -531,7 +536,7 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.Yes)
         dialog.home_button.click()
         wait_until(lambda:dialog.jog_buttons["X",1].isEnabled())
-        assert dialog.homing_verified
+        assert dialog.homing_verified and dialog.zero_buttons["XY"].isEnabled()
         monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
         dialog.jog_buttons["X",1].click()
         assert len(calls)==1 and not dialog.jogging
@@ -543,6 +548,18 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         assert dialog.values["MPos","X"].text()=="-376.900"
         assert [x[0] for x in calls]==["home","jog"] and all(x[1]!=get_ident() for x in calls)
         assert dialog.jog_buttons["X",1].isEnabled()
+        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
+        dialog.zero_buttons["XY"].click()
+        assert len(calls)==2 and not dialog.zero_pending
+        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.Yes)
+        dialog.zero_buttons["XY"].click()
+        assert dialog.zero_pending and not dialog.disconnect_button.isEnabled()
+        assert not any(b.isEnabled() for b in dialog.jog_buttons.values())
+        wait_until(lambda:not dialog.zero_pending)
+        assert "G54 verified" in dialog.zero_status.text()
+        assert dialog.values["WPos","X"].text()=="0.000"
+        assert dialog.values["MPos","X"].text()=="-376.900"
+        assert [x[0] for x in calls]==["home","jog","zero"] and all(x[1]!=get_ident() for x in calls)
     finally:
         dialog.disconnect_port()
         wait_until(lambda:dialog.worker is None)

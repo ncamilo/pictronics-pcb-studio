@@ -305,6 +305,7 @@ class GrblMonitorDialog(QDialog):
         self.coordinate_tracker.reset()
         self.coordinate_hint.setText("Coordinates not yet reported.")
         self.home_status.setText("Machine reference not established by this session")
+        self.zero_status.setText("G54 zero locked until verified homing.")
         self.input_diagnostics.reset()
         self.refresh_inputs()
         self.capacity_label.setText("Reported capacities: unknown (send $I)")
