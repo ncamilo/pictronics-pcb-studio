@@ -446,6 +446,7 @@ def test_persistent_grbl_monitor_dialog(window,monkeypatch):
     dialog.show_reading(m.parse_reading("<Alarm|MPos:0,0,0>"))
     assert "seen + released" in dialog.input_labels["X"].text()
     assert not dialog.home_button.isEnabled()
+    assert all(not b.isEnabled() for b in dialog.jog_buttons.values())
     dialog.show_reading(m.parse_reading("<Alarm|MPos:0,0,0|Pn:YZ|FS:0,0>"))
     assert not dialog.home_button.isEnabled()
     dialog.show_reading(m.parse_reading("<Alarm|MPos:0,0,0|FS:0,0>"))

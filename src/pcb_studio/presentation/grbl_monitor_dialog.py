@@ -4,7 +4,8 @@ from threading import Event
 from time import monotonic
 from PySide6.QtCore import QThread,Signal
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QGridLayout,QLabel,
-    QPushButton,QComboBox,QCheckBox,QPlainTextEdit,QLineEdit,QMessageBox)
+    QPushButton,QComboBox,QCheckBox,QPlainTextEdit,QLineEdit,QMessageBox,
+    QWidget,QScrollArea,QFrame)
 from pcb_studio.infrastructure.cnc import grbl_monitor as monitor
 from pcb_studio.infrastructure.cnc import grbl_inspector as inspector
 
@@ -16,6 +17,8 @@ class MonitorWorker(QThread):
     metadata=Signal(object)
     failed=Signal(str)
     homed=Signal(object)
+    jog_ready=Signal(object)
+    jogged=Signal(object)
 
     def __init__(self,device,parent=None,*,factory=monitor.QuerySession):
         super().__init__(parent)
@@ -23,6 +26,7 @@ class MonitorWorker(QThread):
         self.stop_requested=Event()
         self.commands=Queue(maxsize=1)
         self.home_abort=Event()
+        self.jog_abort=Event()
 
     def request(self,command):
         if command not in monitor.QUERIES or self.stop_requested.is_set():
@@ -43,11 +47,22 @@ class MonitorWorker(QThread):
         except Full:
             return False
 
+    def request_jog(self,preview):
+        if self.stop_requested.is_set():
+            return False
+        self.jog_abort.clear()
+        try:
+            self.commands.put_nowait(("supervised_jog",preview))
+            return True
+        except Full:
+            return False
+
     def stop(self):
         self.stop_requested.set()
 
     def run(self):
         session=None
+        envelope=None
         try:
             session=self.factory(self.device,log=self.log.emit)
             reading=session.open()
@@ -60,7 +75,11 @@ class MonitorWorker(QThread):
                     command=self.commands.get(timeout=.5)
                 except Empty:
                     if not self.stop_requested.is_set():
-                        self.reading.emit(session.poll())
+                        r=session.poll()
+                        if r.status.state!="Idle":
+                            envelope=None
+                            self.jog_ready.emit(None)
+                        self.reading.emit(r)
                     continue
                 if self.stop_requested.is_set():
                     break
@@ -68,9 +87,26 @@ class MonitorWorker(QThread):
                     from pcb_studio.infrastructure.cnc.grbl_homing import supervised_home
                     result=supervised_home(session,authorized=True,
                         abort_requested=lambda:self.home_abort.is_set() or self.stop_requested.is_set())
+                    envelope=None
                     self.homed.emit(result)
+                    from pcb_studio.infrastructure.cnc.grbl_jog import envelope_from_home
+                    try:
+                        envelope=envelope_from_home(session.settings,result.status.mpos)
+                    except ValueError as exc:
+                        self.log.emit("Jog unavailable: "+str(exc))
+                    self.jog_ready.emit(envelope)
+                elif isinstance(command,tuple) and command[0]=="supervised_jog":
+                    if envelope is None:
+                        raise ValueError("Jog requires a verified home envelope in this connection")
+                    from pcb_studio.infrastructure.cnc.grbl_jog import supervised_jog
+                    result=supervised_jog(session,envelope,command[1],authorized=True,
+                        abort_requested=lambda:self.jog_abort.is_set() or self.stop_requested.is_set())
+                    self.jogged.emit(result)
                 else:
                     session.query(command)
+                    if session.latest.status.state!="Idle":
+                        envelope=None
+                        self.jog_ready.emit(None)
                 self.reading.emit(session.latest)
                 self.metadata.emit((session.capacities,session.settings))
         except Exception as exc:
@@ -86,11 +122,13 @@ class MonitorWorker(QThread):
 class GrblMonitorDialog(QDialog):
     def __init__(self,parent=None):
         super().__init__(parent)
-        self.setWindowTitle("GRBL USB Monitor — supervised homing available")
+        self.setWindowTitle("GRBL USB Monitor — supervised Homing / Jog")
         self.resize(820,630)
         self.worker=None
         self.online=False
         self.homing=False
+        self.jogging=False
+        self.jog_envelope=None
         self.homing_verified=False
         self.last_reading=None
         self.close_pending=False
@@ -99,10 +137,18 @@ class GrblMonitorDialog(QDialog):
         self.capacities=None
         self.input_diagnostics=monitor.InputDiagnostics()
         self.coordinate_tracker=monitor.CoordinateTracker()
-        layout=QVBoxLayout(self)
+        outer=QVBoxLayout(self)
+        controls=QWidget()
+        layout=QVBoxLayout(controls)
+        layout.setContentsMargins(0,0,0,0)
+        scroll=QScrollArea()
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(controls)
+        outer.addWidget(scroll,3)
         note=QLabel("Physical USB queries only. Opening the port may reset some controllers. "
                     "Stop the machine, switch off spindle and close other senders before connecting. "
-                    "Queries only except explicitly supervised Homing. No jog, unlock, settings writes or G-code streaming.")
+                    "Queries and explicitly supervised Homing / incremental Jog only. No unlock, settings writes or G-code streaming.")
         note.setWordWrap(True)
         layout.addWidget(note)
         row=QHBoxLayout()
@@ -165,6 +211,26 @@ class GrblMonitorDialog(QDialog):
             row.addWidget(widget)
         layout.addLayout(row)
         layout.addWidget(self.home_status)
+        jog_row=QHBoxLayout()
+        self.jog_step=QComboBox()
+        for step in (.1,.5,1.):
+            self.jog_step.addItem(f"{step:g} mm",step)
+        jog_row.addWidget(QLabel("Jog increment"))
+        jog_row.addWidget(self.jog_step)
+        self.jog_buttons={}
+        for axis in "XYZ":
+            for sign in (-1,1):
+                button=QPushButton(axis+("+" if sign>0 else "−"))
+                button.clicked.connect(lambda checked=False,a=axis,s=sign:self.start_jog(a,s))
+                self.jog_buttons[axis,sign]=button
+                jog_row.addWidget(button)
+        self.abort_jog=QPushButton("Abort jog")
+        self.abort_jog.clicked.connect(self.cancel_jog)
+        jog_row.addWidget(self.abort_jog)
+        layout.addLayout(jog_row)
+        self.jog_status=QLabel("Jog locked until successful homing in this connection.")
+        self.jog_status.setWordWrap(True)
+        layout.addWidget(self.jog_status)
         self.refresh_inputs()
         self.capacity_label=QLabel("Reported capacities: unknown (send $I)")
         layout.addWidget(self.capacity_label)
@@ -184,7 +250,8 @@ class GrblMonitorDialog(QDialog):
         self.console=QPlainTextEdit()
         self.console.setReadOnly(True)
         self.console.setMaximumBlockCount(1000)
-        layout.addWidget(self.console,1)
+        self.console.setMinimumHeight(110)
+        outer.addWidget(self.console,1)
         self.scan_ports()
 
     def scan_ports(self):
@@ -204,6 +271,7 @@ class GrblMonitorDialog(QDialog):
             return
         self.settings=self.capacities=self.error=None
         self.homing_verified=False
+        self.jog_envelope=None
         self.last_reading=None
         self.coordinate_tracker.reset()
         self.coordinate_hint.setText("Coordinates not yet reported.")
@@ -221,6 +289,8 @@ class GrblMonitorDialog(QDialog):
         self.worker.metadata.connect(self.on_metadata)
         self.worker.failed.connect(self.on_failure)
         self.worker.homed.connect(self.on_homed)
+        self.worker.jog_ready.connect(self.on_jog_ready)
+        self.worker.jogged.connect(self.on_jogged)
         self.worker.finished.connect(self.on_finished)
         self.refresh()
         self.worker.start()
@@ -228,7 +298,7 @@ class GrblMonitorDialog(QDialog):
     def on_connected(self):
         if self.worker is not None and not self.worker.stop_requested.is_set():
             self.online=True
-            self.state.setText("Connected — query only")
+            self.state.setText("Connected — supervised motion only")
             self.refresh()
 
     def on_metadata(self,data):
@@ -243,9 +313,10 @@ class GrblMonitorDialog(QDialog):
             return
         self.last_reading=r
         s=r.status
-        if self.homing_verified and s.state!="Idle":
+        if self.homing_verified and s.state!="Idle" and not self.jogging:
             self.homing_verified=False
             self.home_status.setText("Reference no longer confirmed by current state")
+            self.jog_envelope=None
         display=self.coordinate_tracker.update(s)
         for name,coords in (("MPos",display.mpos),("WPos",display.wpos),("WCO",display.wco)):
             for i,axis in enumerate("XYZ"):
@@ -298,6 +369,7 @@ class GrblMonitorDialog(QDialog):
             self.console.appendPlainText("Query queue busy; homing not requested")
             return
         self.homing=True
+        self.jog_envelope=None
         self.homing_verified=False
         self.coordinate_tracker.reset()
         self.home_status.setText("Homing preflight / awaiting controller completion; status polling suspended")
@@ -315,13 +387,52 @@ class GrblMonitorDialog(QDialog):
         self.home_status.setText("Homing acknowledged; Idle machine position reported. Not a machining approval.")
         self.show_reading(result)
 
+    def on_jog_ready(self,envelope):
+        self.jog_envelope=envelope if self.homing_verified else None
+        self.refresh()
+
+    def start_jog(self,axis,sign):
+        if not self.jog_buttons[axis,sign].isEnabled():
+            return
+        from pcb_studio.infrastructure.cnc.grbl_jog import make_preview
+        try:
+            preview=make_preview(self.jog_envelope,self.last_reading.status.mpos,
+                                 axis,sign*self.jog_step.currentData())
+        except ValueError as exc:
+            self.jog_status.setText(str(exc))
+            return
+        answer=QMessageBox.warning(self,"Confirm incremental physical jog",
+            f"Move {axis} to machine XYZ {preview.target} at {preview.feed_mm_min:g} mm/min. "
+            "Confirm actual clearance, spindle physically off, and emergency stop accessible. "
+            "Nominal limits cannot detect collisions. Proceed with one movement?",
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes or not self.jog_buttons[axis,sign].isEnabled():
+            return
+        if not self.worker.request_jog(preview):
+            self.jog_status.setText("Query queue busy; jog not sent")
+            return
+        self.jogging=True
+        self.jog_status.setText("Jog pending; waiting for acknowledgement and confirmed Idle target.")
+        self.refresh()
+
+    def cancel_jog(self):
+        if self.jogging and self.worker is not None:
+            self.worker.jog_abort.set()
+            self.jog_status.setText("Abort requested — physical stop not confirmed.")
+            self.abort_jog.setEnabled(False)
+
+    def on_jogged(self,result):
+        self.jogging=False
+        self.show_reading(result)
+        self.jog_status.setText("Jog acknowledged and target confirmed by Idle status.")
+
     def send_query(self):
-        if self.online and not self.homing and self.worker is not None:
+        if self.online and not self.homing and not self.jogging and self.worker is not None:
             if not self.worker.request(self.command.currentText()):
                 self.console.appendPlainText("Query queue busy")
 
     def disconnect_port(self):
-        if self.homing:
+        if self.homing or self.jogging:
             return
         if self.worker is not None:
             self.online=False
@@ -343,6 +454,8 @@ class GrblMonitorDialog(QDialog):
             label.setText("—")
         self.online=False
         self.homing=False
+        self.jogging=False
+        self.jog_envelope=None
         self.homing_verified=False
         self.home_status.setText("Reference not established / session failed; verify machine physically")
         self.input_diagnostics.reset()
@@ -357,6 +470,8 @@ class GrblMonitorDialog(QDialog):
         self.worker=None
         self.online=False
         self.homing=False
+        self.jogging=False
+        self.jog_envelope=None
         self.homing_verified=False
         self.home_status.setText("Machine reference not established by this session")
         self.state.setText("Disconnected"+(" — session error" if self.error else ""))
@@ -379,14 +494,15 @@ class GrblMonitorDialog(QDialog):
 
     def refresh(self,*_):
         idle=self.worker is None
+        motion=self.homing or self.jogging
         self.connect_button.setEnabled(idle and self.consent.isChecked() and self.ports.currentData() is not None)
-        self.disconnect_button.setEnabled(not idle and not self.homing and not self.worker.stop_requested.is_set())
+        self.disconnect_button.setEnabled(not idle and not motion and not self.worker.stop_requested.is_set())
         for widget in (self.ports,self.scan,self.consent):
             widget.setEnabled(idle)
-        self.send.setEnabled(self.online and not self.homing)
-        self.command.setEnabled(self.online and not self.homing)
+        self.send.setEnabled(self.online and not motion)
+        self.command.setEnabled(self.online and not motion)
         r=self.last_reading
-        ready=(self.online and not self.homing and r is not None
+        ready=(self.online and not motion and r is not None
                and r.status.state in ("Idle","Alarm") and not r.pins
                and r.feed==0 and r.rpm==0
                and all(self.input_diagnostics.completed(p) and self.input_diagnostics.state(p)=="not active"
@@ -394,6 +510,18 @@ class GrblMonitorDialog(QDialog):
         self.home_button.setToolTip("Requires connected stopped controller and all three limit inputs observed and released this session.")
         self.home_button.setEnabled(ready)
         self.abort_home.setEnabled(self.homing and not self.worker.home_abort.is_set())
+        from pcb_studio.infrastructure.cnc.grbl_jog import stopped
+        jog_ready=(self.online and not motion and self.homing_verified
+                   and self.jog_envelope is not None and r is not None
+                   and stopped(r,self.capacities))
+        self.jog_step.setEnabled(jog_ready)
+        for button in self.jog_buttons.values():
+            button.setEnabled(jog_ready)
+        self.abort_jog.setEnabled(self.jogging and self.worker is not None and not self.worker.jog_abort.is_set())
+        if not motion and not jog_ready:
+            self.jog_status.setText("Jog locked: requires verified home, stopped telemetry and known empty buffers.")
+        elif jog_ready and self.jog_status.text().startswith("Jog locked"):
+            self.jog_status.setText("Jog ready for supervised single increments. XY 60, Z 30 mm/min.")
         # Profile handoff requires explicit disconnect, so no port remains open.
         valid=False
         if idle and self.settings:
@@ -406,8 +534,8 @@ class GrblMonitorDialog(QDialog):
         self.use.setEnabled(valid)
 
     def done(self,result):
-        if self.homing:
-            self.console.appendPlainText("Homing pending; abort or wait for controller completion before closing.")
+        if self.homing or self.jogging:
+            self.console.appendPlainText("Motion pending; abort or wait for controller completion before closing.")
             return
         if self.worker is not None:
             self.close_pending=True
@@ -416,8 +544,8 @@ class GrblMonitorDialog(QDialog):
         super().done(result)
 
     def closeEvent(self,event):
-        if self.homing:
-            self.console.appendPlainText("Homing pending; abort or wait for controller completion before closing.")
+        if self.homing or self.jogging:
+            self.console.appendPlainText("Motion pending; abort or wait for controller completion before closing.")
             event.ignore()
             return
         if self.worker is not None:
