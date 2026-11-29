@@ -358,3 +358,27 @@ def test_machine_profile_portable_file_and_timing(window,tmp_path):
     assert not dialog.load_from(path)
     assert dialog.profile.name=="FoxAlien Masuter Pro"
     dialog.close()
+
+
+def test_grbl_inspector_requires_consent_and_runs_worker(window,monkeypatch):
+    from pcb_studio.presentation.grbl_inspector_dialog import GrblInspectorDialog
+    from pcb_studio.infrastructure.cnc import grbl_inspector as driver
+    from test_machine_profile import snapshot
+    monkeypatch.setattr(driver,"list_ports",lambda:(driver.PortInfo("COM42","Fake"),))
+    calls=[]
+    def inspect(device,*,full,progress):
+        calls.append((device,full,get_ident()))
+        return driver.Inspection(device,driver.parse_status("<Idle|MPos:0,0,0>"),
+                                 ("[VER:1.1h:]",),snapshot(),(),())
+    monkeypatch.setattr(driver,"inspect_controller",inspect)
+    dialog=GrblInspectorDialog(window)
+    assert not dialog.full.isEnabled() and not dialog.start(True)
+    dialog.confirm.setChecked(True)
+    assert dialog.full.isEnabled() and dialog.start(True)
+    wait_until(lambda:dialog.worker is None)
+    assert calls==[("COM42",True,calls[0][2])] and calls[0][2]!=get_ident()
+    assert dialog.use.isEnabled() and not dialog.confirm.isChecked()
+    assert "Closed after inspection" in dialog.result.toPlainText()
+    dialog.scan_ports()
+    assert not dialog.use.isEnabled()
+    dialog.close()
