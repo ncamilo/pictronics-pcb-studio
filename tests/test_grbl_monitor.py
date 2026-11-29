@@ -109,3 +109,43 @@ def test_coordinate_display_retains_intermittent_wco_only_for_same_state():
     tracker.reset()
     a=tracker.update(m.parse_reading("<Idle|MPos:0,0,0>").status)
     assert a.wco is None and a.wpos is None
+
+
+def test_idle_monitor_reset_banner_does_not_close_usb():
+    p=FakePort([(b"?",ALARM),(b"?",b"Grbl 1.1h ['$' for help]\n"+ALARM),(b"?",ALARM)])
+    s=session(p)
+    s.open()
+    s.settings="old"
+    s.capacities=(35,254)
+    assert s.observe().status.state=="Alarm"
+    assert s.notices==("Grbl 1.1h ['$' for help]",)
+    assert s.settings is None and s.capacities is None and not p.closed
+    assert s.observe().status.state=="Alarm" and s.notices==()
+    assert p.sent==[b"?"]*3
+    s.close()
+
+def test_critical_alarm_keeps_port_and_never_resets_automatically():
+    p=FakePort([(b"?",ALARM),(b"?",b"ALARM:1\n[MSG:Reset to continue]\n"),
+                (b"?",b""),(b"\x18",b"Grbl 1.1h ['$' for help]\n"),(b"?",ALARM)])
+    s=session(p)
+    s.open()
+    assert s.observe() is None and s.critical_alarm and not p.closed
+    assert s.observe() is None and s.critical_alarm and not p.closed
+    with pytest.raises(ValueError,match="Explicit"):
+        s.recover_critical_alarm(authorized=False)
+    assert p.sent==[b"?"]*3
+    s.recover_critical_alarm(authorized=True)
+    assert not s.critical_alarm and s.latest is None
+    assert s.observe().status.state=="Alarm" and not p.closed
+    assert p.sent==[b"?",b"?",b"?",b"\x18",b"?"]
+    s.close()
+
+def test_monitor_silent_transport_times_out_bounded():
+    p=FakePort([(b"?",ALARM),(b"?",b""),(b"?",b""),(b"?",b"")])
+    s=session(p)
+    s.open()
+    assert s.observe() is None
+    assert s.observe() is None
+    with pytest.raises(TimeoutError):
+        s.observe()
+    assert p.closed

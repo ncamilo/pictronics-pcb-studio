@@ -146,6 +146,9 @@ class QuerySession:
         self.latest=None
         self.capacities=None
         self.settings=None
+        self.critical_alarm=False
+        self.notices=()
+        self.missed_status=0
 
     def open(self):
         if self.port is not None:
@@ -164,8 +167,87 @@ class QuerySession:
         port=self.port
         self.port=self.reader=self.latest=None
         self.capacities=self.settings=None
+        self.critical_alarm=False
+        self.notices=()
+        self.missed_status=0
         if port is not None:
             port.close()
+
+    def _notice(self,line):
+        self.log("RX: "+line)
+        self.notices+= (line,)
+        self.latest=self.capacities=self.settings=None
+        if line.startswith("Grbl "):
+            self.critical_alarm=False
+        elif line in ("ALARM:1","ALARM:2","[MSG:Reset to continue]"):
+            self.critical_alarm=True
+
+    def observe(self):
+        """Passive idle observation. Protocol alarms/resets are not USB errors.
+
+        Strict poll/query remains unchanged for motion and transactions.
+        A critical alarm may suppress status reports until an explicit reset.
+        Never reuse the last position after a notice or a missed response.
+        """
+        if self.port is None:
+            raise ValueError("Session not connected")
+        self.notices=()
+        try:
+            g._write(self.port,b"?")
+            deadline=self.clock()+2.
+            total=0
+            while True:
+                try:
+                    line=self.reader.line(deadline)
+                except TimeoutError:
+                    self.latest=None
+                    self.missed_status+=1
+                    if self.notices or self.critical_alarm or self.missed_status<3:
+                        if not self.notices and not self.critical_alarm and self.missed_status==1:
+                            self._notice("Status timeout; reference invalidated")
+                        return None
+                    raise
+                total+=len(line)+1
+                if total>g.MAX_RESPONSE:
+                    raise ValueError("Excessive monitor response")
+                if line.startswith("<"):
+                    self.missed_status=0
+                    self.latest=parse_reading(line)
+                    return self.latest
+                if line.startswith(("Grbl ","ALARM:","error:","[MSG:")) or line=="ok":
+                    self._notice(line)
+                elif line:
+                    self.log("RX: "+line)
+        except Exception:
+            self.close()
+            raise
+
+    def recover_critical_alarm(self,*,authorized):
+        """One explicitly confirmed reset; never unlock, home or replay."""
+        if authorized is not True or self.port is None or not self.critical_alarm:
+            raise ValueError("Explicit critical alarm recovery required")
+        if self.latest is not None and (self.latest.status.state!="Alarm" or self.latest.pins
+                                       or self.latest.feed!=0 or self.latest.rpm!=0):
+            raise ValueError("Release inputs and verify physical stop before reset")
+        self.notices=()
+        try:
+            self.log("TX: Ctrl+X (operator-confirmed critical alarm reset)")
+            if self.port.write(b"\x18")!=1:
+                raise IOError("Incomplete reset write")
+            deadline=self.clock()+5.
+            total=0
+            while True:
+                line=self.reader.line(deadline)
+                total+=len(line)+1
+                if total>g.MAX_RESPONSE:
+                    raise ValueError("Excessive reset response")
+                self._notice(line)
+                if line.startswith("Grbl 1.1"):
+                    self.missed_status=0
+                    return
+        except Exception:
+            self.close()
+            raise
 
     def poll(self,*,log=False):
         if self.port is None:

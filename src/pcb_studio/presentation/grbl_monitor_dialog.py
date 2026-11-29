@@ -21,6 +21,7 @@ class MonitorWorker(QThread):
     jogged=Signal(object)
     zeroed=Signal(object)
     probed=Signal(object)
+    controller_notice=Signal(object)
 
     def __init__(self,device,parent=None,*,factory=monitor.QuerySession):
         super().__init__(parent)
@@ -79,6 +80,15 @@ class MonitorWorker(QThread):
         except Full:
             return False
 
+    def request_recovery(self):
+        if self.stop_requested.is_set():
+            return False
+        try:
+            self.commands.put_nowait("recover_critical_alarm")
+            return True
+        except Full:
+            return False
+
     def stop(self):
         self.stop_requested.set()
 
@@ -92,19 +102,42 @@ class MonitorWorker(QThread):
                 return
             self.reading.emit(reading)
             self.connected.emit()
+            def observe():
+                nonlocal envelope
+                r=session.observe()
+                if session.notices or r is None or session.critical_alarm:
+                    envelope=None
+                    self.jog_ready.emit(None)
+                    self.controller_notice.emit((session.notices,session.critical_alarm,r is not None))
+                if r is not None:
+                    if r.status.state!="Idle":
+                        envelope=None
+                        self.jog_ready.emit(None)
+                    self.reading.emit(r)
+                return r
             while not self.stop_requested.is_set():
                 try:
                     command=self.commands.get(timeout=.5)
                 except Empty:
                     if not self.stop_requested.is_set():
-                        r=session.poll()
-                        if r.status.state!="Idle":
-                            envelope=None
-                            self.jog_ready.emit(None)
-                        self.reading.emit(r)
+                        observe()
                     continue
                 if self.stop_requested.is_set():
                     break
+                if command=="recover_critical_alarm":
+                    session.recover_critical_alarm(authorized=True)
+                    envelope=None
+                    self.jog_ready.emit(None)
+                    self.controller_notice.emit((session.notices,False,False))
+                    continue
+                if command=="?":
+                    observe()
+                    continue
+                # Check for asynchronous notices before starting any queued transaction.
+                r=observe()
+                if r is None or session.notices or session.critical_alarm:
+                    self.log.emit("Queued operation discarded: controller state requires review.")
+                    continue
                 if command=="supervised_home":
                     from pcb_studio.infrastructure.cnc.grbl_homing import supervised_home
                     result=supervised_home(session,authorized=True,
@@ -166,6 +199,8 @@ class GrblMonitorDialog(QDialog):
         self.jog_envelope=None
         self.homing_verified=False
         self.last_reading=None
+        self.critical_alarm=False
+        self.recovering=False
         self.close_pending=False
         self.error=None
         self.settings=None
@@ -204,6 +239,12 @@ class GrblMonitorDialog(QDialog):
         layout.addWidget(self.consent)
         self.state=QLabel("Disconnected")
         layout.addWidget(self.state)
+        self.recovery_status=QLabel("Connection does not require manual limit switch activation.")
+        self.recovery_status.setWordWrap(True)
+        self.recover_button=QPushButton("Reset critical alarm (Ctrl+X)")
+        self.recover_button.clicked.connect(self.recover_alarm)
+        layout.addWidget(self.recovery_status)
+        layout.addWidget(self.recover_button)
         grid=QGridLayout()
         self.values={}
         for i,name in enumerate(("MPos","WPos","WCO")):
@@ -340,6 +381,9 @@ class GrblMonitorDialog(QDialog):
         self.homing_verified=False
         self.jog_envelope=None
         self.last_reading=None
+        self.critical_alarm=False
+        self.recovering=False
+        self.recovery_status.setText("Connected status will be checked; no manual limit test required.")
         self.coordinate_tracker.reset()
         self.coordinate_hint.setText("Coordinates not yet reported.")
         self.home_status.setText("Machine reference not established by this session")
@@ -362,6 +406,7 @@ class GrblMonitorDialog(QDialog):
         self.worker.jogged.connect(self.on_jogged)
         self.worker.zeroed.connect(self.on_zeroed)
         self.worker.probed.connect(self.on_probed)
+        self.worker.controller_notice.connect(self.on_controller_notice)
         self.worker.finished.connect(self.on_finished)
         self.refresh()
         self.worker.start()
@@ -371,6 +416,52 @@ class GrblMonitorDialog(QDialog):
             self.online=True
             self.state.setText("Connected — supervised motion only")
             self.refresh()
+
+    def on_controller_notice(self,data):
+        notices,critical,has_status=data
+        self.critical_alarm=critical
+        self.recovering=False
+        self.homing=self.jogging=self.probing=self.zero_pending=False
+        self.homing_verified=False
+        self.jog_envelope=None
+        self.last_reading=None
+        self.capacities=self.settings=None
+        self.coordinate_tracker.reset()
+        self.input_diagnostics.reset()
+        self.refresh_inputs()
+        for label in self.values.values():
+            label.setText("—")
+        self.raw.clear()
+        self.capacity_label.setText("Reported capacities invalidated; re-read after recovery.")
+        self.coordinate_hint.setText("Reference invalidated; perform homing before motion.")
+        self.home_status.setText("Reference invalidated by controller event.")
+        self.zero_status.setText("Stored G54 not verified in current controller state.")
+        self.probe_status.setText("No current probe verification.")
+        self.telemetry.setText("Waiting for current controller status")
+        if notices:
+            self.recovery_status.setText("Controller event: "+" | ".join(notices))
+        elif critical:
+            self.recovery_status.setText("Critical alarm: release inputs and use explicit reset if needed.")
+        else:
+            self.recovery_status.setText("Waiting for status; no automatic reset or reconnect.")
+        self.state.setText("USB open — critical alarm" if critical else "USB open — reference invalidated")
+        self.refresh()
+
+    def recover_alarm(self):
+        if not self.recover_button.isEnabled() or self.worker is None:
+            return
+        answer=QMessageBox.warning(self,"Confirm critical alarm reset",
+            "Confirm machine physically stopped, all limit switches released, spindle power isolated "
+            "and emergency stop accessible. Reset invalidates position; no unlock or automatic homing. "
+            "Send Ctrl+X once?",
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes or not self.recover_button.isEnabled():
+            return
+        if not self.worker.request_recovery():
+            self.recovery_status.setText("Queue busy; reset not sent.")
+            return
+        self.recovering=True
+        self.refresh()
 
     def on_metadata(self,data):
         self.capacities,self.settings=data
@@ -384,6 +475,8 @@ class GrblMonitorDialog(QDialog):
             return
         self.last_reading=r
         s=r.status
+        if not self.critical_alarm:
+            self.state.setText("Connected — supervised motion only")
         if self.homing_verified and s.state!="Idle" and not self.jogging:
             self.homing_verified=False
             self.home_status.setText("Reference no longer confirmed by current state")
@@ -423,13 +516,14 @@ class GrblMonitorDialog(QDialog):
         probe="seen + released" if self.input_diagnostics.completed("P") else "not yet observed and released"
         self.input_hint.setText(f"Session observations: limits {count}/3; probe {probe}. "
                                 "Missing Pn may mean inactive or reporting unavailable. "
+                                "Manual limit tests are optional in Alarm only; do not press limits in Idle. "
                                 "Sampled diagnostics only; not a motion safety interlock.")
 
     def start_home(self):
         if not self.home_button.isEnabled() or self.worker is None:
             return
         answer=QMessageBox.warning(self,"Confirm physical homing",
-            "All axes may move. Confirm correct homing directions, unobstructed travel, probe removed, "
+            "All axes may move. Confirm known functional limit switches, correct homing directions, unobstructed travel, probe removed, "
             "spindle physically off and emergency stop accessible. Stay at the machine. "
             "On timeout or abort, the software attempts Ctrl+X; it cannot guarantee a physical stop. "
             "Do not rely on USB to stop motion. Start homing now?",
@@ -572,7 +666,7 @@ class GrblMonitorDialog(QDialog):
                 self.console.appendPlainText("Query queue busy")
 
     def disconnect_port(self):
-        if self.homing or self.jogging or self.zero_pending or self.probing:
+        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering:
             return
         if self.worker is not None:
             self.online=False
@@ -588,6 +682,8 @@ class GrblMonitorDialog(QDialog):
 
     def on_failure(self,message):
         self.error=message
+        self.recovering=False
+        self.critical_alarm=False
         self.zero_status.setText("Session failed; verify stored G54 before reuse.")
         self.probe_status.setText("No verified probe result after session failure.")
         self.coordinate_tracker.reset()
@@ -613,6 +709,8 @@ class GrblMonitorDialog(QDialog):
         worker=self.worker
         self.worker=None
         self.online=False
+        self.recovering=False
+        self.critical_alarm=False
         self.homing=False
         self.jogging=False
         self.zero_pending=False
@@ -643,24 +741,24 @@ class GrblMonitorDialog(QDialog):
 
     def refresh(self,*_):
         idle=self.worker is None
-        motion=self.homing or self.jogging or self.zero_pending or self.probing
+        motion=self.homing or self.jogging or self.zero_pending or self.probing or self.recovering
         self.connect_button.setEnabled(idle and self.consent.isChecked() and self.ports.currentData() is not None)
         self.disconnect_button.setEnabled(not idle and not motion and not self.worker.stop_requested.is_set())
         for widget in (self.ports,self.scan,self.consent):
             widget.setEnabled(idle)
-        self.send.setEnabled(self.online and not motion)
-        self.command.setEnabled(self.online and not motion)
+        self.send.setEnabled(self.online and not motion and not self.critical_alarm and self.last_reading is not None)
+        self.command.setEnabled(self.online and not motion and not self.critical_alarm and self.last_reading is not None)
         r=self.last_reading
-        ready=(self.online and not motion and r is not None
+        ready=(self.online and not motion and not self.critical_alarm and r is not None
                and r.status.state in ("Idle","Alarm") and not r.pins
-               and r.feed==0 and r.rpm==0
-               and all(self.input_diagnostics.completed(p) and self.input_diagnostics.state(p)=="not active"
-                       for p in "XYZ"))
-        self.home_button.setToolTip("Requires connected stopped controller and all three limit inputs observed and released this session.")
+               and r.feed==0 and r.rpm==0)
+        self.recover_button.setEnabled(self.online and not motion and self.critical_alarm
+            and (r is None or (r.status.state=="Alarm" and not r.pins and r.feed==0 and r.rpm==0)))
+        self.home_button.setToolTip("Requires stopped controller, no active reported inputs, and operator confirmation of working limit switches.")
         self.home_button.setEnabled(ready)
         self.abort_home.setEnabled(self.homing and not self.worker.home_abort.is_set())
         from pcb_studio.infrastructure.cnc.grbl_jog import stopped
-        jog_ready=(self.online and not motion and self.homing_verified
+        jog_ready=(self.online and not motion and not self.critical_alarm and self.homing_verified
                    and self.jog_envelope is not None and r is not None
                    and stopped(r,self.capacities))
         self.jog_step.setEnabled(jog_ready)
@@ -701,7 +799,7 @@ class GrblMonitorDialog(QDialog):
         self.use.setEnabled(valid)
 
     def done(self,result):
-        if self.homing or self.jogging or self.zero_pending or self.probing:
+        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering:
             self.console.appendPlainText("Motion pending; abort or wait for controller completion before closing.")
             return
         if self.worker is not None:
@@ -711,7 +809,7 @@ class GrblMonitorDialog(QDialog):
         super().done(result)
 
     def closeEvent(self,event):
-        if self.homing or self.jogging or self.zero_pending or self.probing:
+        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering:
             self.console.appendPlainText("Motion pending; abort or wait for controller completion before closing.")
             event.ignore()
             return

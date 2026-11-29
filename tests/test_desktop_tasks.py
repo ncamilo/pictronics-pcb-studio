@@ -419,6 +419,10 @@ def test_persistent_grbl_monitor_dialog(window,monkeypatch):
             threads.append(get_ident())
         def open(self):
             return self.latest
+        notices=()
+        critical_alarm=False
+        def observe(self):
+            return self.latest
         def poll(self):
             return self.latest
         def query(self,command):
@@ -445,7 +449,7 @@ def test_persistent_grbl_monitor_dialog(window,monkeypatch):
     assert dialog.input_labels["P"].text()=="Active"
     dialog.show_reading(m.parse_reading("<Alarm|MPos:0,0,0>"))
     assert "seen + released" in dialog.input_labels["X"].text()
-    assert not dialog.home_button.isEnabled()
+    assert not dialog.home_button.isEnabled()  # FS missing in this sample
     assert all(not b.isEnabled() for b in dialog.jog_buttons.values())
     dialog.show_reading(m.parse_reading("<Alarm|MPos:0,0,0|Pn:YZ|FS:0,0>"))
     assert not dialog.home_button.isEnabled()
@@ -501,6 +505,10 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
             self.capacities=None
         def open(self):
             return self.latest
+        notices=()
+        critical_alarm=False
+        def observe(self):
+            return self.latest
         def poll(self):
             return self.latest
         def close(self):
@@ -536,8 +544,7 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
     wait_until(lambda:dialog.online)
     try:
         assert all(not b.isEnabled() for b in dialog.jog_buttons.values())
-        dialog.show_reading(m.parse_reading("<Alarm|MPos:0,0,0|Pn:XYZ|FS:0,0>"))
-        dialog.show_reading(m.parse_reading("<Alarm|MPos:0,0,0|FS:0,0>"))
+        assert dialog.home_button.isEnabled()  # No forced manual limit activation
         monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.Yes)
         dialog.home_button.click()
         wait_until(lambda:dialog.jog_buttons["X",1].isEnabled())
