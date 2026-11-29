@@ -92,6 +92,7 @@ class GrblMonitorDialog(QDialog):
         self.online=False
         self.homing=False
         self.homing_verified=False
+        self.last_reading=None
         self.close_pending=False
         self.error=None
         self.settings=None
@@ -199,6 +200,7 @@ class GrblMonitorDialog(QDialog):
             return
         self.settings=self.capacities=self.error=None
         self.homing_verified=False
+        self.last_reading=None
         self.home_status.setText("Machine reference not established by this session")
         self.input_diagnostics.reset()
         self.refresh_inputs()
@@ -233,7 +235,11 @@ class GrblMonitorDialog(QDialog):
     def show_reading(self,r):
         if self.worker is None or self.worker.stop_requested.is_set():
             return
+        self.last_reading=r
         s=r.status
+        if self.homing_verified and s.state!="Idle":
+            self.homing_verified=False
+            self.home_status.setText("Reference no longer confirmed by current state")
         for name,coords in (("MPos",s.mpos),("WPos",s.wpos),("WCO",s.wco)):
             for i,axis in enumerate("XYZ"):
                 self.values[name,axis].setText("—" if coords is None else f"{coords[i]:.3f}")
@@ -319,6 +325,7 @@ class GrblMonitorDialog(QDialog):
         self.settings=self.capacities=None
         self.capacity_label.setText("Reported capacities: unknown (session error)")
         self.console.appendPlainText("Session stopped: "+message)
+        self.refresh()
 
     def on_finished(self):
         worker=self.worker
@@ -351,7 +358,13 @@ class GrblMonitorDialog(QDialog):
             widget.setEnabled(idle)
         self.send.setEnabled(self.online and not self.homing)
         self.command.setEnabled(self.online and not self.homing)
-        ready=self.online and not self.homing and all(self.input_diagnostics.completed(p) and self.input_diagnostics.state(p)=="not active" for p in "XYZ") and self.input_diagnostics.state("P")!="active"
+        r=self.last_reading
+        ready=(self.online and not self.homing and r is not None
+               and r.status.state in ("Idle","Alarm") and not r.pins
+               and r.feed==0 and r.rpm==0
+               and all(self.input_diagnostics.completed(p) and self.input_diagnostics.state(p)=="not active"
+                       for p in "XYZ"))
+        self.home_button.setToolTip("Requires connected stopped controller and all three limit inputs observed and released this session.")
         self.home_button.setEnabled(ready)
         self.abort_home.setEnabled(self.homing and not self.worker.home_abort.is_set())
         # Profile handoff requires explicit disconnect, so no port remains open.
