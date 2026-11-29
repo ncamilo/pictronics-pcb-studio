@@ -234,3 +234,62 @@ def test_double_side_rejected_top_isolation_visible():
         top_target_mm=0.4,bottom_target_mm=0.4,cutout_diameter_mm=1,tabs=TABS)
     assert not result.isolation_complete and not result.manufacturing_ready
     assert ("top","no_isolation_paths") in {(side,d.code) for side,d in result.diagnostics}
+
+
+@pytest.mark.parametrize("mirror",["x","y"])
+def test_double_side_nc_export_and_atomic_failure(tmp_path,monkeypatch,mirror):
+    import json
+    from hashlib import sha256
+    from pcb_studio.domain.depth import DepthSetup
+    from pcb_studio.domain.tools import ProcessSettings
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.infrastructure.cam.double_side_job import plan_double_side_job
+    from pcb_studio.infrastructure.cam.double_side_nc import export_double_side_nc,face_jobs
+    from pcb_studio.infrastructure.cam import nc_stream
+    project=replace(PROJECT,copper=(COPPER,replace(COPPER,side="bottom")))
+    job=plan_double_side_job(project,RegistrationSettings((10.,)*4,mirror,3.,1.),
+        top_tools=(ToolSpec(.4),),bottom_tools=(ToolSpec(.3),),
+        top_target_mm=.4,bottom_target_mm=.3,cutout_diameter_mm=1,tabs=TABS)
+    top,bottom=face_jobs(job)
+    assert [s.operation for s in top.stages]==["isolation"]
+    assert bottom is job.bottom_job
+    setup=DepthSetup(1.6,3.,.1)
+    top_params=(ProcessSettings(.1,.1,30,10000,100),)
+    bottom_params=tuple(ProcessSettings(.12,.12,40,12000,80) if s.operation=="isolation"
+                        else ProcessSettings(1.6,.8,40,12000,None if s.operation=="drill" else 80)
+                        for s in bottom.stages)
+    messages=[]
+    folder=export_double_side_nc(tmp_path,job,setup,top_params,setup,bottom_params,progress=messages.append)
+    manifest=json.loads((folder/"manifest.json").read_text())
+    assert manifest["manufacturing_ready"] is False and manifest["spindle_commands"] is False
+    assert [p["name"] for p in manifest["phases"]]==[p.name for p in job.phases]
+    assert [s["operation"] for s in manifest["stages"]]==[
+        "isolation","isolation","drill","drill","mill_slot","cutout_internal","cutout_external"]
+    assert [p["work_frame"]["mirror"] for p in manifest["phases"]]==["none","none",mirror,mirror,mirror,mirror]
+    assert not manifest["phases"][0]["files"] and not manifest["phases"][2]["files"]
+    assert (folder/"01-registration.txt").is_file() and (folder/"03-manual-flip.txt").is_file()
+    assert len(list(folder.rglob("*.nc")))==len(manifest["stages"])
+    for row in manifest["stages"]:
+        p=folder/row["file"]
+        assert sha256(p.read_bytes()).hexdigest()==row["sha256"]
+        lines=p.read_text().splitlines()
+        assert lines[1:4]==["G21","G90","G94"]
+        assert not any(line.startswith(("M","S","T")) for line in lines)
+        assert lines[-2]=="G0 Z3.000000"
+    drill_row=next(s for s in manifest["stages"] if s["operation"]=="drill")
+    x,y=job.registration.bottom.to_work((5,5))
+    assert f"G0 X{x:.6f} Y{y:.6f}" in (folder/drill_row["file"]).read_text()
+    percents=[int(m.partition("%")[0].split()[-1]) for m in messages if m.startswith("NC progress ")]
+    assert percents==sorted(percents) and percents[-1]==100 and percents.count(100)==1
+    before=set(tmp_path.iterdir())
+    with pytest.raises(ValueError,match="thickness"):
+        export_double_side_nc(tmp_path,job,setup,top_params,DepthSetup(2,3,.1),bottom_params)
+    actual=nc_stream.export_stream
+    def fail_bottom(directory,face,*args,**kwargs):
+        if face.copper_side=="bottom":
+            raise ValueError("simulated bottom readback failure")
+        return actual(directory,face,*args,**kwargs)
+    monkeypatch.setattr(nc_stream,"export_stream",fail_bottom)
+    with pytest.raises(ValueError,match="bottom readback failure"):
+        export_double_side_nc(tmp_path,job,setup,top_params,setup,bottom_params)
+    assert set(tmp_path.iterdir())==before
