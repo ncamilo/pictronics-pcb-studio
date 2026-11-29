@@ -363,8 +363,9 @@ class LiveAutolevelDialog(AutolevelDialog):
         self.scan_plan.hide()
         self.perimeter.setText("Preview margins (no motion)")
         self.table.setMinimumHeight(145)
-        self.run_scan=QPushButton("Scan — start measurement")
+        self.run_scan=QPushButton("SCAN — measure PCB")
         self.run_scan.clicked.connect(self.start_scan)
+        self.run_scan.setStyleSheet("QPushButton:enabled { background: #17664f; color: white; font-weight: bold; }")
         self.abort_scan=QPushButton("Abort scan")
         self.abort_scan.clicked.connect(self.cancel_scan)
         row=QHBoxLayout()
@@ -442,7 +443,8 @@ class LiveAutolevelDialog(AutolevelDialog):
         try:
             _,_,w=self.work_snapshot()
             self.position_hint.setText(f"Current work XYZ: ({w[0]:.3f}, {w[1]:.3f}, {w[2]:.3f}) mm. "
-                "Scan approaches from above safe Z (max 10 mm), or lifts from below; then measures the grid.")
+                f"Allowed start Z: {self.z_min.value():g} to {self.z_safe.value()+10:g} mm. "
+                "Mark Scan ready after checking the setup, then click SCAN.")
         except ValueError as exc:
             self.position_hint.setText(str(exc))
         self.abort_scan.setEnabled(self.running and m.worker is not None and not m.worker.scan_abort.is_set())

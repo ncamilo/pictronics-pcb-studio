@@ -549,21 +549,22 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
     wait_until(lambda:dialog.online)
     try:
         assert all(not b.isEnabled() for b in dialog.jog_buttons.values())
+        assert dialog.consent.isChecked()  # Retained session authorization
         assert dialog.home_button.isEnabled()  # No forced manual limit activation
-        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.Yes)
+        def unexpected_popup(*args,**kwargs):
+            pytest.fail("Routine machine control must not open a confirmation popup")
+        monkeypatch.setattr(ui.QMessageBox,"warning",unexpected_popup)
         dialog.home_button.click()
         wait_until(lambda:dialog.jog_buttons["X",1].isEnabled())
         assert dialog.homing_verified and dialog.zero_buttons["XY"].isEnabled()
         assert dialog.direct_jog.isChecked()
         dialog.direct_jog.setChecked(False)
         assert [dialog.jog_step.itemData(i) for i in range(dialog.jog_step.count())]==[.1,.5,1.,5.,10.]
-        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
         dialog.jog_buttons["X",1].click()
         assert len(calls)==1 and not dialog.jogging
         dialog.direct_jog.setChecked(True)
         assert dialog.direct_jog.isChecked()
         assert dialog.jog_buttons["X",1].isEnabled()
-        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
         dialog.jog_buttons["X",1].click()
         assert dialog.jogging and not dialog.disconnect_button.isEnabled()
         assert not any(b.isEnabled() for b in dialog.jog_buttons.values())
@@ -571,10 +572,6 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         assert dialog.values["MPos","X"].text()=="-376.900"
         assert [x[0] for x in calls]==["home","jog"] and all(x[1]!=get_ident() for x in calls)
         assert dialog.jog_buttons["X",1].isEnabled()
-        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
-        dialog.zero_buttons["XY"].click()
-        assert len(calls)==2 and not dialog.zero_pending
-        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.Yes)
         dialog.zero_buttons["XY"].click()
         assert dialog.zero_pending and not dialog.disconnect_button.isEnabled()
         assert not any(b.isEnabled() for b in dialog.jog_buttons.values())
@@ -594,10 +591,6 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
         assert dialog.direct_jog.isChecked()
         assert dialog.jog_buttons["X",1].isEnabled()
         dialog.probe_thickness.setValue(1.5)
-        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
-        dialog.probe_start.click()
-        assert len(calls)==3 and not dialog.probing
-        monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.Yes)
         dialog.probe_start.click()
         assert dialog.probing and not dialog.disconnect_button.isEnabled()
         assert not any(b.isEnabled() for b in dialog.zero_buttons.values())
@@ -657,7 +650,6 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
             assert not live.running
             live.scan_consent.setChecked(True)
             assert live.run_scan.isEnabled()
-            monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
             live.run_scan.click()
             assert live.running and dialog.scanning and not dialog.disconnect_button.isEnabled()
             assert not live.generate.isEnabled() and not live.close_button.isEnabled()
@@ -680,13 +672,15 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
     finally:
         dialog.disconnect_port()
         wait_until(lambda:dialog.worker is None)
+        assert not dialog.consent.isChecked()
         assert all(not b.isEnabled() for b in dialog.jog_buttons.values())
         dialog.close()
 
 
 def test_offline_autolevel_grid_and_manual_heights(window):
     from pcb_studio.presentation.autolevel_dialog import AutolevelDialog
-    assert window.autolevel_button.isEnabled()
+    assert window.grbl_monitor_button.isEnabled()
+    assert not hasattr(window,"autolevel_button")
     dialog=AutolevelDialog(window)
     assert not dialog.evaluate.isEnabled()
     dialog.bounds[1].setValue(5)

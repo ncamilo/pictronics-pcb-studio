@@ -311,9 +311,11 @@ class GrblMonitorDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setWidget(controls)
         outer.addWidget(scroll,3)
-        note=QLabel("Physical USB queries only. Opening the port may reset some controllers. "
-                    "Stop the machine, switch off spindle and close other senders before connecting. "
-                    "Queries and explicitly supervised Homing / incremental Jog only. Explicit G54 updates, bounded Z probe, supervised Autolevel and manual reset/unlock. No firmware settings writes or G-code streaming.")
+        note=QLabel("Session authorization: machine stopped, spindle physically off, other senders closed; "
+                    "known working limits, unobstructed travel and emergency stop accessible. Stay at the machine. "
+                    "Before Homing remove the probe and clear all axes; before Jog or Probe verify clearance. "
+                    "Opening USB may reset the controller. Buttons command physical motion directly. "
+                    "USB abort cannot guarantee a physical stop. No firmware settings writes or machining streaming.")
         note.setWordWrap(True)
         layout.addWidget(note)
         row=QHBoxLayout()
@@ -327,7 +329,7 @@ class GrblMonitorDialog(QDialog):
         for widget in (self.ports,self.scan,self.connect_button,self.disconnect_button):
             row.addWidget(widget)
         layout.addLayout(row)
-        self.consent=QCheckBox("Machine stopped, spindle off, other sender closed")
+        self.consent=QCheckBox("Authorize machine control for this USB session")
         self.consent.setStyleSheet("QCheckBox { spacing: 8px; } QCheckBox::indicator { width: 20px; height: 20px; border: 2px solid #c0d8ed; background: #293e54; } QCheckBox::indicator:checked { background: #1387d0; border: 3px solid white; }")
         self.consent.toggled.connect(self.refresh)
         self.ports.currentIndexChanged.connect(lambda *_:self.consent.setChecked(False))
@@ -456,7 +458,7 @@ class GrblMonitorDialog(QDialog):
         self.probe_gate=QLabel("Probe requires homing and electrical contact test.")
         self.probe_gate.setWordWrap(True)
         layout.addWidget(self.probe_gate)
-        self.autolevel_button=QPushButton("Autolevel — LIVE measurement")
+        self.autolevel_button=QPushButton("Autolevel — LIVE measurement / Scan")
         self.autolevel_button.clicked.connect(self.open_autolevel)
         layout.addWidget(self.autolevel_button)
         self.refresh_inputs()
@@ -519,7 +521,6 @@ class GrblMonitorDialog(QDialog):
         self.input_diagnostics.reset()
         self.refresh_inputs()
         self.capacity_label.setText("Reported capacities: unknown (send $I)")
-        self.consent.setChecked(False)
         self.console.clear()
         self.state.setText("Connecting...")
         self.worker=MonitorWorker(self.ports.currentData(),self)
@@ -690,15 +691,7 @@ class GrblMonitorDialog(QDialog):
     def start_home(self):
         if not self.home_button.isEnabled() or self.worker is None:
             return
-        answer=QMessageBox.warning(self,"Confirm physical homing",
-            "All axes may move. Confirm known functional limit switches, correct homing directions, unobstructed travel, probe removed, "
-            "spindle physically off and emergency stop accessible. Stay at the machine. "
-            "On timeout or abort, the software attempts Ctrl+X; it cannot guarantee a physical stop. "
-            "Do not rely on USB to stop motion. Successful homing also arms one-click Jog for this session; "
-            "each axis click can move up to 10 mm. Start homing and arm Jog?",
-            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
-        if answer!=QMessageBox.StandardButton.Yes or not self.home_button.isEnabled():
-            return
+        self.console.appendPlainText("Homing requested — session authorized; clear all axes and remove probe.")
         if not self.worker.request_home():
             self.console.appendPlainText("Query queue busy; homing not requested")
             return
@@ -773,13 +766,7 @@ class GrblMonitorDialog(QDialog):
         if not self.zero_buttons[axes].isEnabled():
             return
         position=self.last_reading.status.mpos
-        answer=QMessageBox.warning(self,"Confirm persistent G54 offset",
-            f"Set work {axes}=0 at machine position {position}. "
-            "This overwrites the selected G54 axes in controller memory; other axes stay unchanged. "
-            "No movement requested. Confirm this is the intended PCB reference.",
-            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
-        if answer!=QMessageBox.StandardButton.Yes or not self.zero_buttons[axes].isEnabled():
-            return
+        self.console.appendPlainText(f"G54 write: zero {axes} at {position}; no motion.")
         if not self.worker.request_zero(axes,position):
             self.zero_status.setText("Queue busy; no zero update requested.")
             return
@@ -824,13 +811,7 @@ class GrblMonitorDialog(QDialog):
         if not self.apply_probe_button.isEnabled() or self.last_probe is None:
             return
         result=self.last_probe
-        answer=QMessageBox.warning(self,"Apply measured G54 Z zero",
-            f"{result.method}; thickness {result.thickness_mm:.3f} mm. "
-            f"Set persistent G54 Z={result.surface_z:.3f} mm; preserve X/Y; no motion. "
-            "Confirm tool, PCB and probe setup have not changed since this measurement. Apply?",
-            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
-        if answer!=QMessageBox.StandardButton.Yes or not self.apply_probe_button.isEnabled() or self.last_probe is not result:
-            return
+        self.console.appendPlainText(f"Apply measured G54 Z={result.surface_z:.3f} mm; {result.method}; no motion.")
         if not self.worker.request_apply_probe(result):
             self.probe_status.setText("Queue busy; zero not written.")
             return
@@ -853,15 +834,7 @@ class GrblMonitorDialog(QDialog):
         except ValueError as exc:
             self.probe_status.setText(str(exc))
             return
-        answer=QMessageBox.warning(self,"Confirm physical Z probe",
-            f"Z will descend at 10 mm/min, at most {plan.start[2]-plan.target[2]:.3f} mm, "
-            f"then return to start only after verified contact; otherwise stop at the endpoint. "
-            f"Method: {self.probe_method.currentText()}, compensation {plan.thickness_mm:.3f} mm. "
-            "Confirm actual tool-to-contact clearance, secured conductive target, correct compensation, spindle physically "
-            "off, no hands in motion area and emergency stop accessible. No G54 write. Proceed?",
-            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
-        if answer!=QMessageBox.StandardButton.Yes or not self.probe_start.isEnabled():
-            return
+        self.console.appendPlainText(f"Probe Z travel {plan.start[2]-plan.target[2]:.3f} mm at 10 mm/min.")
         if not self.worker.request_probe(plan):
             self.probe_status.setText("Queue busy; probe not sent.")
             return
@@ -988,6 +961,7 @@ class GrblMonitorDialog(QDialog):
         worker=self.worker
         self.worker=None
         self.online=False
+        self.consent.setChecked(False)
         self.recovering=False
         self.critical_alarm=False
         self.homing=False
@@ -1028,7 +1002,7 @@ class GrblMonitorDialog(QDialog):
         self.send.setEnabled(self.online and not motion and not self.critical_alarm and self.last_reading is not None)
         self.command.setEnabled(self.online and not motion and not self.critical_alarm and self.last_reading is not None)
         r=self.last_reading
-        ready=(self.online and not motion and not self.critical_alarm and r is not None
+        ready=(self.consent.isChecked() and self.online and not motion and not self.critical_alarm and r is not None
                and r.status.state in ("Idle","Alarm") and not r.pins
                and r.feed==0 and r.rpm==0)
         stopped_for_recovery=(r is not None and r.status.state in ("Idle","Alarm")
@@ -1036,11 +1010,11 @@ class GrblMonitorDialog(QDialog):
         self.recover_button.setEnabled(self.online and not motion and (r is None or stopped_for_recovery))
         self.unlock_button.setEnabled(self.online and not motion and not self.critical_alarm
                                       and stopped_for_recovery and r.status.state=="Alarm")
-        self.home_button.setToolTip("Requires stopped controller, no active reported inputs, and operator confirmation of working limit switches.")
+        self.home_button.setToolTip("Direct homing: remove probe, clear travel and verify working limit switches before clicking.")
         self.home_button.setEnabled(ready)
         self.abort_home.setEnabled(self.homing and not self.worker.home_abort.is_set())
         from pcb_studio.infrastructure.cnc.grbl_jog import stopped
-        jog_ready=(self.online and not motion and not self.critical_alarm and self.homing_verified
+        jog_ready=(self.consent.isChecked() and self.online and not motion and not self.critical_alarm and self.homing_verified
                    and self.jog_envelope is not None and r is not None
                    and stopped(r,self.capacities))
         self.jog_step.setEnabled(jog_ready)
