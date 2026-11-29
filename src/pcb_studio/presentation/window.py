@@ -56,6 +56,7 @@ class StudioWindow(QWidget):
         self.project_sources=[]
         self.registration=None
         self.double_cam_job=None
+        self.double_cam_settings=None
         self.nc_settings=None
         self.work_frame=WorkFrame()
         self.setWindowTitle("Pictronics PCB Studio — Offline workstation")
@@ -522,6 +523,7 @@ class StudioWindow(QWidget):
         self.project_sources=[]
         self.registration=None
         self.double_cam_job=None
+        self.double_cam_settings=None
         self.nc_settings=None
         self.work_frame=WorkFrame()
         self.work_label.setText("Work XY: demo coordinates")
@@ -577,6 +579,7 @@ class StudioWindow(QWidget):
         self.project_sources=[]
         self.registration=None
         self.double_cam_job=None
+        self.double_cam_settings=None
         self.nc_settings=None
         self.tab_count.setText("Tabs: CAM not planned")
         self.cam_geometry=None
@@ -656,6 +659,7 @@ class StudioWindow(QWidget):
             settings=dialog.selection()
             if settings!=self.registration:
                 self.double_cam_job=None
+                self.double_cam_settings=None
             self.registration=settings
             self.refresh()
             self.message.setText("Nominal fixture configured | Save project to retain | Work XY and CAM unchanged")
@@ -663,25 +667,33 @@ class StudioWindow(QWidget):
     def open_double_cam(self):
         if not self.can_plan_double_side() or self.registration is None:
             return
-        dialog=DoubleCamDialog(self.project,self.registration,self)
+        dialog=DoubleCamDialog(self.project,self.registration,self,settings=self.double_cam_settings)
         if dialog.exec()==QDialog.DialogCode.Accepted:
             self.start_double_cam(**dialog.selection())
 
     def start_double_cam(self,**settings):
         if not self.can_plan_double_side() or self.registration is None:
             return False
-        from pcb_studio.infrastructure.cam.double_side_job import plan_double_side_job
-        project,registration=self.project,self.registration
+        from pcb_studio.infrastructure.cam.double_side_cache import DoubleCamSettings, plan_cached_double_cam
+        try:
+            recipe=DoubleCamSettings(**settings)
+        except (ValueError,TypeError) as exc:
+            self.message.setText(f"Double-sided CAM settings failed: {exc}")
+            return False
+        project,registration,sources=self.project,self.registration,self.project_sources
         # A failed replan must not leave a previous plan looking current.
         self.double_cam_job=None
+        self.double_cam_settings=None
         return self.start_task("Double-sided CAM",
-            lambda report:plan_double_side_job(project,registration,progress=report,**settings),
-            self.apply_double_cam)
+            lambda report:plan_cached_double_cam(project,sources,registration,recipe,progress=report),
+            lambda result:self.apply_double_cam(result,recipe))
 
-    def apply_double_cam(self,job):
+    def apply_double_cam(self,result,recipe):
+        job,cache_status,seconds=result
         self.double_cam_job=job
+        self.double_cam_settings=recipe
         status="planned" if job.isolation_complete else "incomplete — review rejected isolation"
-        self.message.setText(f"Double-sided CAM {status} | View Double-Sided CAM | OFFLINE ONLY")
+        self.message.setText(f"Double-sided CAM {status} | {cache_status} | {seconds:.2f} s | OFFLINE ONLY")
 
     def open_double_cam_preview(self):
         if self.busy or self.double_cam_job is None:
@@ -863,12 +875,12 @@ class StudioWindow(QWidget):
 
     def write_project(self,path):
         from pcb_studio.infrastructure.cam.project_file import save_project
-        save_project(path,self.project,self.project_sources,self.work_frame,self.cam_geometry,self.nc_settings,job=self.cam_job,registration=self.registration)
+        save_project(path,self.project,self.project_sources,self.work_frame,self.cam_geometry,self.nc_settings,job=self.cam_job,registration=self.registration,double_cam_settings=self.double_cam_settings)
 
     def read_project(self,path):
         try:
             from pcb_studio.infrastructure.cam.project_file import load_project
-            result=load_project(path,with_cache_status=True,with_registration=True)
+            result=load_project(path,with_cache_status=True,with_registration=True,with_double_cam=True)
         except Exception as exc:
             self.message.setText(f"Project open failed: {exc}")
             return False
@@ -877,12 +889,14 @@ class StudioWindow(QWidget):
 
     def start_open_project(self,path):
         from pcb_studio.infrastructure.cam.project_file import load_project
-        return self.start_task('Project open',lambda report:load_project(path,progress=report,with_cache_status=True,with_registration=True),self.apply_restored_project)
+        return self.start_task('Project open',lambda report:load_project(path,progress=report,with_cache_status=True,with_registration=True,with_double_cam=True),self.apply_restored_project)
 
     def apply_restored_project(self,result):
-        project,sources,frame,cam,job,nc,hit,registration=result
+        project,sources,frame,cam,job,nc,hit,registration,double_settings,double_job=result
         self.set_project(project)
         self.registration=registration
+        self.double_cam_settings=double_settings
+        self.double_cam_job=double_job
         self.project_sources=sources
         self.set_work_frame(frame)
         if cam is not None:
@@ -906,9 +920,10 @@ class StudioWindow(QWidget):
             args=(path,self.project,self.project_sources,self.work_frame,self.cam_geometry,self.nc_settings)
             job=self.cam_job
             registration=self.registration
+            double_settings=self.double_cam_settings
             def task(report):
                 report("Packing sources and writing project")
-                save_project(*args,job=job,progress=report,registration=registration)
+                save_project(*args,job=job,progress=report,registration=registration,double_cam_settings=double_settings)
             self.start_task("Project save",task,
                 lambda _:self.message.setText("Project saved with embedded source files and settings"))
 
