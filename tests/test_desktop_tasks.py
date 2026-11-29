@@ -382,3 +382,22 @@ def test_grbl_inspector_requires_consent_and_runs_worker(window,monkeypatch):
     dialog.scan_ports()
     assert not dialog.use.isEnabled()
     dialog.close()
+
+
+def test_inspector_displays_alarm_and_blocks_incompatible_profile(window,monkeypatch):
+    from pcb_studio.presentation.grbl_inspector_dialog import GrblInspectorDialog
+    from pcb_studio.infrastructure.cnc import grbl_inspector as driver
+    monkeypatch.setattr(driver,"list_ports",lambda:(driver.PortInfo("COM5","Fake CH340"),))
+    def inspect(device,*,full,progress):
+        return driver.Inspection(device,driver.parse_status("<Alarm|MPos:0,0,0|Bf:35,254>"),
+                                 ("[VER:1.1h:]",),"$100=80\n",(),(),"Incompatible settings")
+    monkeypatch.setattr(driver,"inspect_controller",inspect)
+    dialog=GrblInspectorDialog(window)
+    assert "indicator:checked" in dialog.confirm.styleSheet()
+    dialog.confirm.setChecked(True)
+    assert dialog.identify.isEnabled() and dialog.start(True)
+    wait_until(lambda:dialog.worker is None)
+    assert "Alarm" in dialog.result.toPlainText()
+    assert "Incompatible settings" in dialog.result.toPlainText()
+    assert not dialog.use.isEnabled()
+    dialog.close()

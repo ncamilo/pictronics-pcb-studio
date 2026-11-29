@@ -24,6 +24,23 @@ from pcb_studio.presentation.task_worker import TaskWorker
 from pcb_studio.presentation.offline_tasks import import_inputs, write_geometry
 
 
+def _scroll_row(row,parent):
+    """A toolbar may scroll horizontally without enlarging the main window."""
+    content=QWidget()
+    row.setContentsMargins(0,0,0,0)
+    content.setLayout(row)
+    scroll=QScrollArea(parent)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setWidgetResizable(True)
+    scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    scroll.setWidget(content)
+    scroll.setMinimumWidth(0)
+    scroll.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+    scroll.setFixedHeight(content.sizeHint().height()+scroll.horizontalScrollBar().sizeHint().height()+2)
+    return scroll
+
+
 def _demo_loader():
     from pcb_studio.infrastructure.cam.demo import build_demo
     return build_demo(Path(__file__).resolve().parents[3]/"examples"/"synthetic_board")
@@ -69,6 +86,9 @@ class StudioWindow(QWidget):
             QFrame#panel, QTreeWidget { background: #1c2b3d; border: 1px solid #33465c; border-radius: 5px; }
             QPushButton, QComboBox { background: #293e54; padding: 7px; border: 1px solid #526981; border-radius: 4px; }
             QPushButton:disabled { color: #718196; background: #1c2b3d; }
+            QCheckBox { spacing: 7px; }
+            QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #bed3e8; border-radius: 3px; background: #293e54; }
+            QCheckBox::indicator:checked { background: #1387d0; border: 2px solid #ffffff; }
             QTreeWidget::item { padding: 5px; }
             QHeaderView::section { background: #26384c; padding: 4px; }
         """)
@@ -100,7 +120,8 @@ class StudioWindow(QWidget):
         bar.addWidget(self.save_nc)
         bar.addStretch()
         layout.addWidget(QLabel("OFFLINE ONLY  |  Hardware disabled"))
-        layout.addLayout(bar)
+        self.toolbar_scroll=_scroll_row(bar,self)
+        layout.addWidget(self.toolbar_scroll)
         split=QSplitter(Qt.Orientation.Horizontal)
         split.setChildrenCollapsible(False)
         self.tree=QTreeWidget()
@@ -157,7 +178,7 @@ class StudioWindow(QWidget):
         self.sidebar.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.sidebar.setMinimumWidth(290)
-        self.sidebar.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Ignored)
+        self.sidebar.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Ignored)
         split.addWidget(self.sidebar)
         split.setStretchFactor(0,0)
         split.setStretchFactor(1,1)
@@ -168,7 +189,7 @@ class StudioWindow(QWidget):
         inspect_layout.setContentsMargins(0,0,0,0)
         inspect_layout.setSpacing(3)
         inspect=QHBoxLayout()
-        inspect_layout.addLayout(inspect)
+        # Attach after populating so the height uses the actual controls.
         self.fit=QPushButton("Fit to View")
         self.fit.clicked.connect(self.fit_board_view)
         self.work_setup=QPushButton("Work XY setup")
@@ -261,6 +282,7 @@ class StudioWindow(QWidget):
         for widget in (self.fit,self.work_setup,self.pick_zero,self.grid,self.measure,self.gpu_preview):
             inspect.addWidget(widget)
         inspect.addStretch()
+        inspect_layout.addWidget(_scroll_row(inspect,self.inspect_bar))
         # Keep changing coordinate strings from expanding the minimum width of
         # the button row (especially after importing a board).
         readouts=QHBoxLayout()
@@ -280,6 +302,8 @@ class StudioWindow(QWidget):
         self.slider.valueChanged.connect(self.refresh)
         self.stage=QComboBox()
         self.stage.addItem("All stages",None)
+        self.stage.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.stage.setMinimumContentsLength(14)
         self.stage.currentIndexChanged.connect(self.refresh)
         self.rapid=QCheckBox("Rapid travel")
         self.rapid.setChecked(True)

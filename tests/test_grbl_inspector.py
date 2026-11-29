@@ -57,7 +57,7 @@ def test_full_inspection_only_allowed_commands():
     assert result.offsets[0].startswith("[G54:")
 
 
-@pytest.mark.parametrize("state",["Run","Hold:0","Alarm","Jog","Door:1"])
+@pytest.mark.parametrize("state",["Run","Hold:0","Jog","Door:1"])
 def test_busy_status_only_and_full_rejected(state):
     raw=f"<{state}|WPos:1,2,3>\n".encode()
     p=FakePort([(b"?",raw)])
@@ -91,3 +91,42 @@ def test_motion_and_writes_rejected(command):
 def test_malformed_status(raw):
     with pytest.raises(ValueError):
         g.parse_status(raw)
+
+
+def test_alarm_configuration_without_unlock():
+    alarm=b"<Alarm|MPos:0.000,0.000,0.000|Bf:35,254|FS:0,0>\n"
+    p=FakePort([(b"?",alarm),(b"$I\n",BUILD),(b"$$\n",SETTINGS),
+                (b"$#\n",b"[G54:0,0,0]\nok\n"),
+                (b"$G\n",b"[GC:G0 G54 G21 G90]\nok\n"),(b"?",alarm)])
+    result=inspect(p)
+    assert result.status.state=="Alarm" and "Bf:35,254" in result.status.raw
+    assert result.settings and not result.profile_warning
+    assert p.closed and p.sent==[b"?",b"$I\n",b"$$\n",b"$#\n",b"$G\n",b"?"]
+
+
+def test_firmware_only_in_alarm_reports_unknown_version_without_unlock():
+    p=FakePort([(b"?",b"<Alarm|MPos:0,0,0>\n"),
+                (b"$I\n",b"[VER:custom:]\n[OPT:V,35,255]\nok\n")])
+    result=g.inspect_controller("COM42",identify_only=True,opener=lambda _:p,
+                                clock=lambda:p.time,settle=lambda _:None)
+    assert result.build[0]=="[VER:custom:]" and not result.settings
+    assert p.closed and p.sent==[b"?",b"$I\n"]
+
+
+def test_incompatible_settings_retained_for_diagnosis():
+    p=FakePort([(b"?",IDLE),(b"$I\n",BUILD),(b"$$\n",b"$100=80\nok\n"),
+                (b"$#\n",b"[G54:0,0,0]\nok\n"),
+                (b"$G\n",b"[GC:G0 G54 G21 G90]\nok\n"),(b"?",IDLE)])
+    result=inspect(p)
+    assert result.settings=="$100=80\n" and result.profile_warning
+    assert p.closed
+
+
+def test_alarm_rejection_preserves_response_and_closes():
+    p=FakePort([(b"?",b"<Alarm|MPos:0,0,0>\n"),(b"$I\n",b"error:9\n")])
+    logs=[]
+    with pytest.raises(ValueError,match="error:9"):
+        g.inspect_controller("COM42",opener=lambda _:p,clock=lambda:p.time,
+                             settle=lambda _:None,progress=logs.append)
+    assert "RX: error:9" in logs and any("Alarm" in line for line in logs)
+    assert p.closed and p.sent==[b"?",b"$I\n"]

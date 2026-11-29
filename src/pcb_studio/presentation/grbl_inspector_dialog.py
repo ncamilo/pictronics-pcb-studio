@@ -26,19 +26,28 @@ class GrblInspectorDialog(QDialog):
         row.addWidget(self.refresh_ports)
         layout.addLayout(row)
         self.confirm=QCheckBox("Machine stopped, spindle off, other sender closed; allow opening selected USB port")
+        self.confirm.setStyleSheet("""
+            QCheckBox { color: #f0f5ff; spacing: 9px; padding: 5px; }
+            QCheckBox::indicator { width: 20px; height: 20px; border: 2px solid #c0d8ed;
+                                  border-radius: 4px; background: #293e54; }
+            QCheckBox::indicator:checked { background: #1387d0; border: 3px solid #ffffff; }
+            QCheckBox::indicator:disabled { border-color: #718196; }
+        """)
         layout.addWidget(self.confirm)
         self.confirm.toggled.connect(self.update_controls)
         self.ports.currentIndexChanged.connect(self.selection_changed)
         row=QHBoxLayout()
         self.status=QPushButton("Read status (?)")
         self.full=QPushButton("Read GRBL configuration")
+        self.identify=QPushButton("Read firmware ($I)")
+        self.identify.clicked.connect(lambda:self.start(True,identify_only=True))
         self.status.clicked.connect(lambda:self.start(False))
         self.full.clicked.connect(lambda:self.start(True))
         self.use=QPushButton("Use settings in Machine Profile")
         self.use.clicked.connect(self.accept)
         self.close_button=QPushButton("Close")
         self.close_button.clicked.connect(self.reject)
-        for widget in (self.status,self.full,self.use,self.close_button):
+        for widget in (self.status,self.identify,self.full,self.use,self.close_button):
             row.addWidget(widget)
         layout.addLayout(row)
         self.result=QPlainTextEdit()
@@ -70,18 +79,22 @@ class GrblInspectorDialog(QDialog):
         ready=idle and self.ports.currentData() is not None and self.confirm.isChecked()
         self.status.setEnabled(ready)
         self.full.setEnabled(ready)
-        self.use.setEnabled(idle and self.inspection is not None and bool(self.inspection.settings))
+        self.identify.setEnabled(ready)
+        self.use.setEnabled(idle and self.inspection is not None and bool(self.inspection.settings)
+                            and not self.inspection.profile_warning)
         for widget in (self.ports,self.refresh_ports,self.confirm,self.close_button):
             widget.setEnabled(idle)
 
-    def start(self,full):
+    def start(self,full,*,identify_only=False):
         if self.worker is not None or not self.confirm.isChecked() or self.ports.currentData() is None:
             return False
         device=self.ports.currentData()
         self.inspection=None
         self.confirm.setChecked(False)
-        self.worker=TaskWorker(lambda report:driver.inspect_controller(device,full=full,progress=report),self)
-        self.worker.progress.connect(self.result.setPlainText)
+        self.result.clear()
+        options={"identify_only":True} if identify_only else {}
+        self.worker=TaskWorker(lambda report:driver.inspect_controller(device,full=full,progress=report,**options),self)
+        self.worker.progress.connect(self.result.appendPlainText)
         self.worker.finished.connect(self.finish)
         self.update_controls()
         self.worker.start()
@@ -91,13 +104,13 @@ class GrblInspectorDialog(QDialog):
         worker=self.worker
         self.worker=None
         if worker.error:
-            self.result.setPlainText("Inspection failed; port closed: "+worker.error)
+            self.result.appendPlainText("Inspection failed; port closed: "+worker.error)
         else:
             self.inspection=worker.result
             s=self.inspection
             self.result.setPlainText("\n".join((f"Port: {s.port} | Closed after inspection",
                 "Raw controller status (units depend on firmware report settings):",s.status.raw,
-                *s.build,s.settings,*s.offsets,*s.modal,
+                *s.build,s.settings,*s.offsets,*s.modal,s.profile_warning,
                 "No machine motion or settings changes requested. No machining approval.")))
         worker.deleteLater()
         self.update_controls()

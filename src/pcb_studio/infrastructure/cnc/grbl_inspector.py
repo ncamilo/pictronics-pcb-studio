@@ -6,7 +6,8 @@ from time import monotonic,sleep
 
 from pcb_studio.domain.machine_profile import parse_grbl_settings
 
-_ALLOWED={b"?",b"$I\n",b"$$\n",b"$#\n",b"$G\n"}
+_ALLOWED={b"?",b"$I\n",b"$\n",b"$#\n",b"$G\n"}
+_INSPECTION_STATES={"Idle","Alarm"}
 MAX_LINE=1024
 MAX_RESPONSE=65536
 _SETTING=re.compile(r"\$\d{1,3}=-?(?:\d+(?:\.\d*)?|\.\d+)")
@@ -87,6 +88,7 @@ class Inspection:
     settings: str
     offsets: tuple[str,...]
     modal: tuple[str,...]
+    profile_warning: str = ""
 
 
 class _Reader:
@@ -146,12 +148,14 @@ def _status(port,reader,deadline):
             raise ValueError("Unexpected acknowledgement before query")
 
 
-def _query(port,reader,command,deadline,valid):
+def _query(port,reader,command,deadline,valid,*,expected_state="Idle",progress=None):
     _write(port,command)
     rows=[]
     size=0
     while True:
         line=reader.line(deadline)
+        if progress:
+            progress("RX: "+line)
         size+=len(line)+1
         if size>MAX_RESPONSE:
             raise ValueError("GRBL response too large")
@@ -162,19 +166,19 @@ def _query(port,reader,command,deadline,valid):
         if line.startswith(("ALARM:","error:","Grbl ")):
             raise ValueError("Controller rejected or reset during query: "+line)
         if line.startswith("<"):
-            if parse_status(line).state!="Idle":
-                raise ValueError("Controller not idle during inspection")
+            if parse_status(line).state!=expected_state:
+                raise ValueError("Controller changed state during inspection")
             continue
         if not valid(line):
             raise ValueError("Unexpected GRBL query response: "+line)
         rows.append(line)
 
 
-def inspect_controller(device,*,full=True,opener=open_port,clock=monotonic,settle=sleep,progress=None):
+def inspect_controller(device,*,full=True,identify_only=False,opener=open_port,clock=monotonic,settle=sleep,progress=None):
     """One bounded inspection, closing the port on every outcome.
 
-    No background polling or automatic reconnect. Full inspection only in Idle.
-    Opening USB serial may reset some controllers: operator must confirm idle.
+    No background polling or automatic reconnect. Queries only in Idle or Alarm.
+    Opening USB serial may reset some controllers: operator must confirm stopped.
     """
     if not isinstance(device,str) or not device or len(device)>512:
         raise ValueError("Select a serial port")
@@ -186,26 +190,37 @@ def inspect_controller(device,*,full=True,opener=open_port,clock=monotonic,settl
         reader=_Reader(port,clock)
         reader.quiet()
         status=_status(port,reader,clock()+2.)
-        if not full:
+        if progress:
+            progress("RX: "+status.raw)
+        if not full and not identify_only:
             return Inspection(device,status,(),"",(),())
-        if status.state!="Idle":
-            raise ValueError("Full inspection requires Idle; status: "+status.state)
+        if status.state not in _INSPECTION_STATES:
+            raise ValueError("Full inspection requires Idle or Alarm; status: "+status.state)
+        initial_state=status.state
         def query(command,valid):
             if progress:
                 progress("Reading "+command.decode().strip())
-            return _query(port,reader,command,clock()+3.,valid)
+            return _query(port,reader,command,clock()+3.,valid,expected_state=initial_state,progress=progress)
         build=query(b"$I\n",lambda s:s.startswith(("[VER:","[OPT:")) and s.endswith("]"))
+        if identify_only:
+            return Inspection(device,status,build,"",(),())
         if not any(s.startswith("[VER:1.1") for s in build):
             raise ValueError("Expected GRBL 1.1 build information")
         settings="\n".join(query(b"$$\n",lambda s:bool(_SETTING.fullmatch(s))))+"\n"
         # Validate firmware data before exposing it as a portable profile.
-        parse_grbl_settings(settings)
+        warning=""
+        try:
+            parse_grbl_settings(settings)
+        except ValueError as exc:
+            warning="Settings received but not compatible with the standard profile: "+str(exc)
         prefixes=tuple("["+x+":" for x in ("G54","G55","G56","G57","G58","G59","G28","G30","G92","TLO","PRB"))
         offsets=query(b"$#\n",lambda s:s.startswith(prefixes) and s.endswith("]"))
         modal=query(b"$G\n",lambda s:s.startswith("[GC:") and s.endswith("]"))
         status=_status(port,reader,clock()+2.)
-        if status.state!="Idle":
-            raise ValueError("Controller no longer idle")
-        return Inspection(device,status,build,settings,offsets,modal)
+        if progress:
+            progress("RX: "+status.raw)
+        if status.state!=initial_state:
+            raise ValueError("Controller changed state during inspection")
+        return Inspection(device,status,build,settings,offsets,modal,warning)
     finally:
         port.close()
