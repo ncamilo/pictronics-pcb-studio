@@ -117,3 +117,74 @@ def test_emulator_realtime_and_fragmented_input():
 def test_no_physical_transport():
     with pytest.raises(ValueError,match="Offline emulator"):
         OfflineStreamer(object(),["G0 X1"])
+
+
+@pytest.mark.parametrize("delay",[1,5,20])
+def test_delayed_ack_preserves_order_and_flow_control(delay):
+    e=GrblEmulator(ack_delay_ticks=delay,planner_capacity=3)
+    s=OfflineStreamer(e,(f"G1 X{i} F100" for i in range(1000)),timeout_ticks=50)
+    finish(s)
+    assert s.state=="complete" and s.acknowledged==s.sent==1000
+    assert e.completed==1000 and e.position==(999.,0.,0.)
+    assert e.overflow_count==0 and s.peak_buffered<=127
+
+
+def test_suppressed_ack_times_out_even_with_status():
+    e=GrblEmulator()
+    s=OfflineStreamer(e,(f"G0 X{i}" for i in range(100)),timeout_ticks=5)
+    s.tick()
+    e.suppress_ack=True
+    finish(s)
+    assert s.state=="failed" and s.error=="Virtual ACK timeout"
+    assert s.failure["unconfirmed"]>0 and not s.failure["position_known"]
+    assert not e.rx and not e.planner and e.recovery_required
+    sent=s.sent
+    s.resume()
+    assert s.tick()=="failed" and s.sent==sent
+    with pytest.raises(ValueError,match="reset/reconnect"):
+        OfflineStreamer(e,["G0 X1"])
+    e.reconnect()
+    new=OfflineStreamer(e,["G0 X1"])
+    finish(new)
+    assert new.state=="complete"
+
+
+@pytest.mark.parametrize("held",[False,True])
+def test_disconnect_requires_new_session(held):
+    e=GrblEmulator(ack_delay_ticks=3)
+    s=OfflineStreamer(e,["G0 X1","G0 X2","G0 X3"])
+    s.tick()
+    if held:
+        s.hold()
+    e.disconnect()
+    assert s.tick()=="failed" and "disconnected" in s.error
+    assert not e.connected and not e.delayed
+    e.reconnect()
+    assert e.connected and not e.recovery_required
+    s.resume()
+    assert s.tick()=="failed"
+
+
+def test_planner_drain_timeout_and_hold_exemption():
+    e=GrblEmulator()
+    s=OfflineStreamer(e,["G0 X1"],timeout_ticks=3)
+    assert s.tick(execute=False)=="draining"
+    s.hold()
+    for _ in range(20):
+        assert s.tick(execute=False)=="held"
+    s.resume()
+    for _ in range(5):
+        s.tick(execute=False)
+    assert s.state=="failed" and s.error=="Virtual planner drain timeout"
+
+
+def test_late_ack_not_reused_after_reset():
+    e=GrblEmulator(ack_delay_ticks=30)
+    s=OfflineStreamer(e,["G0 X5"],timeout_ticks=3)
+    finish(s)
+    assert s.state=="failed" and not e.delayed
+    e.reconnect()
+    e.ack_delay_ticks=0
+    new=OfflineStreamer(e,["G0 X2"])
+    finish(new)
+    assert new.state=="complete" and new.acknowledged==1

@@ -64,12 +64,26 @@ class GrblControlCenter(QDialog):
         self.cancel=QPushButton("Cancel")
         self.reset=QPushButton("Reset virtual")
         self.alarm=QPushButton("Inject alarm")
+        self.drop=QPushButton("Disconnect virtual")
+        self.drop.clicked.connect(self.disconnect_virtual)
+        self.silence=QPushButton("Suppress ACK")
+        self.silence.clicked.connect(self.suppress_ack)
+        self.delay=QSpinBox()
+        self.delay.setRange(0,100000)
+        self.timeout=QSpinBox()
+        self.timeout.setRange(1,100000)
+        self.timeout.setValue(1000)
+        timing=QHBoxLayout()
+        for label,field in (("ACK delay (ticks)",self.delay),("Timeout (ticks)",self.timeout)):
+            timing.addWidget(QLabel(label))
+            timing.addWidget(field)
+        layout.addLayout(timing)
         self.hold.clicked.connect(self.hold_stream)
         self.resume.clicked.connect(self.resume_stream)
         self.cancel.clicked.connect(self.cancel_stream)
         self.reset.clicked.connect(self.reset_virtual)
         self.alarm.clicked.connect(self.inject_alarm)
-        for widget in (self.hold,self.resume,self.cancel,self.reset,self.alarm):
+        for widget in (self.hold,self.resume,self.cancel,self.reset,self.alarm,self.drop,self.silence):
             row.addWidget(widget)
         layout.addLayout(row)
         row=QHBoxLayout()
@@ -112,7 +126,9 @@ class GrblControlCenter(QDialog):
         if self.active:
             return False
         try:
-            self.stream=OfflineStreamer(self.emulator,lines,on_response=self.record)
+            self.emulator.ack_delay_ticks=self.delay.value()
+            self.stream=OfflineStreamer(self.emulator,lines,on_response=self.record,
+                                        timeout_ticks=self.timeout.value())
         except ValueError as exc:
             self.record(str(exc))
             self.refresh()
@@ -169,9 +185,11 @@ class GrblControlCenter(QDialog):
         if self.stream is not None:
             # Bounded work per UI tick, with one redraw rather than per response.
             for _ in range(128):
-                if not self.active or self.stream.state=="held":
+                if not self.active:
                     break
                 self.stream.tick()
+                if self.stream.state=="held":
+                    break
             if not self.active:
                 self.timer.stop()
                 self.close_source()
@@ -201,7 +219,7 @@ class GrblControlCenter(QDialog):
 
     def reset_virtual(self):
         self.cancel_stream()
-        self.emulator.reset()
+        self.emulator.reconnect()
         self.stream=None
         for line in self.emulator.read_lines():
             self.record(line)
@@ -212,6 +230,17 @@ class GrblControlCenter(QDialog):
             self.emulator.alarm()
             self.stream.tick()
             self.pump()
+
+    def disconnect_virtual(self):
+        if self.active:
+            self.emulator.disconnect()
+            self.pump()
+
+    def suppress_ack(self):
+        if self.active:
+            self.emulator.suppress_ack=True
+            self.record("Virtual acknowledgements suppressed")
+            self.refresh()
 
     def refresh(self):
         e,s=self.emulator,self.stream
@@ -224,12 +253,17 @@ class GrblControlCenter(QDialog):
                             f"Completed moves (session): {e.completed:,} | Overflow: {e.overflow_count}")
         active=self.active
         held=active and s.state=="held"
-        for widget in (self.demo,self.demo_count,self.load,self.command,self.send):
-            widget.setEnabled(not active)
+        ready=not active and e.connected and not e.recovery_required
+        for widget in (self.demo,self.demo_count,self.load,self.command,self.send,self.delay,self.timeout):
+            widget.setEnabled(ready)
+        if e.recovery_required:
+            self.state.setText(self.state.text()+" | Explicit reset required")
         self.hold.setEnabled(active and not held)
         self.resume.setEnabled(held)
         self.cancel.setEnabled(active)
         self.alarm.setEnabled(active)
+        self.drop.setEnabled(active)
+        self.silence.setEnabled(active and not e.suppress_ack)
         if self.log_dirty:
             self.log.setPlainText("\n".join(self.messages))
             self.log.verticalScrollBar().setValue(self.log.verticalScrollBar().maximum())

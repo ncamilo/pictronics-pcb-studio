@@ -94,3 +94,22 @@ def test_close_releases_active_stream(center,tmp_path):
     handle=center.source_file
     center.close()
     assert not center.timer.isActive() and handle.closed and not center.active
+
+
+def test_virtual_fault_controls(center):
+    center.delay.setValue(4)
+    center.timeout.setValue(20)
+    center.demo_count.setValue(1000)
+    center.demo.click()
+    center.pump()
+    center.silence.click()
+    finish(center)
+    assert center.stream.state=="failed" and "timeout" in center.stream.error
+    assert not center.demo.isEnabled() and center.reset.isEnabled()
+    center.reset.click()
+    center.demo.click()
+    center.hold.click()
+    center.drop.click()
+    assert center.stream.state=="failed" and not center.demo.isEnabled()
+    center.reset.click()
+    assert center.demo.isEnabled()

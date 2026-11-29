@@ -14,11 +14,19 @@ _BANNER="Grbl 1.1h ['$' for help]"
 
 
 class GrblEmulator:
-    def __init__(self,*,rx_capacity=127,planner_capacity=15):
+    def __init__(self,*,rx_capacity=127,planner_capacity=15,ack_delay_ticks=0):
         if type(rx_capacity) is not int or not 8<=rx_capacity<=127:
             raise ValueError("Invalid RX capacity")
         if type(planner_capacity) is not int or not 1<=planner_capacity<=15:
             raise ValueError("Invalid planner capacity")
+        if type(ack_delay_ticks) is not int or not 0<=ack_delay_ticks<=100000:
+            raise ValueError("Invalid acknowledgement delay")
+        self.ack_delay_ticks=ack_delay_ticks
+        self.clock=0
+        self.delayed=deque()
+        self.connected=True
+        self.recovery_required=False
+        self.suppress_ack=False
         self.rx_capacity=rx_capacity
         self.planner_capacity=planner_capacity
         self.rx=bytearray()
@@ -41,7 +49,21 @@ class GrblEmulator:
         xyz=",".join(f"{v:.3f}" for v in self.position)
         return f"<{self.state}|MPos:{xyz}|Bf:{self.planner_capacity-len(self.planner)},{self.rx_capacity-len(self.rx)}>"
 
+    def disconnect(self):
+        """Synthetic link loss; buffered commands may have already executed."""
+        self.connected=False
+        self.responses.clear()
+        self.delayed.clear()
+
+    def reconnect(self):
+        """Explicit new virtual session; no automatic replay."""
+        self.connected=True
+        self.reset()
+
     def reset(self):
+        self.recovery_required=False
+        self.suppress_ack=False
+        self.delayed.clear()
         self.rx.clear()
         self.planner.clear()
         self.planned=self.position
@@ -50,6 +72,7 @@ class GrblEmulator:
         self.responses.append(_BANNER)
 
     def alarm(self):
+        self.delayed.clear()
         self.rx.clear()
         self.planner.clear()
         self.planned=self.position
@@ -59,6 +82,8 @@ class GrblEmulator:
     def write(self,data):
         if not isinstance(data,bytes):
             raise TypeError("Expected bytes")
+        if not self.connected:
+            raise ConnectionError("Virtual link disconnected")
         for byte in data:
             if byte==0x18:
                 self.reset()
@@ -116,7 +141,12 @@ class GrblEmulator:
 
     def tick(self,*,execute=True):
         """Advance at most one planner move and parse at most one queued line."""
-        if self.state=="Hold:0":
+        self.clock+=1
+        while self.delayed and self.delayed[0][0]<=self.clock:
+            _,response=self.delayed.popleft()
+            if self.connected and not self.suppress_ack:
+                self.responses.append(response)
+        if not self.connected or self.state=="Hold:0":
             return
         if self.state!="Alarm" and execute and self.planner:
             self.position=self.planner.popleft()
@@ -136,6 +166,10 @@ class GrblEmulator:
                     self.planned=target
                 if response=="ok":
                     self.accepted+=1
-                self.responses.append(response)
+                if not self.suppress_ack:
+                    if self.ack_delay_ticks:
+                        self.delayed.append((self.clock+self.ack_delay_ticks,response))
+                    else:
+                        self.responses.append(response)
         if self.state!="Alarm":
             self.state="Run" if self.planner else "Idle"

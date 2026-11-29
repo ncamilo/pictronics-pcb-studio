@@ -6,9 +6,16 @@ from pcb_studio.infrastructure.grbl_emulator import GrblEmulator
 class OfflineStreamer:
     """Intentionally accepts only the emulator; cannot open a physical port."""
 
-    def __init__(self,emulator,lines,*,window=None,on_response=None):
+    def __init__(self,emulator,lines,*,window=None,on_response=None,timeout_ticks=1000):
         if type(emulator) is not GrblEmulator:
             raise ValueError("Offline emulator required")
+        if type(timeout_ticks) is not int or timeout_ticks<1:
+            raise ValueError("Invalid virtual timeout")
+        if not emulator.connected or emulator.recovery_required:
+            raise ValueError("Explicit virtual reset/reconnect required")
+        self.timeout_ticks=timeout_ticks
+        self.stalled_ticks=0
+        self.failure=None
         self.emulator=emulator
         self.window=emulator.rx_capacity if window is None else window
         if type(self.window) is not int or not 1<=self.window<=emulator.rx_capacity:
@@ -25,14 +32,19 @@ class OfflineStreamer:
         self.peak_buffered=0
         self.state="streaming"
         self.controller_state="Idle"
+        self.last_status=None
         self.error=None
         self.on_response=on_response
 
     def _fail(self,message):
         self.error=message
         self.state="failed"
-        # Synthetic reset only: discard already buffered simulated moves.
-        self.emulator.write(b"\x18")
+        # Host cannot infer which accepted commands finished from ACK alone.
+        self.failure={"reason":message,"sent":self.sent,"acknowledged":self.acknowledged,
+                      "unconfirmed":len(self.pending),"position_known":False}
+        # Local synthetic containment, not a claim that a disconnected CNC stops.
+        self.emulator.reset()
+        self.emulator.recovery_required=True
         self.pending.clear()
         self.buffered=0
 
@@ -79,6 +91,7 @@ class OfflineStreamer:
                 self._fail(response)
                 return
             elif response.startswith("<") and response.endswith(">"):
+                self.last_status=response
                 self.controller_state=response[1:-1].split("|",1)[0]
                 if self.controller_state=="Alarm":
                     self._fail("Controller alarm")
@@ -88,6 +101,10 @@ class OfflineStreamer:
     def tick(self,*,execute=True):
         if self.state in ("failed","complete","cancelled"):
             return self.state
+        if not self.emulator.connected:
+            self._fail("Virtual link disconnected; execution outcome unknown")
+            return self.state
+        old_ack,old_status=self.acknowledged,self.last_status
         self._consume()
         if self.state=="failed":
             return self.state
@@ -100,25 +117,48 @@ class OfflineStreamer:
         self.emulator.tick(execute=execute)
         self.emulator.write(b"?")
         self._consume()
+        if self.state=="failed":
+            return self.state
         if self.state=="streaming" and self.exhausted and not self.pending:
             self.state="draining"
         if self.state=="draining" and self.controller_state=="Idle":
             self.state="complete"
+        if self.state=="held" or self.state=="complete":
+            self.stalled_ticks=0
+        elif self.pending:
+            # Status packets are not acknowledgements.
+            self.stalled_ticks=0 if self.acknowledged!=old_ack else self.stalled_ticks+1
+        elif self.state=="draining":
+            self.stalled_ticks=0 if self.last_status!=old_status else self.stalled_ticks+1
+        else:
+            self.stalled_ticks=0
+        if self.stalled_ticks>=self.timeout_ticks:
+            self._fail("Virtual ACK timeout" if self.pending else "Virtual planner drain timeout")
         return self.state
 
     def hold(self):
         if self.state in ("streaming","draining"):
+            if not self.emulator.connected:
+                self._fail("Virtual link disconnected; execution outcome unknown")
+                return
             self.emulator.write(b"!")
             self.state="held"
 
     def resume(self):
         if self.state=="held":
+            if not self.emulator.connected:
+                self._fail("Virtual link disconnected; execution outcome unknown")
+                return
+            self.stalled_ticks=0
             self.emulator.write(b"~")
             self.state="draining" if self.exhausted and not self.pending else "streaming"
 
     def cancel(self):
         if self.state not in ("complete","failed","cancelled"):
-            self.emulator.write(b"\x18")
+            if not self.emulator.connected:
+                self._fail("Virtual link disconnected; execution outcome unknown")
+                return
+            self.emulator.reset()
             self.pending.clear()
             self.buffered=0
             self.state="cancelled"
