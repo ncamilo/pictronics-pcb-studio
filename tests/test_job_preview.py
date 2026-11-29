@@ -164,3 +164,73 @@ def test_fixed_open_paths_export_offline_nc():
     nc=next(v for k,v in files.items() if "_isolation_" in k)
     assert nc.count("G1 Z-0.100000")==len(paths)
     assert nc.count("G0 Z3.000000")==len(paths)+1
+
+
+@pytest.mark.parametrize("mirror",["x","y"])
+def test_double_side_job_sequence_and_coordinates(mirror,monkeypatch):
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.infrastructure.cam.double_side_job import plan_double_side_job
+    from pcb_studio.infrastructure.cam import job_preview
+    counts={"drill":0,"cutout":0}
+    for key,name in (("drill","plan_drilling_preview"),("cutout","plan_cutout_preview")):
+        original=getattr(job_preview,name)
+        def tracked(*args,_original=original,_key=key,**kwargs):
+            counts[_key]+=1
+            return _original(*args,**kwargs)
+        monkeypatch.setattr(job_preview,name,tracked)
+    bottom=CopperLayer("bottom.gbr","bottom",(CopperPolygon(rect(20,4,4,4)),))
+    project=replace(PROJECT,copper=(bottom,COPPER))
+    settings=RegistrationSettings((10.,11.,12.,13.),mirror,3.,1.)
+    result=plan_double_side_job(project,settings,top_tools=(ToolSpec(0.4),),
+        bottom_tools=(ToolSpec(0.3),),top_target_mm=0.4,bottom_target_mm=0.3,
+        cutout_diameter_mm=1,tabs=TABS)
+    assert counts=={"drill":1,"cutout":1}
+    assert [p.name for p in result.phases]==["registration","top_isolation","manual_flip",
+                                           "bottom_isolation","drilling","cutout"]
+    registration,top,flip,bottom,drilling,cutout=result.phases
+    assert not registration.stages and not flip.stages
+    assert [s.operation for s in top.stages]==["isolation"]
+    assert [s.operation for s in bottom.stages]==["isolation"]
+    assert [s.operation for s in drilling.stages]==["drill","drill","mill_slot"]
+    assert [s.operation for s in cutout.stages]==["cutout_internal","cutout_external"]
+    assert top.stages[0].diameter_mm==0.4 and bottom.stages[0].diameter_mm==0.3
+    assert result.isolation_complete and not result.manufacturing_ready
+    assert top.frame==result.registration.top and bottom.frame==result.registration.bottom
+    assert drilling.frame==cutout.frame==bottom.frame
+    assert result.registration_centers_work==tuple(bottom.frame.to_work(p) for p in result.registration.pin_centers_source)
+    for phase,iso in ((top,result.top_isolation),(bottom,result.bottom_job.isolation)):
+        stage=phase.stages[0]
+        expected=tuple(tuple(phase.frame.to_work(xy) for xy in r.coordinates)
+                       for r in iso.stages[stage.source_index].rings)
+        assert result.paths_work(phase,stage)==expected
+    assert result.paths_work(drilling,drilling.stages[0])==((bottom.frame.to_work((5,5)),),)
+    assert result.paths_work(cutout,cutout.stages[-1])==tuple(
+        tuple(bottom.frame.to_work(xy) for xy in path) for path in result.bottom_job.cutout.exterior_paths)
+    with pytest.raises(ValueError,match="belong"):
+        result.paths_work(top,drilling.stages[0])
+    assert project.copper[0].side=="bottom" and project.drills==PROJECT.drills
+
+
+def test_double_side_rejects_pin_cutout_conflict_and_missing_side():
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.infrastructure.cam.double_side_job import plan_double_side_job
+    settings=RegistrationSettings((5.,5.,5.,5.),"x",3.,1.)
+    args=dict(top_tools=(ToolSpec(0.4),),bottom_tools=(ToolSpec(0.4),),
+              top_target_mm=0.4,bottom_target_mm=0.4,cutout_diameter_mm=1)
+    with pytest.raises(ValueError,match="both copper"):
+        plan_double_side_job(PROJECT,settings,**args)
+    project=replace(PROJECT,copper=(COPPER,replace(COPPER,side="bottom")))
+    with pytest.raises(ValueError,match="pin clearance"):
+        plan_double_side_job(project,settings,**args)
+
+
+def test_double_side_rejected_top_isolation_visible():
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.infrastructure.cam.double_side_job import plan_double_side_job
+    top=CopperLayer("top","top",(CopperPolygon(rect(0.1,3,4,4)),))
+    project=replace(PROJECT,copper=(top,replace(COPPER,side="bottom")))
+    result=plan_double_side_job(project,RegistrationSettings((10.,)*4,"x",3.,1.),
+        top_tools=(ToolSpec(0.4),),bottom_tools=(ToolSpec(0.4),),
+        top_target_mm=0.4,bottom_target_mm=0.4,cutout_diameter_mm=1,tabs=TABS)
+    assert not result.isolation_complete and not result.manufacturing_ready
+    assert ("top","no_isolation_paths") in {(side,d.code) for side,d in result.diagnostics}
