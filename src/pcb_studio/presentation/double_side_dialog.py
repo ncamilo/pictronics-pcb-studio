@@ -3,7 +3,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QLabel,
                                QComboBox, QDoubleSpinBox, QDialogButtonBox, QWidget)
-from pcb_studio.domain.work_frame import plan_double_side_registration
+from pcb_studio.domain.work_frame import RegistrationSettings
 
 
 class RegistrationPreview(QWidget):
@@ -63,7 +63,7 @@ class RegistrationPreview(QWidget):
 
 class DoubleSideDialog(QDialog):
     """Inspect a symmetric stock fixture, with explicit independent margins."""
-    def __init__(self, board_bounds, parent=None, *, stock_bounds=None):
+    def __init__(self, board_bounds, parent=None, *, stock_bounds=None, settings=None):
         super().__init__(parent)
         self.setWindowTitle("Double-Sided Setup (offline)")
         self.board_bounds = tuple(board_bounds)
@@ -72,7 +72,7 @@ class DoubleSideDialog(QDialog):
         layout = QVBoxLayout(self)
         note = QLabel("Nominal registration only. Board bounds are schematic, not copper. "
                       "Measure the actual stock and verify clamps, cutter clearance and pin fit. "
-                      "This preview does not change the project, CAM, machine zero or export NC.")
+                      "Saving stores fixture settings only; it does not change CAM, machine zero or export NC.")
         note.setWordWrap(True)
         layout.addWidget(note)
         form = QFormLayout()
@@ -86,13 +86,16 @@ class DoubleSideDialog(QDialog):
         a,b,c,d = self.board_bounds
         initial = (10.,10.,10.,10.) if stock_bounds is None else (
             a-stock_bounds[0], b-stock_bounds[1], stock_bounds[2]-c, stock_bounds[3]-d)
+        if settings is not None:
+            initial = settings.margins
+            self.axis.setCurrentIndex(self.axis.findData(settings.mirror))
         for label, value in zip(("Left margin (mm)", "Bottom margin (mm)",
                                  "Right margin (mm)", "Top margin (mm)"), initial):
             spin = self.number(value, 0., 10000.)
             self.margins.append(spin)
             form.addRow(label,spin)
-        self.pin = self.number(3.,0.01,100.)
-        self.clearance = self.number(1.,0.,100.)
+        self.pin = self.number(settings.pin_diameter_mm if settings else 3.,0.01,100.)
+        self.clearance = self.number(settings.clearance_mm if settings else 1.,0.,100.)
         for label, widget in (("Flip axis",self.axis),("Preview face",self.side),
                               ("Nominal pin diameter (mm)",self.pin),
                               ("Minimum edge clearance (mm)",self.clearance)):
@@ -103,9 +106,10 @@ class DoubleSideDialog(QDialog):
         self.summary = QLabel()
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
         for spin in (*self.margins,self.pin,self.clearance):
             spin.valueChanged.connect(self.refresh)
         self.axis.currentIndexChanged.connect(self.refresh)
@@ -115,19 +119,27 @@ class DoubleSideDialog(QDialog):
     @staticmethod
     def number(value, minimum, maximum):
         spin = QDoubleSpinBox()
-        spin.setDecimals(3)
+        spin.setDecimals(6)
         spin.setRange(minimum,maximum)
         spin.setValue(value)
         return spin
 
+    def selection(self):
+        settings=RegistrationSettings(tuple(spin.value() for spin in self.margins),
+                                      self.axis.currentData(),self.pin.value(),self.clearance.value())
+        settings.plan(self.board_bounds)
+        return settings
+
+    def accept(self):
+        if self.plan is not None:
+            super().accept()
+
     def refresh(self,*_):
-        a,b,c,d = self.board_bounds
-        l,lo,r,hi = (spin.value() for spin in self.margins)
-        self.stock_bounds = (a-l,b-lo,c+r,d+hi)
+        self.stock_bounds = None
         try:
-            self.plan = plan_double_side_registration(
-                self.board_bounds,self.stock_bounds,self.axis.currentData(),
-                pin_diameter_mm=self.pin.value(),clearance_mm=self.clearance.value())
+            settings=self.selection()
+            self.stock_bounds=settings.stock_bounds(self.board_bounds)
+            self.plan=settings.plan(self.board_bounds)
         except ValueError as exc:
             self.plan = None
             self.summary.setText(str(exc))
@@ -137,4 +149,5 @@ class DoubleSideDialog(QDialog):
             pins = "; ".join(f"({x:.3f}, {y:.3f})" for x,y in self.plan.pin_centers_work)
             self.summary.setText(f"Stock: {w:.3f} × {h:.3f} mm | Pins in work XY: {pins} mm\n"
                                  "Nominal only — physical alignment and tool clearance not verified.")
+        self.buttons.button(QDialogButtonBox.StandardButton.Save).setEnabled(self.plan is not None)
         self.preview.set_geometry(self.board_bounds,self.stock_bounds,self.plan,self.side.currentData())
