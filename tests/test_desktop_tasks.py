@@ -268,6 +268,34 @@ def test_double_nc_export_worker(window,tmp_path):
     manifest=json.loads((folder/"manifest.json").read_text())
     assert manifest["manufacturing_ready"] is False
     assert manifest["phases"][1]["files"] and manifest["phases"][3]["files"]
+    assert window.load_double_sim.isEnabled() and not window.play_double_sim.isEnabled()
+    assert window.start_double_simulation(folder)
+    wait_until(lambda:not window.busy)
+    assert window.double_simulation is not None,window.message.text()
+    assert window.play_double_sim.isEnabled()
+    from pcb_studio.presentation.double_sim_dialog import DoubleSimulationDialog
+    sim=DoubleSimulationDialog(window.project,window.double_cam_job,window.double_simulation)
+    assert sim.steps[sim.index][0].name=="registration"
+    assert not sim.play.isEnabled()
+    sim.next_stage()
+    assert sim.steps[sim.index][0].name=="top_isolation"
+    assert not sim.next.isEnabled()
+    sim.next_stage()
+    assert sim.index==1
+    sim.advance(sim.steps[sim.index][1].count)
+    assert sim.next.isEnabled()
+    sim.next_stage()
+    assert sim.steps[sim.index][0].name=="manual_flip"
+    assert not sim.timer.isActive() and not sim.play.isEnabled()
+    sim.next_stage()
+    assert sim.steps[sim.index][0].name=="bottom_isolation"
+    sim.advance(1)
+    assert sim.cursor==1
+    assert not sim.canvas.grab().isNull()
+    sim.reset()
+    assert sim.index==0 and not sim.timer.isActive()
+    sim.close()
+
     assert window.work_frame==frame and window.cam_job is None and window.nc_settings is None
     assert window.export_double_nc.isEnabled()
     assert not window.save_nc.isEnabled()
