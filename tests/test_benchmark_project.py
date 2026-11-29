@@ -107,3 +107,25 @@ def test_zip_with_multiple_projects_rejected(tmp_path):
         archive.writestr("two.pcbstudio.json","{}")
     with pytest.raises(ValueError,match="exactly one"):
         bp.read_project(path)
+
+
+def test_schema_two_benchmark_archive(tmp_path):
+    root=Path(__file__).resolve().parents[1]/"examples"/"synthetic_board"
+    top=tmp_path/"top.gbr"
+    top.write_bytes((root/"bottom.gbr").read_bytes())
+    record=dict(format="pictronics-pcb-studio",schema_version=2,manufacturing_ready=False,
+                name="double sided",sources=capture_sources(top=str(top),bottom=str(root/"bottom.gbr"),
+                outline=str(root/"outline.gbr")),
+                cam=dict(side="bottom",diameter=0.4,target=0.4,passes=1,overlap=0.1,
+                         cutter=1,stock_margin=3,tab_anchors=[],tab_width=2),
+                registration=dict(margins=[10.,10.,10.,10.],mirror="x",
+                                  pin_diameter_mm=3.,clearance_mm=1.))
+    path=tmp_path/"two.pcbstudio.json"
+    path.write_text(json.dumps(record))
+    assert bp.read_project(path)==record
+    result=bp.benchmark(record,single_only=True)
+    assert result["equal_geometry"]
+    record["registration"]["mirror"]="none"
+    path.write_text(json.dumps(record))
+    with pytest.raises(ValueError,match="registration"):
+        bp.read_project(path)
