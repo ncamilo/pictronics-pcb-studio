@@ -59,8 +59,8 @@ def supervised_jog(session,envelope,preview,*,authorized,abort_requested,scan_tr
     k="XYZ".index(preview.axis)
     delta=round(preview.target[k]-preview.start[k],6)
     if scan_travel is True:
-        if preview.axis not in ("X","Y"):
-            raise ValueError("Scan travel is horizontal only")
+        if preview.axis not in ("X","Y") and not (preview.axis=="Z" and delta>0):
+            raise ValueError("Scan travel permits XY or upward Z only")
         checked=preview_jog(envelope,r.status.mpos,preview.axis,delta,preview.feed_mm_min,margin_mm=MARGIN)
     else:
         checked=make_preview(envelope,r.status.mpos,preview.axis,delta)

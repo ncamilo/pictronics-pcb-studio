@@ -1,7 +1,7 @@
 """Single-worker supervised Autolevel backend.
 
-Not wired to the GUI yet. No port opening, arbitrary commands, or G54 writes.
-Operator must position at the first grid point and safe Z before authorization.
+No port opening, arbitrary commands, or G54 writes.
+Optional initial upward lift and in-grid positioning require explicit scan authorization.
 No-contact stops the scan at the verified endpoint without retry or blind retract.
 """
 from dataclasses import dataclass
@@ -39,7 +39,8 @@ class ScanOutcome:
             hm.set_sample(s.row,s.column,s.height)
         return hm
 
-def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=None):
+def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=None,
+                   allow_positioning=False,expected_g54=None,expected_start=None):
     """Run a bounded grid from an explicitly verified first position.
     A single session worker must exclusively own the port throughout the scan.
     Caller invalidates homing on exceptions or reset; no automatic resume.
@@ -65,6 +66,8 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
     if len(modal)!=1 or not {"G54","G21","G90","G94","M5"}.issubset(modal[0][4:-1].split()):
         raise ValueError("Autolevel requires G54, G21, G90, G94, spindle off")
     old,_=offsets(session.query("$#"))
+    if expected_g54 is not None and not close_enough(old,expected_g54,.001):
+        raise ValueError("G54 changed since scan confirmation")
     failures=plan.check_machine(envelope,old)
     if failures:
         raise ValueError("; ".join(failures))
@@ -74,9 +77,25 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
         raise ValueError("Grid spacing must exceed twice the position confirmation tolerance")
     safe=old[2]+plan.z_safe
     low=old[2]+plan.z_min
-    r=fresh()
+    r=fresh(expected_start)
     first=(*[a+b for a,b in zip(plan.first_xy,old[:2])],safe)
-    if not close_enough(r.status.mpos[:2],first[:2]) or abs(r.status.mpos[2]-safe)>.002:
+    if allow_positioning is True:
+        pos=r.status.mpos
+        if any(not lo+off-TOLERANCE<=v<=hi+off+TOLERANCE for v,lo,hi,off in zip(
+                pos[:2],(plan.grid.x[0],plan.grid.y[0]),(plan.grid.x[-1],plan.grid.y[-1]),old[:2])):
+            raise ValueError("Position tool inside selected grid before scan")
+        if pos[2]>safe+.002:
+            raise ValueError("Jog to safe Z or below; automatic initial descent is prohibited")
+        if pos[2]<low:
+            raise ValueError("Initial tool position below search limit")
+        if safe-pos[2]>.002:
+            abort()
+            lift=preview_jog(envelope,pos,"Z",round(safe-pos[2],3),plan.retract_feed,margin_mm=MARGIN)
+            r=supervised_jog(session,envelope,lift,authorized=True,
+                             abort_requested=abort_requested,scan_travel=True)
+        if abs(r.status.mpos[2]-safe)>.002:
+            raise ValueError("Initial safe Z not confirmed")
+    elif not close_enough(r.status.mpos[:2],first[:2]) or abs(r.status.mpos[2]-safe)>.002:
         raise ValueError("Position tool at exact first XY and safe work Z before scan")
     samples=[]
     for row,column in plan.scan_indices():
@@ -121,3 +140,15 @@ def scan_autolevel(session,envelope,plan,*,authorized,abort_requested,progress=N
             progress(sample,len(samples),plan.grid.count,r)
         abort()
     return ScanOutcome(tuple(samples),plan.grid,old,r,"complete")
+
+
+def repeatability(reference,current):
+    """Compare complete raw measurements, never normalized maps."""
+    if not reference.complete or not current.complete or reference.grid!=current.grid or reference.g54!=current.g54:
+        raise ValueError("Repeatability requires complete matching grids and G54")
+    a={(s.row,s.column):s.height for s in reference.samples}
+    b={(s.row,s.column):s.height for s in current.samples}
+    if a.keys()!=b.keys() or len(a)!=reference.grid.count:
+        raise ValueError("Mismatched sample coordinates")
+    delta=[b[k]-a[k] for k in a]
+    return max(abs(v) for v in delta),(sum(v*v for v in delta)/len(delta))**.5,sum(delta)/len(delta)

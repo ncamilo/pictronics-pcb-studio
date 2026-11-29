@@ -82,3 +82,19 @@ def test_cancel_between_points(monkeypatch):
     with pytest.raises(ValueError,match="cancelled"):
         a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:len(calls)>0)
     assert [k for k,_ in calls]==["probe"]
+
+
+def test_repeat_scan_from_last_point_and_compare(monkeypatch):
+    s,e,p,calls=setup(monkeypatch)
+    first=a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False)
+    second=a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False,
+                            allow_positioning=True,expected_g54=OLD,expected_start=s.latest.status.mpos)
+    assert second.complete
+    assert a.repeatability(first,second)==pytest.approx((0,0,0))
+
+def test_scan_rejects_stale_g54_before_motion(monkeypatch):
+    s,e,p,calls=setup(monkeypatch)
+    with pytest.raises(ValueError,match="G54 changed"):
+        a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False,
+                        allow_positioning=True,expected_g54=(-377,-377,-41))
+    assert not calls

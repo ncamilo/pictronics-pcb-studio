@@ -1,6 +1,6 @@
 """Offline Autolevel planning and manually entered heights. No CNC connection."""
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QGridLayout,QLabel,
-    QDoubleSpinBox,QPushButton,QTableWidget,QTableWidgetItem,QMessageBox,QSpinBox,QComboBox)
+    QDoubleSpinBox,QPushButton,QTableWidget,QTableWidgetItem,QMessageBox,QSpinBox,QComboBox,QProgressBar,QAbstractItemView)
 from PySide6.QtGui import QColor
 from pcb_studio.domain.autolevel import plan_grid,plan_grid_counts,HeightMap,ScanPlan
 
@@ -105,9 +105,9 @@ class AutolevelDialog(QDialog):
         self.result=QLabel("No evaluated point.")
         self.result.setWordWrap(True)
         layout.addWidget(self.result)
-        close=QPushButton("Close")
-        close.clicked.connect(self.reject)
-        layout.addWidget(close)
+        self.close_button=QPushButton("Close")
+        self.close_button.clicked.connect(self.reject)
+        layout.addWidget(self.close_button)
         self.grid_mode.currentIndexChanged.connect(self.update_mode)
         self.start_corner.currentIndexChanged.connect(self.update_scan_order)
         self.grid_mode.currentIndexChanged.connect(self.update_scan_order)
@@ -336,3 +336,211 @@ class AutolevelDialog(QDialog):
             self.result.setText(f"Interpolated surface Z={h:.3f} mm; compensated Z={corrected:.3f} mm (offline only).")
         except ValueError as exc:
             self.result.setText(str(exc))
+
+
+class LiveAutolevelDialog(AutolevelDialog):
+    """One existing MonitorWorker owns serial; this window never opens a port."""
+    def __init__(self,monitor):
+        super().__init__(monitor)
+        self.monitor=monitor
+        self.running=False
+        self.baseline=None
+        self.baseline_plan=None
+        self.active_plan=None
+        self.setWindowTitle("Autolevel — supervised direct PCB contact")
+        self.layout().itemAt(0).widget().setText(
+            "Direct PCB contact (0 mm). Confirm actual copper coverage, clearance and safe Z. "
+            "G54 unchanged; no spindle or machining commands. No automatic retry.")
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.capture=QPushButton("Use current work XY as first corner")
+        self.capture.clicked.connect(self.capture_start)
+        self.small=QPushButton("Small test — 20 x 20 / 3 x 3")
+        self.small.clicked.connect(self.small_test)
+        self.run_scan=QPushButton("Start supervised scan")
+        self.run_scan.clicked.connect(self.start_scan)
+        self.abort_scan=QPushButton("Abort scan")
+        self.abort_scan.clicked.connect(self.cancel_scan)
+        row=QHBoxLayout()
+        for button in (self.capture,self.small,self.run_scan,self.abort_scan):
+            row.addWidget(button)
+        self.layout().insertLayout(self.layout().count()-1,row)
+        self.progress=QProgressBar()
+        self.layout().insertWidget(self.layout().count()-1,self.progress)
+        self.live_status=QLabel("No physical measurement yet.")
+        self.live_status.setWordWrap(True)
+        self.layout().insertWidget(self.layout().count()-1,self.live_status)
+        self.repeat_status=QLabel("First complete scan becomes the repeatability reference for this window.")
+        self.repeat_status.setWordWrap(True)
+        self.layout().insertWidget(self.layout().count()-1,self.repeat_status)
+        self.small_test()
+        self.refresh_live()
+
+    def small_test(self):
+        self.grid_mode.setCurrentIndex(1)
+        for spin,v in zip(self.bounds,(0,20,0,20,10)):
+            spin.setValue(v)
+        self.x_count.setValue(3)
+        self.y_count.setValue(3)
+        self.z_min.setValue(-2)
+        self.z_safe.setValue(1)
+        self.probe_feed.setValue(5)
+        self.xy_feed.setValue(1000)
+        self.retract_feed.setValue(300)
+        self.start_corner.setCurrentIndex(0)
+        self.build_grid()
+        self.refresh_live()
+
+    def work_snapshot(self):
+        m=self.monitor
+        r=m.last_reading
+        wco=m.coordinate_tracker.wco
+        if r is None or r.status.mpos is None or wco is None:
+            raise ValueError("Wait for a reported WCO; current work position unavailable")
+        return r.status.mpos,wco,tuple(a-b for a,b in zip(r.status.mpos,wco))
+
+    def capture_start(self):
+        try:
+            _,_,w=self.work_snapshot()
+            width=self.bounds[1].value()-self.bounds[0].value()
+            height=self.bounds[3].value()-self.bounds[2].value()
+            if min(width,height)<=0:
+                raise ValueError("Positive scan dimensions required")
+            for spin,v in zip(self.bounds,(w[0],w[0]+width,w[1],w[1]+height)):
+                spin.setValue(v)
+            self.start_corner.setCurrentIndex(0)
+            self.build_grid()
+        except ValueError as exc:
+            self.live_status.setText(str(exc))
+
+    def refresh_live(self):
+        m=self.monitor
+        ready=not self.running and m.autolevel_button.isEnabled() and m.worker is not None
+        self.run_scan.setEnabled(ready)
+        self.capture.setEnabled(ready)
+        self.abort_scan.setEnabled(self.running and m.worker is not None and not m.worker.scan_abort.is_set())
+        self.close_button.setEnabled(not self.running)
+        for widget in (*self.bounds,self.grid_mode,self.x_count,self.y_count,self.start_corner,
+                       self.z_min,self.z_safe,self.probe_feed,self.xy_feed,self.retract_feed,
+                       self.generate,self.small,self.bcnc_example,self.perimeter,self.scan_plan,
+                       self.clear_map,self.map_zero,self.absolute_map,self.evaluate):
+            widget.setEnabled(not self.running)
+        if not self.running:
+            self.update_mode()
+            self.margins.setEnabled(self.outline_bounds is not None)
+            complete=self.height_map is not None and self.height_map.complete
+            self.evaluate.setEnabled(complete)
+            self.map_zero.setEnabled(complete)
+            self.absolute_map.setEnabled(complete and self.height_map.reference is not None)
+        else:
+            self.margins.setEnabled(False)
+
+    def start_scan(self):
+        if not self.run_scan.isEnabled():
+            return
+        m=self.monitor
+        try:
+            plan=self.current_plan()
+            start,g54,w=self.work_snapshot()
+            failures=plan.check_machine(m.jog_envelope,g54)
+            if failures:
+                raise ValueError("; ".join(failures))
+            if not 0<plan.max_probe_travel<=10 or not 1<=plan.probe_feed<=20:
+                raise ValueError("Initial live limits: descent <=10 mm; probe feed 1–20 mm/min")
+            if not plan.grid.x[0]-.025<=w[0]<=plan.grid.x[-1]+.025 or not plan.grid.y[0]-.025<=w[1]<=plan.grid.y[-1]+.025:
+                raise ValueError("Jog inside grid before scan")
+            if not plan.z_min<=w[2]<=plan.z_safe+.002:
+                raise ValueError("Jog between search limit and safe Z; initial descent not automatic")
+        except ValueError as exc:
+            self.live_status.setText(str(exc))
+            return
+        answer=QMessageBox.warning(self,"Confirm physical Autolevel",
+            f"{plan.grid.count} direct-contact points; first XY {plan.first_xy}; "
+            f"work Z {plan.z_min:g} to {plan.z_safe:g}; feeds XY/up/probe "
+            f"{plan.xy_feed:g}/{plan.retract_feed:g}/{plan.probe_feed:g}. "
+            f"Current work XYZ {w}; G54 {g54}. Initial upward lift and XY positioning inside grid. "
+            "Confirm bare copper at every point, unobstructed safe Z including clamps, secured PCB and tool, "
+            "spindle power isolated and emergency stop accessible. Stay at machine. Start?",
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
+        if answer!=QMessageBox.StandardButton.Yes or not self.run_scan.isEnabled():
+            return
+        if not m.worker.request_scan(plan,g54,start):
+            self.live_status.setText("Worker busy; no scan requested.")
+            return
+        self.running=True
+        self.active_plan=plan
+        m.scanning=True
+        m.last_probe=None
+        m.direct_jog.setChecked(False)
+        self.height_map=HeightMap(plan.grid)
+        self.invalid.clear()
+        self.table.blockSignals(True)
+        try:
+            for r,c in plan.grid.scan_indices():
+                self.table.item(r,c).setText("")
+        finally:
+            self.table.blockSignals(False)
+        self.progress.setRange(0,plan.grid.count)
+        self.progress.setValue(0)
+        self.live_status.setText("Scan in progress — G54 unchanged.")
+        self.update_summary()
+        m.refresh()
+
+    def record_sample(self,sample,n,total):
+        if not self.running:
+            return
+        self.height_map.set_sample(sample.row,sample.column,sample.height)
+        self.table.blockSignals(True)
+        try:
+            self.table.item(sample.row,sample.column).setText(f"{sample.height:.3f}")
+        finally:
+            self.table.blockSignals(False)
+        self.progress.setValue(n)
+        self.update_summary()
+        self.live_status.setText(f"{n}/{total} verified points; last Z={sample.height:.3f} mm")
+        self.refresh_live()
+
+    def finish_scan(self,outcome):
+        self.running=False
+        if outcome.complete:
+            self.height_map=outcome.height_map()
+            self.live_status.setText("Scan complete; safe Z confirmed; G54 unchanged.")
+            from pcb_studio.infrastructure.cnc.grbl_autolevel import repeatability
+            if self.baseline is None or self.baseline_plan!=self.active_plan or self.baseline.g54!=outcome.g54:
+                self.baseline=outcome
+                self.baseline_plan=self.active_plan
+                self.repeat_status.setText("Reference scan stored. Repeat with same fixture, tool and settings.")
+            else:
+                peak,rms,bias=repeatability(self.baseline,outcome)
+                self.repeat_status.setText(f"Vs first scan: maximum difference {peak*1000:.1f} µm; RMS {rms*1000:.1f} µm; mean {bias*1000:.1f} µm")
+        else:
+            self.live_status.setText("Scan incomplete: "+outcome.reason+". No automatic retract or next point. Verify physical position.")
+            self.height_map=HeightMap(outcome.grid)
+        self.update_summary()
+        self.refresh_live()
+
+    def fail_scan(self,message):
+        self.running=False
+        self.baseline=None
+        self.baseline_plan=None
+        self.repeat_status.setText("Repeatability reference invalidated by controller event.")
+        if self.active_plan is not None:
+            self.height_map=HeightMap(self.active_plan.grid)
+        self.live_status.setText(message+" — verify physical stop; no automatic resume.")
+        self.update_summary()
+        self.refresh_live()
+
+    def cancel_scan(self):
+        if self.running and self.monitor.worker is not None:
+            self.monitor.worker.scan_abort.set()
+            self.live_status.setText("Abort requested; physical stop not confirmed.")
+            self.refresh_live()
+
+    def done(self,result):
+        if not self.running:
+            super().done(result)
+
+    def closeEvent(self,event):
+        if self.running:
+            event.ignore()
+        else:
+            super().closeEvent(event)

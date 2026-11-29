@@ -22,6 +22,9 @@ class MonitorWorker(QThread):
     zeroed=Signal(object)
     probed=Signal(object)
     controller_notice=Signal(object)
+    scan_sample=Signal(object)
+    scan_done=Signal(object)
+    scan_rejected=Signal(str)
 
     def __init__(self,device,parent=None,*,factory=monitor.QuerySession):
         super().__init__(parent)
@@ -31,6 +34,7 @@ class MonitorWorker(QThread):
         self.home_abort=Event()
         self.jog_abort=Event()
         self.probe_abort=Event()
+        self.scan_abort=Event()
         self.probe_result=None
 
     def request(self,command):
@@ -86,6 +90,16 @@ class MonitorWorker(QThread):
         self.probe_abort.clear()
         try:
             self.commands.put_nowait(("supervised_probe",plan))
+            return True
+        except Full:
+            return False
+
+    def request_scan(self,plan,g54,start):
+        if self.stop_requested.is_set():
+            return False
+        self.scan_abort.clear()
+        try:
+            self.commands.put_nowait(("autolevel",plan,g54,start))
             return True
         except Full:
             return False
@@ -212,6 +226,32 @@ class MonitorWorker(QThread):
                     if isinstance(result,ProbeResult):
                         self.probe_result=result
                     self.probed.emit(result)
+                elif isinstance(command,tuple) and command[0]=="autolevel":
+                    self.probe_result=None
+                    if envelope is None:
+                        self.scan_rejected.emit("Verified home required")
+                        continue
+                    from pcb_studio.infrastructure.cnc.grbl_autolevel import scan_autolevel
+                    from pcb_studio.infrastructure.cnc.grbl_probe import ProbeAlarm
+                    try:
+                        result=scan_autolevel(session,envelope,command[1],authorized=True,
+                            abort_requested=lambda:self.scan_abort.is_set() or self.stop_requested.is_set(),
+                            progress=lambda s,n,total,r:self.scan_sample.emit((s,n,total,r)),
+                            allow_positioning=True,expected_g54=command[2],expected_start=command[3])
+                    except ProbeAlarm:
+                        envelope=None
+                        self.jog_ready.emit(None)
+                        self.controller_notice.emit((session.notices,session.critical_alarm,False))
+                        continue
+                    except ValueError as exc:
+                        if session.port is None:
+                            raise
+                        # Conservative invalidation for any interrupted scan.
+                        envelope=None
+                        self.jog_ready.emit(None)
+                        self.scan_rejected.emit(str(exc))
+                        continue
+                    self.scan_done.emit(result)
                 elif isinstance(command,tuple) and command[0]=="apply_probe_zero":
                     if envelope is None or self.probe_result is None or command[1] is not self.probe_result:
                         raise ValueError("Fresh session probe result required")
@@ -247,6 +287,8 @@ class GrblMonitorDialog(QDialog):
         self.jogging=False
         self.zero_pending=False
         self.probing=False
+        self.scanning=False
+        self.autolevel_dialog=None
         self.jog_envelope=None
         self.homing_verified=False
         self.last_reading=None
@@ -271,7 +313,7 @@ class GrblMonitorDialog(QDialog):
         outer.addWidget(scroll,3)
         note=QLabel("Physical USB queries only. Opening the port may reset some controllers. "
                     "Stop the machine, switch off spindle and close other senders before connecting. "
-                    "Queries and explicitly supervised Homing / incremental Jog only. Explicit G54 updates, bounded Z probe and manual reset/unlock. No firmware settings writes or G-code streaming.")
+                    "Queries and explicitly supervised Homing / incremental Jog only. Explicit G54 updates, bounded Z probe, supervised Autolevel and manual reset/unlock. No firmware settings writes or G-code streaming.")
         note.setWordWrap(True)
         layout.addWidget(note)
         row=QHBoxLayout()
@@ -414,6 +456,9 @@ class GrblMonitorDialog(QDialog):
         self.probe_gate=QLabel("Probe requires homing and electrical contact test.")
         self.probe_gate.setWordWrap(True)
         layout.addWidget(self.probe_gate)
+        self.autolevel_button=QPushButton("Autolevel — live scan / repeatability")
+        self.autolevel_button.clicked.connect(self.open_autolevel)
+        layout.addWidget(self.autolevel_button)
         self.refresh_inputs()
         self.capacity_label=QLabel("Reported capacities: unknown (send $I)")
         layout.addWidget(self.capacity_label)
@@ -488,6 +533,9 @@ class GrblMonitorDialog(QDialog):
         self.worker.jogged.connect(self.on_jogged)
         self.worker.zeroed.connect(self.on_zeroed)
         self.worker.probed.connect(self.on_probed)
+        self.worker.scan_sample.connect(self.on_scan_sample)
+        self.worker.scan_done.connect(self.on_scan_done)
+        self.worker.scan_rejected.connect(self.on_scan_rejected)
         self.worker.controller_notice.connect(self.on_controller_notice)
         self.worker.finished.connect(self.on_finished)
         self.refresh()
@@ -500,6 +548,10 @@ class GrblMonitorDialog(QDialog):
             self.refresh()
 
     def on_controller_notice(self,data):
+        if self.scanning:
+            self.scanning=False
+            if self.autolevel_dialog is not None:
+                self.autolevel_dialog.fail_scan("Controller event or session failure; map incomplete.")
         self.arm_after_home=False
         self.direct_jog.setChecked(False)
         self.last_probe=None
@@ -850,13 +902,47 @@ class GrblMonitorDialog(QDialog):
                                   f"surface MPos Z={result.surface_z:.3f} mm; surface WPos Z={result.surface_z-result.g54_before[2]:.3f} mm. Returned to start. G54 unchanged.")
         self.refresh()
 
+    def open_autolevel(self):
+        if not self.autolevel_button.isEnabled():
+            return
+        from pcb_studio.presentation.autolevel_dialog import LiveAutolevelDialog
+        dialog=LiveAutolevelDialog(self)
+        self.autolevel_dialog=dialog
+        try:
+            dialog.exec()
+        finally:
+            self.autolevel_dialog=None
+            dialog.deleteLater()
+
+    def on_scan_sample(self,data):
+        if self.scanning and self.autolevel_dialog is not None:
+            sample,n,total,r=data
+            self.show_reading(r)
+            self.autolevel_dialog.record_sample(sample,n,total)
+
+    def on_scan_done(self,outcome):
+        self.scanning=False
+        self.show_reading(outcome.reading)
+        if self.autolevel_dialog is not None:
+            self.autolevel_dialog.finish_scan(outcome)
+        self.refresh()
+
+    def on_scan_rejected(self,message):
+        self.scanning=False
+        self.homing_verified=False
+        self.jog_envelope=None
+        self.home_status.setText("Scan interrupted; new homing required.")
+        if self.autolevel_dialog is not None:
+            self.autolevel_dialog.fail_scan(message)
+        self.refresh()
+
     def send_query(self):
-        if self.online and not self.homing and not self.jogging and not self.zero_pending and not self.probing and self.worker is not None:
+        if self.online and not self.homing and not self.jogging and not self.zero_pending and not self.probing and not self.scanning and self.worker is not None:
             if not self.worker.request(self.command.currentText()):
                 self.console.appendPlainText("Query queue busy")
 
     def disconnect_port(self):
-        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering:
+        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering or self.scanning:
             return
         if self.worker is not None:
             self.online=False
@@ -871,6 +957,10 @@ class GrblMonitorDialog(QDialog):
             self.refresh()
 
     def on_failure(self,message):
+        if self.scanning:
+            self.scanning=False
+            if self.autolevel_dialog is not None:
+                self.autolevel_dialog.fail_scan("Controller event or session failure; map incomplete.")
         self.arm_after_home=False
         self.direct_jog.setChecked(False)
         self.last_probe=None
@@ -899,6 +989,10 @@ class GrblMonitorDialog(QDialog):
         self.refresh()
 
     def on_finished(self):
+        if self.scanning:
+            self.scanning=False
+            if self.autolevel_dialog is not None:
+                self.autolevel_dialog.fail_scan("Controller event or session failure; map incomplete.")
         self.arm_after_home=False
         self.direct_jog.setChecked(False)
         self.last_probe=None
@@ -937,7 +1031,7 @@ class GrblMonitorDialog(QDialog):
 
     def refresh(self,*_):
         idle=self.worker is None
-        motion=self.homing or self.jogging or self.zero_pending or self.probing or self.recovering
+        motion=self.homing or self.jogging or self.zero_pending or self.probing or self.recovering or self.scanning
         self.connect_button.setEnabled(idle and self.consent.isChecked() and self.ports.currentData() is not None)
         self.disconnect_button.setEnabled(not idle and not motion and not self.worker.stop_requested.is_set())
         for widget in (self.ports,self.scan,self.consent):
@@ -973,6 +1067,10 @@ class GrblMonitorDialog(QDialog):
             self.direct_jog.blockSignals(False)
         probe_ready=jog_ready and self.input_diagnostics.completed("P") and self.input_diagnostics.state("P")=="not active"
         self.probe_start.setEnabled(probe_ready)
+        self.autolevel_button.setEnabled(probe_ready and self.probe_method.currentData()=="direct")
+        self.autolevel_button.setToolTip("Select Direct PCB contact and verify the probe input; no manual limit test required.")
+        if self.autolevel_dialog is not None:
+            self.autolevel_dialog.refresh_live()
         self.probe_distance.setEnabled(jog_ready)
         self.probe_method.setEnabled(jog_ready)
         self.probe_thickness.setEnabled(jog_ready and self.probe_method.currentData()=="plate")
@@ -1026,7 +1124,7 @@ class GrblMonitorDialog(QDialog):
         self.use.setEnabled(valid)
 
     def done(self,result):
-        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering:
+        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering or self.scanning:
             self.console.appendPlainText("Motion pending; abort or wait for controller completion before closing.")
             return
         if self.worker is not None:
@@ -1036,7 +1134,7 @@ class GrblMonitorDialog(QDialog):
         super().done(result)
 
     def closeEvent(self,event):
-        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering:
+        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering or self.scanning:
             self.console.appendPlainText("Motion pending; abort or wait for controller completion before closing.")
             event.ignore()
             return
