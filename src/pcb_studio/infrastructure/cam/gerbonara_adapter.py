@@ -137,7 +137,8 @@ def _primitive_geometry(p):
         shape = box(p.x-p.w/2, p.y-p.h/2, p.x+p.w/2, p.y+p.h/2)
         return affinity.rotate(shape, p.rotation, origin=(p.x, p.y), use_radians=True)
     if kind == "ArcPoly" and not any(p.arc_centers):
-        return Polygon(p.outline)
+        from pcb_studio.infrastructure.cam.region_geometry import region_polygon
+        return region_polygon(p.outline)
     raise PCBImportError(f"Unsupported graphic primitive: {kind}")
 
 

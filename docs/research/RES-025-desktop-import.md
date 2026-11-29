@@ -16,3 +16,13 @@ Example: python research/diagnose_gerbers.py --bottom bottom.gbr --outline outli
 Actual failing user exports are not available yet; these are targeted
 compatibility improvements and analytic regression fixtures, not proof of
 compatibility with arbitrary CAD exports.
+
+## Straight Gerber regions with cut-ins
+KiCad copper pours can encode holes using exactly retraced zero-width
+connections. A direct OGC Polygon rejects these rings. The adapter now
+removes only exact opposite directed edges and reconstructs simple rings,
+requiring one exterior, strictly interior opposite-winding nonoverlapping
+holes and agreement with the original signed-area magnitude. Arbitrary
+crossings, repeated directed edges, ambiguous topology and area mismatch
+remain errors. No snapping, buffering or generic make_valid repair.
+Regression uses synthetic geometry only; no user design is committed.

@@ -403,3 +403,36 @@ def test_nonempty_kicad_npth_absolute_mode(tmp_path):
     assert len(layer.drills)==1
     assert layer.drills[0].center==(4.1,-3.5)
     assert layer.drills[0].diameter_mm==pytest.approx(3.2)
+
+
+
+def test_region_cutins_preserve_holes_and_area(tmp_path):
+    # Synthetic, not customer geometry. Two holes connected by exactly
+    # retraced segments; the inner rings wind opposite to the exterior.
+    points=[(0,0),(10,0),(10,10),(0,10),(0,8),(2,8),(2,9),(4,9),
+            (4,7),(2,7),(2,8),(0,8),(0,5),(6,5),(6,6),(8,6),
+            (8,4),(6,4),(6,5),(0,5),(0,0)]
+    cmds="\n".join(f"X{x*1000000}Y{y*1000000}D0{2 if i==0 else 1}*"
+                   for i,(x,y) in enumerate(points))
+    p=gerber(tmp_path,"%ADD10C,0.1*%\nD10*\nG36*\n"+cmds+"\nG37*")
+    layer=GerbonaraImporter().copper(p,"bottom")
+    assert len(layer.polygons)==1
+    shape=Polygon(layer.polygons[0].exterior,layer.polygons[0].holes)
+    assert shape.is_valid and len(shape.interiors)==2
+    assert shape.area==pytest.approx(92)
+
+
+def test_region_cutins_reject_arbitrary_crossings():
+    from pcb_studio.infrastructure.cam.region_geometry import region_polygon
+    with pytest.raises(PCBImportError,match="not an exactly retraced"):
+        region_polygon([(0,0),(10,10),(0,10),(10,0),(0,0)])
+    # A retraced spur is not sufficient to repair a malformed exterior.
+    with pytest.raises(PCBImportError):
+        region_polygon([(0,0),(10,10),(0,10),(1,11),(0,10),(10,0),(0,0)])
+
+
+def test_region_cutins_reject_same_winding():
+    from pcb_studio.infrastructure.cam.region_geometry import region_polygon
+    with pytest.raises(PCBImportError,match="winding"):
+        region_polygon([(0,0),(10,0),(10,10),(0,10),(0,5),(2,5),
+                        (2,4),(4,4),(4,6),(2,6),(2,5),(0,5),(0,0)])
