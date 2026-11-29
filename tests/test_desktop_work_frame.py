@@ -130,3 +130,52 @@ def test_cached_paths_survive_view_changes(window,app):
     assert load(window)
     assert b._copper_paths is not cached[1]
     assert b._cam_paths==()
+
+
+
+def test_double_side_dialog_preview_and_validation(app):
+    from pcb_studio.presentation.double_side_dialog import DoubleSideDialog
+    dialog=DoubleSideDialog((10.,10.,90.,50.))
+    assert dialog.stock_bounds==(0.,0.,100.,60.)
+    assert dialog.plan.pin_centers_work==((50.,5.),(50.,55.))
+    dialog.show()
+    app.processEvents()
+    assert not dialog.preview.grab().isNull()
+    dialog.side.setCurrentIndex(1)
+    assert dialog.preview.side=="bottom"
+    assert dialog.plan.bottom.to_work((30.,25.))==(70.,25.)
+    dialog.axis.setCurrentIndex(1)
+    assert dialog.plan.pin_centers_work==((5.,30.),(95.,30.))
+    dialog.margins[0].setValue(1.)
+    assert dialog.plan is None and dialog.preview.plan is None
+    assert "Insufficient" in dialog.summary.text()
+    dialog.margins[0].setValue(10.)
+    assert dialog.plan is not None
+    dialog.close()
+
+
+def test_double_side_dialog_entry_is_read_only(window,tmp_path,monkeypatch):
+    from pcb_studio.presentation import window as module
+    from test_desktop_import import ROOT
+    assert load(window)
+    assert not window.double_side_setup.isEnabled()
+    top=tmp_path/"top.gbr"
+    top.write_bytes((ROOT/"bottom.gbr").read_bytes())
+    assert load(window,top=str(top))
+    assert window.double_side_setup.isEnabled()
+    frame=window.work_frame
+    project=window.project
+    hidden=set(window.board.hidden_layers)
+    seen=[]
+    class Stub:
+        def __init__(self,bounds,parent,*,stock_bounds):
+            seen.append((bounds,stock_bounds))
+        def exec(self):
+            return 0
+    monkeypatch.setattr(module,"DoubleSideDialog",Stub)
+    window.double_side_setup.click()
+    assert seen==[(window.outline_bounds(),None)]
+    assert window.work_frame==frame and window.project is project
+    assert window.board.hidden_layers==hidden and window.cam_geometry is None
+    assert load(window,top=str(top),outline="")
+    assert not window.double_side_setup.isEnabled()
