@@ -27,6 +27,16 @@ class ProbeResult:
     thickness_mm: float
     g54_before: tuple[float,float,float]
 
+@dataclass(frozen=True)
+class NoContact:
+    reading: object
+    endpoint: tuple[float,float,float]
+
+
+class ProbeAlarm(ValueError):
+    """Explicit controller alarm during probe descent; not transport failure."""
+
+
 def plan_probe(envelope,start,distance,thickness):
     if type(distance) not in (int,float) or distance not in DISTANCES:
         raise ValueError("Select a probe travel of 0.1, 0.5 or 1 mm")
@@ -35,13 +45,19 @@ def plan_probe(envelope,start,distance,thickness):
     p=preview_jog(envelope,start,"Z",-distance,FEED,margin_mm=MARGIN)
     return ProbePlan(p.start,p.target,thickness)
 
-def parse_contact(line):
+def parse_probe_report(line):
     match=re.fullmatch(r"\[PRB:([^:]+):([01])\]",line)
-    if match is None or match[2]!="1":
-        raise ValueError("Probe contact not successful")
+    if match is None:
+        raise ValueError("Invalid probe report")
     values=tuple(float(v) for v in match[1].split(","))
     if len(values)!=3 or not all(isfinite(v) and abs(v)<=1e6 for v in values):
         raise ValueError("Invalid probe position")
+    return values,match[2]=="1"
+
+def parse_contact(line):
+    values,success=parse_probe_report(line)
+    if not success:
+        raise ValueError("Probe contact not successful")
     return values
 
 def supervised_probe(session,envelope,plan,*,authorized,abort_requested):
@@ -72,6 +88,7 @@ def supervised_probe(session,envelope,plan,*,authorized,abort_requested):
         if port.write(command)!=len(command):
             raise IOError("Incomplete probe cycle write")
     total=0
+    descending=True
     def read(deadline):
         nonlocal total
         while session.clock()<deadline:
@@ -84,6 +101,8 @@ def supervised_probe(session,envelope,plan,*,authorized,abort_requested):
             if total>g.MAX_RESPONSE:
                 raise ValueError("Excessive probe response")
             session.log("RX: "+line)
+            if descending and line in ("ALARM:4","ALARM:5"):
+                raise ProbeAlarm(line)
             if line.startswith(("ALARM:","error:","Grbl ")):
                 raise ValueError("Probe interrupted: "+line)
             return line
@@ -102,17 +121,36 @@ def supervised_probe(session,envelope,plan,*,authorized,abort_requested):
         return rr
     try:
         # Absolute work-coordinate target; old G54 is verified, G92/TLO are zero.
-        send(f"G38.2 G90 G21 Z{checked.target[2]-old[2]:.3f} F{FEED:g}\n".encode())
+        send(f"G38.3 G90 G21 Z{checked.target[2]-old[2]:.3f} F{FEED:g}\n".encode())
         deadline=session.clock()+12.
         contact=None
+        success=False
         while True:
             line=read(deadline)
             if line.startswith("[PRB:") and contact is None:
-                contact=parse_contact(line)
+                contact,success=parse_probe_report(line)
             elif line=="ok" and contact is not None:
                 break
             else:
                 raise ValueError("Missing or unexpected probe contact response: "+line)
+        descending=False
+        if not success:
+            # G38.3 reached the bounded endpoint without electrical contact.
+            # Do not retry, retract, or alter G54. Confirm fresh position and readback.
+            rr=poll_segment(checked.target[2],checked.start[2],allow_run=False,allow_probe=False)
+            if not stopped(rr,session.capacities) or not close_enough(rr.status.mpos,checked.target):
+                raise ValueError("No-contact endpoint not confirmed")
+            actual,rows=offsets(session.query("$#"))
+            if actual!=old or {k:v for k,v in rows.items() if k!="PRB"}!={k:v for k,v in old_rows.items() if k!="PRB"}:
+                raise ValueError("Offsets changed during unsuccessful probe")
+            reported,flag=parse_probe_report("[PRB:"+rows.get("PRB","")+"]")
+            if flag or not close_enough(reported,contact,.002):
+                raise ValueError("No-contact report readback mismatch")
+            final=session.poll(log=True)
+            if not stopped(final,session.capacities) or not close_enough(final.status.mpos,checked.target):
+                raise ValueError("No-contact final position not confirmed")
+            session.log("No contact within selected travel; G54 unchanged; operator reposition required.")
+            return NoContact(final,final.status.mpos)
         if not within(contact,checked.target[2],checked.start[2]):
             raise ValueError("Probe contact outside requested segment")
         surface=contact[2]-checked.thickness_mm
@@ -149,6 +187,11 @@ def supervised_probe(session,envelope,plan,*,authorized,abort_requested):
         if not stopped(final,session.capacities) or not close_enough(final.status.mpos,checked.start):
             raise ValueError("Final stopped position not confirmed")
         return ProbeResult(final,contact,surface,checked.thickness_mm,old)
+    except ProbeAlarm as exc:
+        # Explicit firmware alarm, not a lost USB transport. Invalidate reference.
+        session._notice(str(exc))
+        session.log("Probe alarm; no automatic reset, retry, retract or offset write.")
+        raise
     except Exception:
         # Never attempt a blind retract after a failure. USB abort is best effort.
         try:

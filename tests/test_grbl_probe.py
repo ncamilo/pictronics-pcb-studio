@@ -11,7 +11,7 @@ IDLE=b"<Idle|MPos:-377,-377,-10|Bf:35,254|FS:0,0>\n"
 TOUCH=b"<Idle|MPos:-377,-377,-10.5|Bf:35,254|FS:0,0|Pn:P>\n"
 RUN=b"<Run|MPos:-377,-377,-10.25|Bf:34,254|FS:30,0>\n"
 PRB=b"[PRB:-377,-377,-10.5:1]\n"
-CMD=b"G38.2 G90 G21 Z-1.000 F10\n"
+CMD=b"G38.3 G90 G21 Z-1.000 F10\n"
 BACK=b"G53 G90 G21 G1 Z-10.000 F30\n"
 
 def report(prb=b"[PRB:0,0,0:0]\n"):
@@ -57,7 +57,7 @@ def test_active_input_blocks_probe():
     assert CMD not in p.sent
     s.close()
 
-@pytest.mark.parametrize("reply",[b"ALARM:5\n",b"ok\n",b"[PRB:0,0,0:0]\nok\n",b""])
+@pytest.mark.parametrize("reply",[b"ok\n",b""])
 def test_no_contact_never_retracts_or_writes_offsets(reply):
     p,s,e,v=setup(reply=reply)
     p.replies.append((b"\x18",b""))
@@ -102,3 +102,26 @@ def test_probe_still_active_after_retract_fails():
     with pytest.raises(ValueError,match="released probe"):
         supervised_probe(s,e,v,authorized=True,abort_requested=lambda:False)
     assert p.closed and BACK in p.sent
+
+
+@pytest.mark.parametrize("alarm",[b"ALARM:4\n",b"ALARM:5\n"])
+def test_probe_alarm_keeps_port_open_without_reset(alarm):
+    from pcb_studio.infrastructure.cnc.grbl_probe import ProbeAlarm
+    p,s,e,v=setup(reply=alarm)
+    with pytest.raises(ProbeAlarm):
+        supervised_probe(s,e,v,authorized=True,abort_requested=lambda:False)
+    assert not p.closed and s.settings is None and s.latest is None
+    assert s.notices==(alarm.decode().strip(),)
+    assert p.sent[-1]==CMD and BACK not in p.sent and b"\x18" not in p.sent
+    s.close()
+
+def test_g383_no_contact_endpoint_is_not_success():
+    from pcb_studio.infrastructure.cnc.grbl_probe import NoContact
+    prb=b"[PRB:-377,-377,-11:0]\n"
+    end=IDLE.replace(b"-10|",b"-11|")
+    p,s,e,v=setup(reply=prb+b"ok\n")
+    p.replies.extend([(b"?",end),(b"?",end),(b"$#\n",report(prb)),(b"?",end),(b"?",end)])
+    result=supervised_probe(s,e,v,authorized=True,abort_requested=lambda:False)
+    assert isinstance(result,NoContact) and result.endpoint==(-377.,-377.,-11.)
+    assert not p.closed and BACK not in p.sent and b"\x18" not in p.sent
+    s.close()

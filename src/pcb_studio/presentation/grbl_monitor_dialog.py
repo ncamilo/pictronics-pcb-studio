@@ -100,11 +100,11 @@ class MonitorWorker(QThread):
             reading=session.open()
             if self.stop_requested.is_set():
                 return
-            self.connected.emit()
             if session.notices or reading is None or session.critical_alarm:
                 self.controller_notice.emit((session.notices,session.critical_alarm,reading is not None))
             if reading is not None:
                 self.reading.emit(reading)
+            self.connected.emit()
             def observe():
                 nonlocal envelope
                 r=session.observe()
@@ -168,9 +168,16 @@ class MonitorWorker(QThread):
                 elif isinstance(command,tuple) and command[0]=="supervised_probe":
                     if envelope is None:
                         raise ValueError("Probe requires verified home in this connection")
-                    from pcb_studio.infrastructure.cnc.grbl_probe import supervised_probe
-                    self.probed.emit(supervised_probe(session,envelope,command[1],authorized=True,
-                        abort_requested=lambda:self.probe_abort.is_set() or self.stop_requested.is_set()))
+                    from pcb_studio.infrastructure.cnc.grbl_probe import supervised_probe,ProbeAlarm
+                    try:
+                        result=supervised_probe(session,envelope,command[1],authorized=True,
+                            abort_requested=lambda:self.probe_abort.is_set() or self.stop_requested.is_set())
+                    except ProbeAlarm:
+                        envelope=None
+                        self.jog_ready.emit(None)
+                        self.controller_notice.emit((session.notices,session.critical_alarm,False))
+                        continue
+                    self.probed.emit(result)
                 else:
                     session.query(command)
                     if session.latest.status.state!="Idle":
@@ -326,6 +333,7 @@ class GrblMonitorDialog(QDialog):
         self.probe_distance=QComboBox()
         for distance in (.1,.5,1.):
             self.probe_distance.addItem(f"{distance:g} mm",distance)
+        self.probe_distance.setCurrentIndex(2)
         self.probe_thickness=QDoubleSpinBox()
         self.probe_thickness.setRange(0,25)
         self.probe_thickness.setDecimals(3)
@@ -341,6 +349,9 @@ class GrblMonitorDialog(QDialog):
         self.probe_status=QLabel("Probe locked until P input is observed and released in this session.")
         self.probe_status.setWordWrap(True)
         layout.addWidget(self.probe_status)
+        self.probe_gate=QLabel("Probe requires homing and electrical contact test.")
+        self.probe_gate.setWordWrap(True)
+        layout.addWidget(self.probe_gate)
         self.refresh_inputs()
         self.capacity_label=QLabel("Reported capacities: unknown (send $I)")
         layout.addWidget(self.capacity_label)
@@ -417,7 +428,7 @@ class GrblMonitorDialog(QDialog):
     def on_connected(self):
         if self.worker is not None and not self.worker.stop_requested.is_set():
             self.online=True
-            self.state.setText("Connected — supervised motion only")
+            self.state.setText("USB open — critical alarm" if self.critical_alarm else "Connected — supervised motion only")
             self.refresh()
 
     def on_controller_notice(self,data):
@@ -440,6 +451,10 @@ class GrblMonitorDialog(QDialog):
         self.home_status.setText("Reference invalidated by controller event.")
         self.zero_status.setText("Stored G54 not verified in current controller state.")
         self.probe_status.setText("No current probe verification.")
+        if "ALARM:4" in notices:
+            self.probe_status.setText("ALARM:4 — probe initial state incorrect. Verify wiring and release input; no automatic reset.")
+        elif "ALARM:5" in notices:
+            self.probe_status.setText("ALARM:5 — no contact within travel. No automatic reset; reference invalidated.")
         self.telemetry.setText("Waiting for current controller status")
         if notices:
             self.recovery_status.setText("Controller event: "+" | ".join(notices))
@@ -502,7 +517,11 @@ class GrblMonitorDialog(QDialog):
         self.telemetry.setText(f"State: {s.state} | Planner free: {val(r.planner_free)} | RX free: {val(r.rx_free)} | "
                                f"Feed: {val(r.feed)} | RPM: {val(r.rpm)} | Pins: {val(r.pins)}")
         self.raw.setText(s.raw)
+        previous=self.input_diagnostics.state("P")
         self.input_diagnostics.update(r)
+        current=self.input_diagnostics.state("P")
+        if current!=previous and current in ("active","not active"):
+            self.console.appendPlainText("Probe input: "+current+" | "+s.raw)
         self.refresh_inputs()
         self.refresh()
 
@@ -638,7 +657,7 @@ class GrblMonitorDialog(QDialog):
             return
         answer=QMessageBox.warning(self,"Confirm physical Z probe",
             f"Z will descend at 10 mm/min, at most {plan.start[2]-plan.target[2]:.3f} mm, "
-            f"then return to start only after verified contact. Plate thickness {plan.thickness_mm:.3f} mm. "
+            f"then return to start only after verified contact; otherwise stop at the endpoint. Plate thickness {plan.thickness_mm:.3f} mm. "
             "Confirm actual tool-to-plate clearance, plate secured, measured thickness, spindle physically "
             "off, no hands in motion area and emergency stop accessible. No G54 write. Proceed?",
             QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
@@ -660,6 +679,11 @@ class GrblMonitorDialog(QDialog):
     def on_probed(self,result):
         self.probing=False
         self.show_reading(result.reading)
+        from pcb_studio.infrastructure.cnc.grbl_probe import NoContact
+        if isinstance(result,NoContact):
+            self.probe_status.setText(f"No contact within selected travel. Z stopped at {result.endpoint[2]:.3f} mm. "
+                                      "No retract or G54 write. Check clearance and wiring before repositioning.")
+            return
         self.probe_status.setText(f"Last measurement: contact MPos Z={result.contact[2]:.3f} mm; plate {result.thickness_mm:.3f} mm; "
                                   f"surface MPos Z={result.surface_z:.3f} mm. Returned to start. G54 unchanged.")
 
@@ -767,8 +791,24 @@ class GrblMonitorDialog(QDialog):
         self.jog_step.setEnabled(jog_ready)
         probe_ready=jog_ready and self.input_diagnostics.completed("P") and self.input_diagnostics.state("P")=="not active"
         self.probe_start.setEnabled(probe_ready)
-        self.probe_distance.setEnabled(probe_ready)
-        self.probe_thickness.setEnabled(probe_ready)
+        self.probe_distance.setEnabled(jog_ready)
+        self.probe_thickness.setEnabled(jog_ready)
+        if not self.online:
+            hint="Connect to controller."
+        elif motion:
+            hint="Operation pending."
+        elif not self.homing_verified:
+            hint="Perform homing with the probe removed."
+        elif not jog_ready:
+            hint="Requires Idle, released inputs and empty buffers."
+        elif not self.input_diagnostics.completed("P"):
+            hint="With spindle isolated and machine stopped, close probe circuit for 2–3 seconds, then release. Look for Pn:P."
+        elif not probe_ready:
+            hint="Release probe input."
+        else:
+            hint="Ready: check actual gap is smaller than max travel; no contact will stop at the selected endpoint."
+        self.probe_gate.setText(hint)
+        self.probe_start.setToolTip(hint)
         self.probe_cancel.setEnabled(self.probing and self.worker is not None and not self.worker.probe_abort.is_set())
         for button in self.zero_buttons.values():
             button.setEnabled(jog_ready)
