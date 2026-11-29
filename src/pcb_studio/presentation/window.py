@@ -136,6 +136,10 @@ class StudioWindow(QWidget):
         right.addWidget(disconnect)
         self.grbl_center=QPushButton("GRBL Control Center (virtual)")
         self.grbl_center.clicked.connect(self.open_grbl_center)
+        self.machine_profile_snapshot=None
+        self.machine_profile_button=QPushButton("Machine Profile / Limits")
+        self.machine_profile_button.clicked.connect(self.open_machine_profile)
+        right.addWidget(self.machine_profile_button)
         right.addWidget(self.grbl_center)
         split.addWidget(panel)
         split.setSizes([205,680,235])
@@ -835,6 +839,14 @@ class StudioWindow(QWidget):
             self.start_task("CAM JSON export",task,
                 lambda _:self.message.setText("CAM JSON exported | Not G-code or a machine program"))
 
+    def open_machine_profile(self):
+        if self.busy:
+            return
+        from pcb_studio.presentation.machine_profile_dialog import MachineProfileDialog
+        dialog=MachineProfileDialog(self.double_simulation,self,snapshot=self.machine_profile_snapshot)
+        if dialog.exec()==QDialog.DialogCode.Accepted:
+            self.machine_profile_snapshot=dialog.snapshot()
+
     def open_grbl_center(self):
         if self.busy:
             return
@@ -1080,6 +1092,7 @@ class StudioWindow(QWidget):
 
     def refresh(self,*_):
         self.grbl_center.setEnabled(not self.busy)
+        self.machine_profile_button.setEnabled(not self.busy)
         for button in (self.load,self.import_button,self.open_project_button,self.cache_manager):
             button.setEnabled(not self.busy)
         self.save_project_button.setEnabled(not self.busy and bool(self.project_sources))

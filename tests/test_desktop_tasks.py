@@ -299,3 +299,34 @@ def test_double_nc_export_worker(window,tmp_path):
     assert window.work_frame==frame and window.cam_job is None and window.nc_settings is None
     assert window.export_double_nc.isEnabled()
     assert not window.save_nc.isEnabled()
+
+
+def test_machine_profile_dialog_explicit_offsets(window,app):
+    from pcb_studio.presentation.machine_profile_dialog import MachineProfileDialog
+    from test_machine_profile import snapshot
+    from types import SimpleNamespace
+    sim=SimpleNamespace(stages=(SimpleNamespace(phase="top_isolation",file="top",bounds=(0.,0.,-1.,30.,20.,3.)),
+                                SimpleNamespace(phase="bottom_isolation",file="bottom",bounds=(0.,0.,-1.,30.,20.,3.))))
+    dialog=MachineProfileDialog(sim,window)
+    assert not dialog.check.isEnabled()
+    dialog.settings.setPlainText(snapshot())
+    dialog.inspect()
+    assert dialog.profile is not None and not dialog.check.isEnabled()
+    for fields,values in zip(dialog.coordinates,((-400,-390,-60),(-100,-100,-20),(-100,-100,-2))):
+        for field,value in zip(fields,values):
+            field.setValue(value)
+    dialog.confirm.setChecked(True)
+    assert dialog.check.isEnabled()
+    dialog.check.click()
+    assert [r.within_envelope for r in dialog.reports]==[True,False]
+    assert "OUTSIDE NOMINAL ENVELOPE" in dialog.result.toPlainText()
+    dialog.coordinates[2][2].setValue(-20)
+    assert not dialog.check.isEnabled() and not dialog.reports
+    dialog.confirm.setChecked(True)
+    dialog.check.click()
+    assert all(r.within_envelope for r in dialog.reports)
+    dialog.show()
+    app.processEvents()
+    assert not dialog.grab().isNull()
+    dialog.close()
+    assert window.machine_profile_button.isEnabled()
