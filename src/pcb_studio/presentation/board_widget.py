@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QWidget
 from pcb_studio.domain.work_frame import WorkFrame, reference_points, snap_reference
 from pcb_studio.domain.pcb import outline_boards
 from pcb_studio.presentation.viewport import Viewport, grid_values, measure
+from pcb_studio.presentation.raster_strokes import draw_isolation
 from pcb_studio.presentation.render_buffers import (PathBuffer,LOD_TOLERANCES,
     MIN_STAGE_VERTICES,MAX_STAGE_VERTICES,choose_tolerance,path_bounds,visible_indices)
 
@@ -22,6 +23,7 @@ class BoardWidget(QWidget):
         self._cam_culling=()
         self.last_render_stats=[]
         self.profile_paint=False
+        self.isolation_raster_mode='path'
         self.last_paint_profile={}
         self._cam_buffers=()
         self._cam_lods=()
@@ -466,7 +468,10 @@ class BoardWidget(QWidget):
                 mark(prefix+"_selection")
                 mapped=transform.map(cached)
                 mark(prefix+"_map")
-                p.drawPath(mapped)
+                if stage['operation']=='isolation' and self.isolation_raster_mode!='path':
+                    draw_isolation(p,mapped,self.isolation_raster_mode)
+                else:
+                    p.drawPath(mapped)
                 for xy in markers:
                     p.drawEllipse(point(xy),4,4)
                 mark(prefix+"_draw")

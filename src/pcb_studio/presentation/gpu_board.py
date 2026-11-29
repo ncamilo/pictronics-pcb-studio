@@ -7,7 +7,7 @@ from zipfile import ZipFile
 import argparse
 import json
 import numpy as np
-from shapely import constrained_delaunay_triangles
+from shapely import constrained_delaunay_triangles,get_coordinates
 from shapely.geometry import Polygon, Point, LineString
 from pcb_studio.domain.pcb import outline_boards
 from pcb_studio.presentation.render_buffers import PathBuffer
@@ -25,6 +25,7 @@ STYLES={
     "tabs":("line","#ff668c"),
 }
 MAX_BATCHES=4096
+MAX_MESH_INDICES=6_000_000
 
 
 @dataclass(frozen=True)
@@ -49,38 +50,58 @@ def _line_batch(style,paths):
 
 
 def _mesh_batch(style,polygons):
-    chunks=[]
+    positions=[]
+    faces=[]
     count=0
+    index_count=0
     for p in polygons:
         if p.is_empty or not p.is_valid or p.geom_type!="Polygon":
             raise ValueError("Invalid polygon for GPU preview; use QPainter")
-        # Constrained triangulation preserves exterior and hole boundaries.
+        # Deduplicate exact float64 vertices within each polygon. Do not
+        # merge separate polygons, change triangle order, round or simplify.
         triangles=constrained_delaunay_triangles(p)
-        for triangle in triangles.geoms:
-            xy=np.asarray(triangle.exterior.coords,dtype=np.float64)[:3]
-            count+=3
-            if count>MAX_VERTICES:
-                raise ValueError("GPU scene vertex budget exceeded")
-            chunks.append(xy)
-    if not chunks:
+        n=len(triangles.geoms)
+        if not n:
+            raise ValueError("Empty constrained triangulation")
+        index_count+=3*n
+        if index_count>MAX_MESH_INDICES:
+            raise ValueError(f"GPU mesh index budget exceeded: {style}")
+        raw=get_coordinates(triangles)
+        if raw.shape!=(4*n,2):
+            raise ValueError("Unexpected constrained triangulation coordinates")
+        corners=raw.reshape(n,4,2)[:,:3].reshape(-1,2)
+        unique,inverse=np.unique(corners,axis=0,return_inverse=True)
+        if count+len(unique)>MAX_VERTICES:
+            raise ValueError(f"GPU mesh vertex budget exceeded: {style}")
+        positions.append(unique)
+        faces.append((inverse.reshape(-1,3)+count).astype(np.uint32))
+        count+=len(unique)
+    if not positions:
         return None
-    pos=np.concatenate(chunks,axis=0)
-    return Batch(style,pos,np.arange(len(pos),dtype=np.uint32).reshape(-1,3))
+    return Batch(style,np.concatenate(positions,axis=0),np.concatenate(faces,axis=0))
 
 
 def prepare_board(project,cam,frame,hidden=(),*,diagnostic=None):
     hidden=set(hidden)
     batches=[]
     count=0
+    mesh_indices=0
+    buffer_bytes=0
     def phase(name,**metrics):
         if diagnostic is not None:
             diagnostic(name,**metrics)
     def add(batch):
-        nonlocal count
+        nonlocal count,mesh_indices,buffer_bytes
         if batch is not None:
             count+=len(batch.pos)
+            if STYLES[batch.style][0]=="mesh":
+                mesh_indices+=int(batch.indices.size)
+            buffer_bytes+=len(batch.pos)*8+batch.indices.nbytes
             phase("gpu_batch",style=batch.style,vertices=len(batch.pos),indices=int(batch.indices.size),
-                  accumulated_vertices=count,vertex_limit=MAX_VERTICES)
+                  accumulated_vertices=count,vertex_limit=MAX_VERTICES,
+                  accumulated_buffer_bytes=buffer_bytes,mesh_indices=mesh_indices)
+            if mesh_indices>MAX_MESH_INDICES or buffer_bytes>MAX_SNAPSHOT_BYTES:
+                raise ValueError(f"GPU scene index/byte budget exceeded: {batch.style}")
             if count>MAX_VERTICES or len(batches)>=MAX_BATCHES:
                 raise ValueError(f"GPU scene vertex/batch budget exceeded: {batch.style}, {count} vertices / {MAX_VERTICES}")
             batches.append(batch)
@@ -172,12 +193,17 @@ def read_board(path):
             raise ValueError("Invalid GPU scene arrays")
         batches=[]
         total=0
+        mesh_indices=0
         for i,style in enumerate(styles):
             if style not in STYLES:
                 raise ValueError("Unknown GPU scene style")
             pos,indices=data[f"p{i}"],data[f"i{i}"]
             total+=len(pos)
             kind=STYLES[style][0]
+            if kind=="mesh":
+                mesh_indices+=indices.size
+                if mesh_indices>MAX_MESH_INDICES:
+                    raise ValueError("GPU scene mesh index budget exceeded")
             width={"mesh":3,"line":2,"marker":0}[kind]
             if (pos.dtype!=np.float32 or pos.ndim!=2 or pos.shape[1]!=2 or
                     not 1<=len(pos) or total>MAX_VERTICES or not np.isfinite(pos).all() or

@@ -163,6 +163,18 @@ def geometry_identity(project,cam,frame):
                 isolation_vertices=sum(s["vertices"] for s in stages if s["operation"]=="isolation"))
 
 
+def image_metrics(reference,image):
+    import numpy as np
+    from PySide6.QtGui import QImage
+    def rgb(pixmap):
+        q=pixmap.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+        return np.frombuffer(q.constBits(),dtype=np.uint8).reshape(q.height(),q.bytesPerLine())[:,:q.width()*4].reshape(q.height(),q.width(),4)[:,:,:3].copy()
+    a,b=rgb(reference),rgb(image)
+    delta=np.abs(a.astype(np.int16)-b.astype(np.int16))
+    return dict(changed_pixel_fraction=float(np.mean(np.any(delta>0,axis=2))),
+                mean_channel_difference=float(delta.mean()))
+
+
 def run_engine(args,mem):
     phase('dependencies')
     from PySide6.QtWidgets import QApplication,QStackedWidget
@@ -245,6 +257,7 @@ def run_engine(args,mem):
             timings=[]
             captures=[]
             paint_profiles=[]
+            reference=None
             for i in range(args.frames):
                 tick=perf_counter()
                 cx=center[0]+2*i/scale
@@ -274,6 +287,8 @@ def run_engine(args,mem):
                 mem.rss()
                 if gpu is None:
                     paint_profiles.append(dict(board.last_paint_profile))
+                    if args.raster_compare and i==0:
+                        reference=image
             stats=board.last_render_stats if gpu is None else [c.stats for c in gpu.controllers]
             results.append(dict(zoom=zoom,frames=args.frames,first_seconds=timings[0],
                   median_seconds=median(timings),max_seconds=max(timings),
@@ -281,6 +296,35 @@ def run_engine(args,mem):
                   logical_pixels_per_mm=scale,render_stats=stats,
                   paint_profile_seconds={k:median([p.get(k,0.) for p in paint_profiles])
                                          for k in sorted({k for p in paint_profiles for k in p})}))
+            if gpu is None and args.raster_compare:
+                from pcb_studio.presentation.raster_strokes import RASTER_MODES
+                variants=[dict(mode="path",median_seconds=median(timings),
+                    isolation_draw_seconds=median([sum(v for k,v in p.items()
+                        if k.endswith("_isolation_draw")) for p in paint_profiles]),
+                    changed_pixel_fraction=0.,mean_channel_difference=0.)]
+                try:
+                    for method in RASTER_MODES[1:]:
+                        phase('raster_compare',zoom=zoom,mode=method)
+                        board.isolation_raster_mode=method
+                        times=[]
+                        strokes=[]
+                        quality={}
+                        for i in range(args.frames):
+                            tick=perf_counter()
+                            cx=center[0]+2*i/scale
+                            cy=center[1]-i/scale
+                            board.viewport.pan=((fit_center[0]-cx)*scale,(cy-fit_center[1])*scale)
+                            image=board.grab()
+                            times.append(perf_counter()-tick)
+                            strokes.append(sum(v for k,v in board.last_paint_profile.items()
+                                               if k.endswith("_isolation_draw")))
+                            if i==0:
+                                quality=image_metrics(reference,image)
+                        variants.append(dict(mode=method,median_seconds=median(times),
+                                             isolation_draw_seconds=median(strokes),**quality))
+                finally:
+                    board.isolation_raster_mode="path"
+                results[-1]["raster_comparison"]=variants
         checkpoints["after_captures"]=mem.rss()
         return dict(status="ok",engine=args.engine,system=system_info()|{
                     "cpu_model":cpu_model(),"python":platform.python_version(),"qt":qVersion(),
@@ -356,6 +400,8 @@ def run_parent(args):
                 cmd.extend(("--mode",args.mode))
             if args.headless:
                 cmd.append("--headless")
+            if args.raster_compare and engine=="cpu":
+                cmd.append("--raster-compare")
             print(f"Measuring {engine.upper()} in a separate process...",flush=True)
             log=Path(tmp)/(engine+".log")
             try:
@@ -398,6 +444,7 @@ def main():
     p.add_argument("--vertices",type=int,default=1_000_000)
     p.add_argument("--frames",type=int,default=5)
     p.add_argument("--headless",action="store_true")
+    p.add_argument("--raster-compare",action="store_true",help="Compare six alternate CPU isolation stroke methods")
     p.add_argument("--output",default="benchmark-graphics.json")
     p.add_argument("--timeout",type=int,default=900,help="Maximum seconds per process")
     p.add_argument("--require-all",action="store_true")

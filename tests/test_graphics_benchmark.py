@@ -31,7 +31,7 @@ def test_geometry_fingerprint_and_comparison():
 def test_isolated_cpu_report(tmp_path):
     out=tmp_path/"report.json"
     subprocess.run([sys.executable,str(ROOT/"research/benchmark_graphics.py"),"--engine","cpu",
-                    "--headless","--vertices","1200","--frames","2","--output",str(out)],
+                    "--headless","--vertices","1200","--frames","2","--raster-compare","--output",str(out)],
                    check=True,timeout=60)
     r=json.loads(out.read_text())
     cpu=r["engines"]["cpu"]
@@ -44,6 +44,8 @@ def test_isolated_cpu_report(tmp_path):
         profile=v["paint_profile_seconds"]
         assert profile["total"]>0 and profile["copper_0_fill"]>=0
         assert "cam_0_isolation_draw" in profile and "cam_0_isolation_selection" in profile
+        assert len(v["raster_comparison"])==7
+        assert all(m["median_seconds"]>0 and 0<=m["changed_pixel_fraction"]<=1 for m in v["raster_comparison"])
     assert cpu["geometry_counts"]["boards"]==12
     assert cpu["system"]["cpu_model"]
 
@@ -95,3 +97,28 @@ def test_diagnostic_tail_preserves_traceback_and_last_phase(tmp_path):
     assert "ValueError: invalid polygon" in diag["log_tail"]
     assert not diag["log_truncated"]
     assert diagnostic_tail(log,10)["log_truncated"]
+
+
+@pytest.mark.parametrize("mode",["path","path_noaa","thin_aa","thin_noaa","polyline","polyline_thin","lines_thin"])
+def test_stroke_modes_keep_open_subpaths_independent(mode):
+    from PySide6.QtGui import QImage,QPainter,QPainterPath,QPen,QColor
+    from pcb_studio.presentation.raster_strokes import draw_isolation
+    image=QImage(80,80,QImage.Format.Format_RGB32)
+    image.fill(QColor("black"))
+    path=QPainterPath()
+    path.moveTo(10,10)
+    path.lineTo(30,10)
+    path.lineTo(30,30)
+    path.moveTo(50,50)
+    path.lineTo(70,50)
+    painter=QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(QColor("white"),1.6))
+    draw_isolation(painter,path,mode)
+    assert painter.pen().widthF()==1.6
+    assert painter.testRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.end()
+    assert image.pixelColor(20,10).red()>0
+    assert image.pixelColor(60,50).red()>0
+    assert image.pixelColor(20,20).red()==0 # no closure of first open path
+    assert image.pixelColor(40,40).red()==0 # no bridge between subpaths

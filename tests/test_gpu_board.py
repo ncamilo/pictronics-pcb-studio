@@ -69,3 +69,31 @@ def test_prepare_board_diagnostics_identify_batches():
     assert any(name=="gpu_batch" and kw["style"]=="isolation" for name,kw in events)
     assert events[-1][0]=="gpu_geometry_ready"
     assert events[-1][1]["vertices"]>0
+
+
+def test_indexed_mesh_preserves_triangles_and_reuses_vertices():
+    from shapely import constrained_delaunay_triangles
+    from pcb_studio.presentation.gpu_board import _mesh_batch
+    polygon=Polygon(OUTER,(HOLE,))
+    batch=_mesh_batch("bottom",[polygon])
+    original=np.asarray([list(t.exterior.coords)[:3] for t in constrained_delaunay_triangles(polygon).geoms])
+    assert np.array_equal(batch.pos[batch.indices],original)
+    assert len(batch.pos)==8
+    assert batch.indices.size==24
+    assert batch.indices.dtype==np.uint32
+
+
+def test_dense_drill_scene_fits_unchanged_vertex_limit(monkeypatch):
+    from dataclasses import replace
+    from pcb_studio.presentation import gpu_board
+    project,cam=fixture()
+    # Equivalent to the real panel's 504 circular source holes. The old
+    # expanded triangles alone required 384048 vertices.
+    drills=tuple(Drill((float(i%24)*2,float(i//24)*2),1.) for i in range(504))
+    project=replace(project,drills=(DrillLayer("dense",drills,()),))
+    monkeypatch.setattr(gpu_board,"MAX_VERTICES",300000)
+    batches,_,_=prepare_board(project,cam,WorkFrame())
+    hole=next(b for b in batches if b.style=="hole")
+    assert len(hole.pos)==504*256
+    assert hole.indices.size==504*254*3
+    assert sum(len(b.pos) for b in batches)<300000

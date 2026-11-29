@@ -147,3 +147,18 @@ or timeout, including Python traceback and last recorded phase (if any).
 Review logs for local paths and geometry diagnostics before sharing. CPU
 model is recorded separately. No new LOD, culling, geometry repair, or
 vertex-budget change is made by this diagnostic revision.
+
+## Indexed meshes and raster stroke research
+The real 555 profiler showed the two-million-vertex limit was exceeded before
+OpenGL context creation (2042334 vertices), and QPainter isolation drawing
+consumed 1.404 s of 1.500 s paint time. Meshes now deduplicate exact float64
+triangle vertices within each polygon, retaining triangle order and indices.
+The two-million vertex limit remains, with a separate six-million mesh-index
+limit and 64 MiB packed array budget. VisPy may internally expand indexed
+meshes; these limits describe our scene buffers, not VRAM. No source geometry
+is changed. --raster-compare tests path, path_noaa, thin_aa, thin_noaa,
+polyline, polyline_thin and lines_thin at matching camera positions. Thin
+modes use a one-device-pixel cosmetic pen. Reports include full capture and
+isolation draw times plus first-frame pixel difference versus reference.
+Alternative strokes may differ in AA, width and joins; no automatic switch
+or change of default is made before real-project measurements.
