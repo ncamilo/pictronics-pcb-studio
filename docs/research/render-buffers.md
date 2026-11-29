@@ -206,3 +206,17 @@ thread termination. Only the GUI thread attaches the native canvas and
 performs the initial GL capture, which may still cause a brief stall.
 The synchronous benchmark uses the same prepare_graphics function; native
 context creation time remains separately instrumented.
+
+## Lower preparation memory
+Full isolation LOD now references the already validated scene float32
+positions and uint32 connectivity instead of duplicating them. Bounds
+and offsets remain separate, and float64 conversion for simplification
+only runs when reduced levels actually need building. For the real 555
+isolation (1,126,983 positions, 1,126,131 segments), the avoided persistent
+arrays total 18,024,912 bytes (~17.19 MiB). Scene centering computes extrema
+first and converts one layer in 65,536-vertex chunks, releasing source
+arrays progressively. It preserves the previous operation order and
+float32 error limit. Benchmark gpu_array_memory reports explicit scene,
+LOD, shared and unique array bytes, not whole-process RSS or VRAM.
+CPU fallback QPainter paths remain intact. A new real hardware measurement
+is required to establish overall peak RSS savings.

@@ -224,6 +224,7 @@ def run_engine(args,mem):
         gpu_prepare=0.0
         gpu_preparation_profile=[]
         gpu_mesh_profile=[]
+        gpu_array_memory=None
         gpu_cache_repeat=None
         if args.engine=="gpu":
             from pcb_studio.presentation.embedded_gpu import EmbeddedGPUView
@@ -239,6 +240,7 @@ def run_engine(args,mem):
             for a,b in zip(events,events[1:]):
                 gpu_preparation_profile.append(a|{'until_next_seconds':b['elapsed_seconds']-a['elapsed_seconds']})
             gpu_mesh_profile=[event for event in events if event['phase']=='gpu_mesh_timing']
+            gpu_array_memory=next((e for e in events if e['phase']=='gpu_prepared'),None)
             if args.gpu_cache_compare:
                 # Recreate the native widget in the same process with warmed
                 # libraries. Preserve cold timings and use the warm view for capture.
@@ -360,7 +362,7 @@ def run_engine(args,mem):
                     project_prepare_seconds=project_prepare,cam_prepare_seconds=cam_prepare,
                     gpu_additional_prepare_seconds=gpu_prepare,
                     gpu_preparation_profile=gpu_preparation_profile,gpu_mesh_profile=gpu_mesh_profile,
-                    gpu_cache_repeat=gpu_cache_repeat,
+                    gpu_cache_repeat=gpu_cache_repeat,gpu_array_memory=gpu_array_memory,
                     cpu_raster_mode=args.cpu_raster,
                     cpu_buffers_retained=True,grid_enabled=board.show_grid,
                     views=results,rss_checkpoints_bytes=checkpoints,

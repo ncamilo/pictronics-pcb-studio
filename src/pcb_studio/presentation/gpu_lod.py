@@ -57,24 +57,34 @@ def level_from_arrays(pos,edges):
             or not np.isfinite(pos).all() or edges.dtype!=np.uint32
             or edges.ndim!=2 or edges.shape[1]!=2 or not len(edges)):
         raise ValueError("Invalid isolation arrays")
-    starts=np.asarray(edges[:,0],dtype=np.int64)
-    gaps=np.flatnonzero(np.diff(starts)>1)
-    breaks=starts[gaps]+2
+    starts=edges[:,0]
+    if (starts[0]!=0 or starts[-1]!=len(pos)-2
+            or not np.all(edges[:,1]==starts+1)):
+        raise ValueError("Invalid isolation path connectivity")
+    delta=np.diff(starts)
+    if np.any((delta!=1)&(delta!=2)):
+        raise ValueError("Invalid isolation path connectivity")
+    breaks=starts[np.flatnonzero(delta==2)].astype(np.int64)+2
     offsets=np.concatenate(([0],breaks,[len(pos)]))
-    if starts[0]!=0 or starts[-1]!=len(pos)-2 or np.any(np.diff(offsets)<2):
+    if np.any(np.diff(offsets)<2):
         raise ValueError("Invalid isolation path connectivity")
-    buffer=PathBuffer.from_paths(tuple(pos[a:b] for a,b in zip(offsets[:-1],offsets[1:])))
-    level=Level.from_buffer(buffer)
-    if not np.array_equal(level.edges,edges):
-        raise ValueError("Invalid isolation path connectivity")
-    return level,buffer
+    # Reuse the validated scene arrays directly. Bounds have the same
+    # exact float32-origin values as before, represented in float64.
+    bounds=path_bounds(PathBuffer(pos,offsets)).astype(np.float64)
+    bounds.setflags(write=False)
+    edge_offsets=offsets-np.arange(len(offsets))
+    edge_offsets.setflags(write=False)
+    return Level(pos,edges,bounds,edge_offsets),offsets
 
 
 class IsolationLOD:
     def __init__(self,pos,edges,*,extra_budget=262144):
-        level,buffer=level_from_arrays(pos,edges)
+        level,offsets=level_from_arrays(pos,edges)
         self.levels={0.:level}
-        if len(pos)>=MIN_STAGE_VERTICES:
+        if len(pos)>=MIN_STAGE_VERTICES and extra_budget>0:
+            # Float64 is needed only while calculating new reduced levels.
+            # A warm cache or zero budget avoids this conversion entirely.
+            buffer=PathBuffer.from_paths(tuple(pos[a:b] for a,b in zip(offsets[:-1],offsets[1:])))
             # Coarse levels first. Bound extra geometry, not just the input.
             for t in reversed(LOD_TOLERANCES):
                 simplified=buffer.simplified(t)

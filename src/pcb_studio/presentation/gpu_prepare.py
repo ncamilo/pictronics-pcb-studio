@@ -18,8 +18,18 @@ def prepare_graphics(project,cam,frame,hidden=(),*,diagnostic=None):
         lods[i]=lod
         phase("gpu_lod_ready",seconds=perf_counter()-tick,
               levels=[dict(tolerance_mm=t,vertices=len(level.pos)) for t,level in lod.levels.items()])
-    phase("gpu_prepared",batches=len(batches))
+    phase("gpu_prepared",batches=len(batches),**array_memory(batches,lods))
     return batches,center,error,lods
+
+
+def array_memory(batches,lods):
+    """Count explicit NumPy arrays once by identity, not driver/Qt allocations."""
+    scene={id(a):a.nbytes for b in batches for a in (b.pos,b.indices)}
+    levels={id(a):a.nbytes for lod in lods.values() for level in lod.levels.values()
+            for a in (level.pos,level.edges,level.bounds,level.edge_offsets)}
+    shared=sum(scene[k] for k in scene.keys() & levels.keys())
+    return dict(scene_array_bytes=sum(scene.values()),lod_array_bytes=sum(levels.values()),
+                shared_array_bytes=shared,unique_array_bytes=sum((scene|levels).values()))
 
 
 def progress_label(name,metrics):

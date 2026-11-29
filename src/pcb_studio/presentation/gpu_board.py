@@ -156,23 +156,47 @@ def prepare_board(project,cam,frame,hidden=(),*,diagnostic=None):
     if not batches:
         raise ValueError("No visible geometry for GPU preview")
     phase("gpu_float32_conversion",vertices=count,batches=len(batches))
-    origin=np.asarray(frame.origin,dtype=np.float64)
-    signs=np.asarray(frame.signs,dtype=np.float64)
-    work=[(b.pos-origin)*signs for b in batches]
-    lo=np.min([p.min(axis=0) for p in work],axis=0)
-    hi=np.max([p.max(axis=0) for p in work],axis=0)
-    center=lo+(hi-lo)/2
-    result=[]
-    error=0.
-    for b,p in zip(batches,work):
-        local=p-center
-        pos=local.astype(np.float32)
-        error=max(error,float(np.max(np.abs(pos.astype(np.float64)-local))))
-        if not np.isfinite(pos).all() or error>MAX_FLOAT32_ERROR_MM:
-            raise ValueError(f"GPU display precision limit exceeded: {b.style}, error {error:g} mm; use QPainter")
-        result.append(Batch(b.style,pos,b.indices))
+    result,center,error=_center_batches(batches,frame)
     phase("gpu_geometry_ready",vertices=count,batches=len(result),float32_error_mm=error)
     return result,center,error
+
+
+def _center_batches(batches,frame):
+    """Consume the temporary source batch list, preserving exact old mapping.
+
+    Determine bounds from extrema rather than materializing every transformed
+    layer. Convert in bounded chunks; release each float64 batch when done.
+    """
+    origin=np.asarray(frame.origin,dtype=np.float64)
+    signs=np.asarray(frame.signs,dtype=np.float64)
+    lo=np.full(2,np.inf)
+    hi=np.full(2,-np.inf)
+    for b in batches:
+        a=(b.pos.min(axis=0)-origin)*signs
+        c=(b.pos.max(axis=0)-origin)*signs
+        lo=np.minimum(lo,np.minimum(a,c))
+        hi=np.maximum(hi,np.maximum(a,c))
+    center=lo+(hi-lo)/2
+    error=0.
+    for i in range(len(batches)):
+        b=batches[i]
+        pos=np.empty(b.pos.shape,dtype=np.float32)
+        for a in range(0,len(pos),65536):
+            z=min(a+65536,len(pos))
+            local=(b.pos[a:z]-origin)*signs
+            local-=center
+            pos[a:z]=local
+            if not np.isfinite(pos[a:z]).all():
+                raise ValueError("Nonfinite GPU display coordinates")
+            # Measure conversion error using the same float64 arithmetic,
+            # reusing the temporary rather than allocating full-size copies.
+            np.subtract(local,pos[a:z],out=local)
+            np.abs(local,out=local)
+            error=max(error,float(local.max()))
+            if error>MAX_FLOAT32_ERROR_MM:
+                raise ValueError(f"GPU display precision limit exceeded: {b.style}, error {error:g} mm; use QPainter")
+        batches[i]=Batch(b.style,pos,b.indices)
+    return batches,center,error
 
 
 def write_board(path,project,cam,frame,hidden=()):

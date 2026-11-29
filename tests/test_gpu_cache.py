@@ -77,3 +77,16 @@ def test_lod_roundtrip_and_budget(root,monkeypatch):
     key=gc.lod_key(pos,batch.indices,262144)
     assert pc.write_cache_bytes(key,b"bad npz")
     assert gc.cached_lod(pos,batch.indices,262144).levels.keys()==a.levels.keys()
+
+
+def test_prepared_scene_array_accounting_cold_and_warm(root):
+    from pcb_studio.presentation.gpu_prepare import prepare_graphics,array_memory
+    p,c=fixture()
+    for _ in range(2):
+        batches,center,error,lods=prepare_graphics(p,c,WorkFrame())
+        i=next(i for i,b in enumerate(batches) if b.style=="isolation")
+        full=lods[i].levels[0.]
+        assert full.pos is batches[i].pos and full.edges is batches[i].indices
+        m=array_memory(batches,lods)
+        assert m["shared_array_bytes"]==full.pos.nbytes+full.edges.nbytes
+        assert m["unique_array_bytes"]==m["scene_array_bytes"]+m["lod_array_bytes"]-m["shared_array_bytes"]

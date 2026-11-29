@@ -68,3 +68,30 @@ def test_hidden_level_change_reuploads_correct_vertices():
     assert not v.visible
     c.update((-2,-2,2,2),1000,0)
     assert v.visible and len(v.calls[-1]["pos"])==len(b.pos)
+
+
+def test_full_level_shares_scene_arrays_and_zero_budget_skips_float64(monkeypatch):
+    from pcb_studio.presentation.render_buffers import PathBuffer
+    b=_line_batch("isolation",(((0.,0.),(1.,1.)),((9.,9.),(10.,10.))))
+    pos=b.pos.astype(np.float32)
+    def fail(*a,**kw):
+        raise AssertionError("No float64 path copy needed for full level")
+    monkeypatch.setattr(PathBuffer,"from_paths",fail)
+    lod=IsolationLOD(pos,b.indices,extra_budget=0)
+    full=lod.levels[0.]
+    assert full.pos is pos and full.edges is b.indices
+    assert full.bounds.tolist()==[[0.,0.,1.,1.],[9.,9.,10.,10.]]
+    assert full.edge_offsets.tolist()==[0,1,2]
+    assert full.bounds.dtype==np.float64
+
+
+@pytest.mark.parametrize("edges",[
+    [[0,1],[1,2],[4,5]], # gap greater than one omitted edge
+    [[0,1],[2,3],[4,4]], # invalid segment
+    [[0,1],[2,3],[2,3],[4,5]], # duplicate
+    [[0,1],[3,4],[4,5]], # skipped singleton
+])
+def test_shared_level_rejects_invalid_connectivity(edges):
+    from pcb_studio.presentation.gpu_lod import level_from_arrays
+    with pytest.raises(ValueError):
+        level_from_arrays(np.zeros((6,2),np.float32),np.asarray(edges,np.uint32))

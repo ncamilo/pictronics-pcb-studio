@@ -108,3 +108,23 @@ def test_mesh_timing_contains_triangulation_and_indexing():
     assert metrics["triangles"]==len(b.indices) and metrics["polygons"]==1
     assert all(metrics[k]>=0 for k in ("validation_seconds","triangulation_seconds","indexing_seconds","total_seconds"))
     assert metrics["total_seconds"]>=metrics["triangulation_seconds"]
+
+
+@pytest.mark.parametrize("mirror",["none","x","y"])
+def test_chunked_center_matches_old_conversion(mirror):
+    from pcb_studio.presentation.gpu_board import Batch,_center_batches
+    rng=np.random.default_rng(32)
+    original=[Batch("isolation",rng.uniform(-40,80,(70001,2)),np.array([[0,1]],np.uint32)),
+              Batch("outline",rng.uniform(-20,30,(8,2)),np.array([[0,1]],np.uint32))]
+    frame=WorkFrame((100.1234,-52.9876),mirror)
+    work=[(b.pos-np.asarray(frame.origin))*np.asarray(frame.signs) for b in original]
+    lo=np.min([p.min(axis=0) for p in work],axis=0)
+    hi=np.max([p.max(axis=0) for p in work],axis=0)
+    center=lo+(hi-lo)/2
+    expected=[(p-center).astype(np.float32) for p in work]
+    err=max(float(np.max(np.abs(p.astype(np.float64)-(w-center)))) for p,w in zip(expected,work))
+    actual,c,e=_center_batches(list(original),frame)
+    assert np.array_equal(c,center) and e==err
+    for a,p,b in zip(actual,expected,original):
+        assert np.array_equal(a.pos,p) and a.indices is b.indices
+        assert b.pos.dtype==np.float64
