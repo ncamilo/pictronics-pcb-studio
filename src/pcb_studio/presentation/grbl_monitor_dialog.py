@@ -98,6 +98,7 @@ class GrblMonitorDialog(QDialog):
         self.settings=None
         self.capacities=None
         self.input_diagnostics=monitor.InputDiagnostics()
+        self.coordinate_tracker=monitor.CoordinateTracker()
         layout=QVBoxLayout(self)
         note=QLabel("Physical USB queries only. Opening the port may reset some controllers. "
                     "Stop the machine, switch off spindle and close other senders before connecting. "
@@ -133,6 +134,9 @@ class GrblMonitorDialog(QDialog):
                 grid.addWidget(label,i+1,j+1)
                 self.values[name,axis]=label
         layout.addLayout(grid)
+        self.coordinate_hint=QLabel("Coordinates not yet reported.")
+        self.coordinate_hint.setWordWrap(True)
+        layout.addWidget(self.coordinate_hint)
         self.telemetry=QLabel("No current status")
         self.telemetry.setWordWrap(True)
         layout.addWidget(self.telemetry)
@@ -201,6 +205,8 @@ class GrblMonitorDialog(QDialog):
         self.settings=self.capacities=self.error=None
         self.homing_verified=False
         self.last_reading=None
+        self.coordinate_tracker.reset()
+        self.coordinate_hint.setText("Coordinates not yet reported.")
         self.home_status.setText("Machine reference not established by this session")
         self.input_diagnostics.reset()
         self.refresh_inputs()
@@ -240,9 +246,19 @@ class GrblMonitorDialog(QDialog):
         if self.homing_verified and s.state!="Idle":
             self.homing_verified=False
             self.home_status.setText("Reference no longer confirmed by current state")
-        for name,coords in (("MPos",s.mpos),("WPos",s.wpos),("WCO",s.wco)):
+        display=self.coordinate_tracker.update(s)
+        for name,coords in (("MPos",display.mpos),("WPos",display.wpos),("WCO",display.wco)):
             for i,axis in enumerate("XYZ"):
                 self.values[name,axis].setText("—" if coords is None else f"{coords[i]:.3f}")
+        hints=[]
+        if display.wco_cached:
+            hints.append("WCO: last reported offset")
+        if display.mpos_derived:
+            hints.append("MPos: calculated")
+        if display.wpos_derived:
+            hints.append("WPos: calculated")
+        self.coordinate_hint.setText(" | ".join(hints)+
+            " — display only; not motion authorization." if hints else "Coordinates as reported; unavailable fields shown as —.")
         def val(x):
             return "—" if x is None else str(x)
         self.telemetry.setText(f"State: {s.state} | Planner free: {val(r.planner_free)} | RX free: {val(r.rx_free)} | "
@@ -283,6 +299,7 @@ class GrblMonitorDialog(QDialog):
             return
         self.homing=True
         self.homing_verified=False
+        self.coordinate_tracker.reset()
         self.home_status.setText("Homing preflight / awaiting controller completion; status polling suspended")
         self.refresh()
 
@@ -309,6 +326,10 @@ class GrblMonitorDialog(QDialog):
         if self.worker is not None:
             self.online=False
             self.state.setText("Disconnecting...")
+            self.coordinate_tracker.reset()
+            self.coordinate_hint.setText("Coordinates unavailable during disconnect.")
+            for label in self.values.values():
+                label.setText("—")
             self.input_diagnostics.reset()
             self.refresh_inputs()
             self.worker.stop()
@@ -316,6 +337,10 @@ class GrblMonitorDialog(QDialog):
 
     def on_failure(self,message):
         self.error=message
+        self.coordinate_tracker.reset()
+        self.coordinate_hint.setText("Coordinates unavailable after session failure.")
+        for label in self.values.values():
+            label.setText("—")
         self.online=False
         self.homing=False
         self.homing_verified=False
@@ -338,6 +363,8 @@ class GrblMonitorDialog(QDialog):
         for label in self.values.values():
             label.setText("—")
         self.telemetry.setText("No current status")
+        self.coordinate_tracker.reset()
+        self.coordinate_hint.setText("Coordinates not yet reported.")
         self.input_diagnostics.reset()
         self.refresh_inputs()
         if self.capacities is not None:

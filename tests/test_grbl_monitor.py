@@ -91,3 +91,21 @@ def test_sampled_input_diagnostics_tracks_observation_and_release():
     assert all(d.completed(p) for p in "XYZP")
     d.reset()
     assert all(d.state(p)=="unknown" and not d.completed(p) for p in "XYZP")
+
+
+def test_coordinate_display_retains_intermittent_wco_only_for_same_state():
+    tracker=m.CoordinateTracker()
+    a=tracker.update(m.parse_reading("<Idle|MPos:-377,-377,-3|WCO:3,0,-10.731>").status)
+    assert a.wpos==pytest.approx((-380,-377,7.731)) and a.wpos_derived and not a.wco_cached
+    b=tracker.update(m.parse_reading("<Idle|MPos:-376,-377,-3>").status)
+    assert b.wco_cached and b.wpos==pytest.approx((-379,-377,7.731))
+    c=tracker.update(m.parse_reading("<Idle|MPos:-376,-377,-3|WCO:0,0,0>").status)
+    assert c.wpos==c.mpos and not c.wco_cached
+    a=tracker.update(m.parse_reading("<Alarm|MPos:0,0,0>").status)
+    assert a.wco is None and a.wpos is None
+    tracker.update(m.parse_reading("<Idle|WPos:1,2,3|WCO:4,5,6>").status)
+    a=tracker.update(m.parse_reading("<Idle|WPos:2,3,4>").status)
+    assert a.mpos==(6,8,10) and a.mpos_derived and a.wco_cached
+    tracker.reset()
+    a=tracker.update(m.parse_reading("<Idle|MPos:0,0,0>").status)
+    assert a.wco is None and a.wpos is None

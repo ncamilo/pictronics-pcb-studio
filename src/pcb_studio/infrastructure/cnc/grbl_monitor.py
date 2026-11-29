@@ -47,6 +47,47 @@ def parse_reading(raw):
             raise ValueError("Invalid feed field")
     return Reading(status,planner,rx,feed,rpm,fields.get("Pn"))
 
+@dataclass(frozen=True)
+class CoordinateDisplay:
+    mpos: tuple[float,float,float] | None
+    wpos: tuple[float,float,float] | None
+    wco: tuple[float,float,float] | None
+    mpos_derived: bool
+    wpos_derived: bool
+    wco_cached: bool
+
+
+class CoordinateTracker:
+    """Display-only cache for intermittent WCO packets.
+
+    Never use the reconstructed position or remembered offset as motion
+    authorization. Reset on state changes, homing and session loss.
+    """
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.wco=None
+        self.state=None
+
+    def update(self,status):
+        if status.state!=self.state:
+            self.reset()
+            self.state=status.state
+        if status.wco is not None:
+            self.wco=status.wco
+        m,w=status.mpos,status.wpos
+        md=wd=False
+        if self.wco is not None:
+            if m is None and w is not None:
+                m=tuple(a+b for a,b in zip(w,self.wco))
+                md=True
+            elif w is None and m is not None:
+                w=tuple(a-b for a,b in zip(m,self.wco))
+                wd=True
+        return CoordinateDisplay(m,w,self.wco,md,wd,self.wco is not None and status.wco is None)
+
+
 class InputDiagnostics:
     """Sampled status only; never an interlock or permission to move.
 
