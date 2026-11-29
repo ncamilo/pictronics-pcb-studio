@@ -217,7 +217,7 @@ def plan_cached_cam(project,sources,*,side,diameter,target,passes,overlap,cutter
     return cam,job,status,perf_counter()-started
 
 
-def save_project(path,project,sources,frame,cam,nc,*,job=None,progress=None,registration=None):
+def save_project(path,project,sources,frame,cam,nc,*,job=None,progress=None,registration=None,double_cam_settings=None):
     path=Path(path)
     if not path.name.lower().endswith(".pcbstudio.json"):
         raise ValueError("Use .pcbstudio.json")
@@ -233,6 +233,14 @@ def save_project(path,project,sources,frame,cam,nc,*,job=None,progress=None,regi
         registration.for_project(project)
         record["schema_version"]=2
         record["registration"]=asdict(registration)
+    if double_cam_settings is not None:
+        if registration is None:
+            raise ValueError("Double CAM recipe requires registration")
+        from pcb_studio.infrastructure.cam.double_side_cache import DoubleCamSettings
+        if not isinstance(double_cam_settings,DoubleCamSettings):
+            raise ValueError("Invalid double CAM recipe")
+        record["schema_version"]=3
+        record["double_cam"]=asdict(double_cam_settings)
     verify_sources(project.name,sources,progress=progress)
     payload=json.dumps(record,allow_nan=False,indent=2).encode("utf-8")
     if len(payload)>MAX_PROJECT:
@@ -258,7 +266,7 @@ def save_project(path,project,sources,frame,cam,nc,*,job=None,progress=None,regi
             pass
 
 
-def load_project(path,*,progress=None,with_cache_status=False,with_registration=False):
+def load_project(path,*,progress=None,with_cache_status=False,with_registration=False,with_double_cam=False):
     if progress:
         progress('Reading project archive')
     path=Path(path)
@@ -266,13 +274,19 @@ def load_project(path,*,progress=None,with_cache_status=False,with_registration=
         raise ValueError("Project archive too large")
     d=json.loads(path.read_text(encoding="utf-8"))
     if (d["format"]!="pictronics-pcb-studio" or type(d["schema_version"]) is not int
-            or d["schema_version"] not in (1,2) or d["manufacturing_ready"] is not False):
+            or d["schema_version"] not in (1,2,3) or d["manufacturing_ready"] is not False):
         raise ValueError("Unsupported project format/version")
     registration=None
-    if d["schema_version"]==2:
+    if d["schema_version"] in (2,3):
         registration=RegistrationSettings.from_record(d.get("registration"))
     elif "registration" in d:
         raise ValueError("Registration requires project schema 2")
+    double_settings=None
+    if d["schema_version"]==3:
+        from pcb_studio.infrastructure.cam.double_side_cache import DoubleCamSettings
+        double_settings=DoubleCamSettings.from_record(d.get("double_cam"))
+    elif "double_cam" in d:
+        raise ValueError("Double CAM requires project schema 3")
     verified=verify_sources(d["name"],d["sources"],progress=progress)
     frame=WorkFrame(tuple(d["work_frame"]["origin"]),d["work_frame"]["mirror"])
     settings=None
@@ -349,4 +363,12 @@ def load_project(path,*,progress=None,with_cache_status=False,with_registration=
     result=(project,d["sources"],frame,cam,job,nc)
     if with_cache_status:
         result=(*result,hit)
-    return (*result,registration) if with_registration else result
+    if with_registration:
+        result=(*result,registration)
+    if with_double_cam:
+        double_job=None
+        if double_settings is not None:
+            from pcb_studio.infrastructure.cam.double_side_cache import plan_cached_double_cam
+            double_job,_,_=plan_cached_double_cam(project,d["sources"],registration,double_settings,progress=progress)
+        result=(*result,double_settings,double_job)
+    return result
