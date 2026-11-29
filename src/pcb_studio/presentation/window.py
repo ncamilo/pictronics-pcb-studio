@@ -667,7 +667,11 @@ class StudioWindow(QWidget):
     def open_double_cam(self):
         if not self.can_plan_double_side() or self.registration is None:
             return
-        dialog=DoubleCamDialog(self.project,self.registration,self,settings=self.double_cam_settings)
+        try:
+            dialog=DoubleCamDialog(self.project,self.registration,self,settings=self.double_cam_settings)
+        except ValueError as exc:
+            self.message.setText(f"Double-sided CAM editor: {exc}")
+            return
         if dialog.exec()==QDialog.DialogCode.Accepted:
             self.start_double_cam(**dialog.selection())
 
