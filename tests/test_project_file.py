@@ -148,3 +148,64 @@ def test_invalid_registration_retains_current_project(window,tmp_path,bad):
     saved=window.registration
     assert not window.read_project(path)
     assert window.project is old and window.registration==saved
+
+
+def test_double_cam_archive_cache_and_recovery(window,tmp_path,monkeypatch):
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.infrastructure.cam import double_side_cache as dc, project_cache as pc
+    from pcb_studio.infrastructure.cam.multi_tool_preview import ToolSpec
+    from pcb_studio.infrastructure.cam.cutout_preview import Tab
+    from pcb_studio.presentation.double_cam_dialog import DoubleCamDialog
+    from test_desktop_tasks import wait_until
+    monkeypatch.setenv("PCB_STUDIO_CACHE_DIR",str(tmp_path/"cache"))
+    monkeypatch.setenv("PCB_STUDIO_DISABLE_CACHE","0")
+    top=tmp_path/"top.gbr"
+    top.write_bytes((ROOT/"bottom.gbr").read_bytes())
+    assert load(window,top=str(top))
+    window.registration=RegistrationSettings((10.,)*4,"x",3.,1.)
+    recipe=dc.DoubleCamSettings((ToolSpec(.4),),(ToolSpec(.3),),.4,.3,1.,
+                               tuple(Tab(p,2.) for p in ((15,0),(30,10),(15,20),(0,10))))
+    assert window.start_double_cam(**recipe.kwargs())
+    wait_until(lambda:not window.busy)
+    assert window.double_cam_job is not None,window.message.text()
+    original=window.double_cam_job
+    assert original.isolation_complete
+    assert "cache saved" in window.message.text()
+    key=dc.key_for(window.project,window.project_sources,window.registration,recipe)
+    assert pc.read_cache_payload(key) is not None
+    calls=[]
+    actual=dc.plan_double_side_job
+    def tracked(*args,**kwargs):
+        calls.append(True)
+        return actual(*args,**kwargs)
+    monkeypatch.setattr(dc,"plan_double_side_job",tracked)
+    assert window.start_double_cam(**recipe.kwargs())
+    wait_until(lambda:not window.busy)
+    assert not calls
+    assert "cache hit" in window.message.text()
+    assert window.double_cam_job==original
+    path=tmp_path/"dual.pcbstudio.json"
+    window.write_project(path)
+    data=json.loads(path.read_text())
+    assert data["schema_version"]==3 and data["manufacturing_ready"] is False
+    assert data["double_cam"]["bottom_tools"][0]["diameter_mm"]==.3
+    top.unlink()
+    assert load(window)
+    assert window.double_cam_job is None
+    assert window.read_project(path),window.message.text()
+    assert window.double_cam_job==original and window.double_cam_settings==recipe
+    assert not calls
+    dialog=DoubleCamDialog(window.project,window.registration,settings=recipe)
+    assert dc.DoubleCamSettings(**dialog.selection())==recipe
+    dialog.close()
+    (pc.cache_directory()/(key+".cache")).write_bytes(b"corrupted")
+    assert window.read_project(path),window.message.text()
+    assert window.double_cam_job==original and len(calls)==1
+    monkeypatch.setenv("PCB_STUDIO_DISABLE_CACHE","1")
+    assert window.read_project(path),window.message.text()
+    assert window.double_cam_job==original and len(calls)==2
+    data["double_cam"]["top_tools"][0]["diameter_mm"]=-1
+    path.write_text(json.dumps(data))
+    old=window.project
+    assert not window.read_project(path)
+    assert window.project is old and window.double_cam_job==original
