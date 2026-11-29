@@ -458,9 +458,33 @@ def test_persistent_grbl_monitor_dialog(window,monkeypatch):
     dialog.show_reading(m.parse_reading("<Run|MPos:0,0,0|FS:0,0>"))
     assert not dialog.home_button.isEnabled()
     dialog.show_reading(m.parse_reading("<Alarm|MPos:0,0,0|FS:0,0>"))
-    monkeypatch.setattr(ui.QMessageBox,"warning",lambda *args:ui.QMessageBox.StandardButton.No)
+    # Session authorization, not a modal dialog, gates direct homing.
+    dialog.consent.setChecked(False)
     dialog.home_button.click()
     assert not dialog.homing and dialog.worker.commands.empty()
+    dialog.consent.setChecked(True)
+    assert dialog.home_button.isEnabled()
+    def no_popup(*args,**kwargs):
+        pytest.fail("Recovery must not open a modal confirmation")
+    monkeypatch.setattr(ui.QMessageBox,"warning",no_popup)
+    recovery=[]
+    def request(command="reset_controller"):
+        recovery.append(command)
+        return False  # simulate busy queue; no real controller action
+    monkeypatch.setattr(dialog.worker,"request_recovery",request)
+    assert dialog.recover_button.isEnabled() and dialog.unlock_button.isEnabled()
+    dialog.recover_button.click()
+    dialog.unlock_button.click()
+    assert recovery==["reset_controller","unlock_alarm"]
+    dialog.last_reading=None
+    dialog.refresh()
+    assert not dialog.recover_button.isEnabled() and not dialog.unlock_button.isEnabled()
+    dialog.reset_without_status.setChecked(True)
+    assert dialog.recover_button.isEnabled()
+    dialog.recover_button.click()
+    assert recovery==["reset_controller","unlock_alarm","reset_controller"]
+    dialog.show_reading(m.parse_reading("<Alarm|MPos:0,0,0|FS:0,0>"))
+    assert not dialog.reset_without_status.isChecked()
     dialog.command.setCurrentText("$$")
     dialog.send.click()
     wait_until(lambda:dialog.settings is not None)

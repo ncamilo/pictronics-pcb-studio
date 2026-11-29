@@ -347,6 +347,9 @@ class GrblMonitorDialog(QDialog):
         recovery_row.addWidget(self.unlock_button)
         layout.addWidget(self.recovery_status)
         layout.addLayout(recovery_row)
+        self.reset_without_status=QCheckBox("No telemetry: machine physically stopped, inputs released")
+        self.reset_without_status.toggled.connect(self.refresh)
+        layout.addWidget(self.reset_without_status)
         grid=QGridLayout()
         self.values={}
         for i,name in enumerate(("MPos","WPos","WCO")):
@@ -592,30 +595,19 @@ class GrblMonitorDialog(QDialog):
     def recover_alarm(self):
         if not self.recover_button.isEnabled() or self.worker is None:
             return
-        answer=QMessageBox.warning(self,"Confirm controller reset",
-            "Confirm machine physically stopped, all limit switches released, spindle power isolated "
-            "and emergency stop accessible. Reset invalidates position; no unlock or automatic homing. "
-            "Send Ctrl+X once?",
-            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
-        if answer!=QMessageBox.StandardButton.Yes or not self.recover_button.isEnabled():
-            return
+        self.console.appendPlainText("Reset requested; reference invalidated. New homing required.")
         if not self.worker.request_recovery():
             self.recovery_status.setText("Queue busy; reset not sent.")
             return
         self.recovering=True
+        self.reset_without_status.setChecked(False)
         self.direct_jog.setChecked(False)
         self.refresh()
 
     def unlock_alarm(self):
         if not self.unlock_button.isEnabled() or self.worker is None:
             return
-        answer=QMessageBox.warning(self,"Confirm GRBL unlock",
-            "Unlock clears a noncritical GRBL alarm without establishing machine position. "
-            "Confirm machine stopped, inputs released and spindle isolated. "
-            "Jog, probe and zero remain locked until homing. Send $X once?",
-            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
-        if answer!=QMessageBox.StandardButton.Yes or not self.unlock_button.isEnabled():
-            return
+        self.console.appendPlainText("Unlock requested; new homing required before movement.")
         if not self.worker.request_recovery("unlock_alarm"):
             self.recovery_status.setText("Queue busy; unlock not sent.")
             return
@@ -1007,9 +999,20 @@ class GrblMonitorDialog(QDialog):
                and r.feed==0 and r.rpm==0)
         stopped_for_recovery=(r is not None and r.status.state in ("Idle","Alarm")
                               and not r.pins and r.feed==0 and r.rpm==0)
-        self.recover_button.setEnabled(self.online and not motion and (r is None or stopped_for_recovery))
-        self.unlock_button.setEnabled(self.online and not motion and not self.critical_alarm
+        recovery_ready=self.consent.isChecked() and self.online and not motion
+        unknown_reset=recovery_ready and r is None
+        self.reset_without_status.setVisible(unknown_reset)
+        self.reset_without_status.setEnabled(unknown_reset)
+        if not unknown_reset and self.reset_without_status.isChecked():
+            self.reset_without_status.blockSignals(True)
+            self.reset_without_status.setChecked(False)
+            self.reset_without_status.blockSignals(False)
+        self.recover_button.setEnabled(recovery_ready and
+                                       (stopped_for_recovery or (unknown_reset and self.reset_without_status.isChecked())))
+        self.recover_button.setToolTip("Reset invalidates position; new homing required. Confirm physical stop before resetting.")
+        self.unlock_button.setEnabled(recovery_ready and not self.critical_alarm
                                       and stopped_for_recovery and r.status.state=="Alarm")
+        self.unlock_button.setToolTip("Clear noncritical alarm; new homing required before movement.")
         self.home_button.setToolTip("Direct homing: remove probe, clear travel and verify working limit switches before clicking.")
         self.home_button.setEnabled(ready)
         self.abort_home.setEnabled(self.homing and not self.worker.home_abort.is_set())
