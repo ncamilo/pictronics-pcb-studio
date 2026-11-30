@@ -33,8 +33,10 @@ class PreflightRequest:
     start: tuple
     bounds: tuple
     surface_max: float
+    synthetic: bool=False
 
     def __post_init__(self):
+        require(type(self.synthetic) is bool,"Invalid request provenance")
         require(all(isinstance(v,str) and HEX.fullmatch(v) for v in (self.source_sha256,self.map_sha256)),
                 "Invalid source or map fingerprint")
         profile=parse_grbl_settings(self.settings)
@@ -75,7 +77,7 @@ def make_request(review,snapshot,simulation,envelope):
     payload=json.dumps(snapshot.to_dict(),sort_keys=True,allow_nan=False,separators=(",",":"))
     settings="\n".join(f"${k}={v:.15g}" for k,v in envelope.profile.settings)
     return PreflightRequest(review.preview.source_sha256,sha256(payload.encode("utf-8")).hexdigest(),
-        settings,envelope.minimum_machine_xyz,snapshot.g54,pos,tuple(lo+hi),max(snapshot.heights))
+        settings,envelope.minimum_machine_xyz,snapshot.g54,pos,tuple(lo+hi),max(snapshot.heights),synthetic=snapshot.synthetic)
 
 def save_request(path,request):
     require(isinstance(request,PreflightRequest),"Preflight request required")
@@ -119,6 +121,7 @@ def check_live_preflight(session,envelope,request):
     """Check current USB session without any motion or persistent writes."""
     require(isinstance(request,PreflightRequest) and isinstance(envelope,MachineEnvelope)
             and session.port is not None,"Current verified home and preflight request required")
+    require(not request.synthetic,"Synthetic demo is offline only; no physical execution")
     expected=parse_grbl_settings(request.settings)
     require(expected==envelope.profile and request.lower==envelope.minimum_machine_xyz,
             "Saved machine profile differs from verified homing profile")

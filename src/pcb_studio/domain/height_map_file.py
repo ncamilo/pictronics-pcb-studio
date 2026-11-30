@@ -16,8 +16,11 @@ class SavedMap:
     g54: tuple
     heights: tuple
     completed_at: str
+    synthetic: bool=False
 
     def __post_init__(self):
+        if type(self.synthetic) is not bool:
+            raise ValueError("Invalid map provenance")
         if not isinstance(self.plan,ScanPlan):
             raise ValueError("Scan plan required")
         if len(self.g54)!=3 or any(abs(number(v))>10000 for v in self.g54):
@@ -40,7 +43,7 @@ class SavedMap:
 
     def to_dict(self):
         p=self.plan
-        return {"format":FORMAT,"version":1,"units":"mm","method":"direct PCB contact",
+        return {"format":FORMAT,"version":1,"units":"mm","method":"synthetic demo" if self.synthetic else "direct PCB contact",
                 "completed_at":self.completed_at,"g54":list(self.g54),
                 "x":list(p.grid.x),"y":list(p.grid.y),"heights":list(self.heights),
                 "plan":{k:getattr(p,k) for k in ("z_min","z_safe","probe_feed","xy_feed",
@@ -68,7 +71,7 @@ def load_map(path):
         return result
     try:
         obj=json.loads(raw,object_pairs_hook=unique)
-        if type(obj) is not dict or obj["format"]!=FORMAT or type(obj["version"]) is not int or obj["version"]!=1 or obj["units"]!="mm" or obj["method"]!="direct PCB contact":
+        if type(obj) is not dict or obj["format"]!=FORMAT or type(obj["version"]) is not int or obj["version"]!=1 or obj["units"]!="mm" or obj["method"] not in ("direct PCB contact","synthetic demo"):
             raise ValueError("Unsupported height map format")
         if set(obj)!={"format","version","units","method","completed_at","g54","x","y","heights","plan"}:
             raise ValueError("Unexpected height map fields")
@@ -79,7 +82,7 @@ def load_map(path):
         p=obj["plan"]
         if type(p) is not dict or set(p)!={"z_min","z_safe","probe_feed","xy_feed","retract_feed","start_corner","point_timeout_s","scan_timeout_s"}:
             raise ValueError("Invalid plan fields")
-        return SavedMap(ScanPlan(grid,**p),tuple(obj["g54"]),tuple(obj["heights"]),obj["completed_at"])
+        return SavedMap(ScanPlan(grid,**p),tuple(obj["g54"]),tuple(obj["heights"]),obj["completed_at"],synthetic=obj["method"]=="synthetic demo")
     except (KeyError,TypeError,OverflowError,RecursionError) as exc:
         raise ValueError("Invalid height map file") from exc
 

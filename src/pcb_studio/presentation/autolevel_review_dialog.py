@@ -82,6 +82,8 @@ class CompensationDialog(QDialog):
             f"Map coverage X {g.x[0]:g} to {g.x[-1]:g}, Y {g.y[0]:g} to {g.y[-1]:g} mm.\n"
             "Source and map must use the same work origin, board face and fixture. "
             "This is not verified by the file format. Studio linear and explicit XY arc stages only. No machine motion.")
+        if snapshot.synthetic:
+            note.setText("SYNTHETIC DEMO — OFFLINE ONLY\n"+note.text())
         note.setWordWrap(True)
         layout.addWidget(note)
         self.source_button=QPushButton("Open Studio NC (G1 / G2 / G3)")

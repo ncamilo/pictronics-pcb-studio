@@ -977,6 +977,8 @@ class GrblMonitorDialog(QDialog):
         self.dry_progress.setValue(0)
         try:
             plan=load_plan(filename)
+            if plan.request.synthetic:
+                raise ValueError("Synthetic demo plan is offline only")
         except (ValueError,OSError) as exc:
             self.dry_status.setText("Plan rejected: "+str(exc))
             self.refresh()
@@ -987,8 +989,8 @@ class GrblMonitorDialog(QDialog):
         if self.dry_running:
             return
         from pcb_studio.infrastructure.cnc.dry_run_plan import DryRunPlan
-        if not isinstance(plan,DryRunPlan):
-            raise ValueError("XY-only plan required")
+        if not isinstance(plan,DryRunPlan) or plan.request.synthetic:
+            raise ValueError("Non-synthetic XY-only plan required")
         self.dry_plan=plan
         self.clear_dry_consent()
         self.dry_summary.setText(f"Work start XYZ {plan.request.start} mm | "

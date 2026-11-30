@@ -1,0 +1,7 @@
+{
+  "format": "pictronics-machine-profile",
+  "schema_version": 1,
+  "name": "Masuter Pro — OFFLINE DEMO",
+  "settings": "$0=10\n$1=255\n$2=0\n$3=0\n$4=0\n$5=0\n$6=0\n$10=3\n$11=0.01\n$12=0.002\n$13=0\n$20=0\n$21=1\n$22=1\n$23=3\n$24=25\n$25=1000\n$26=250\n$27=3\n$30=10000\n$31=0\n$32=0\n$100=80\n$101=80\n$102=1600\n$110=2000\n$111=2000\n$112=500\n$120=300\n$121=300\n$122=30\n$130=380\n$131=380\n$132=50\n",
+  "hardware_verified": false
+}

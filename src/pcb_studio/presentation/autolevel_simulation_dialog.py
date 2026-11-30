@@ -70,6 +70,8 @@ class SimulationDialog(QDialog):
         note=QLabel("Open a saved Machine Profile JSON from the Studio. Enter the established machine lower XYZ "
             "explicitly. Limits use the G54 recorded at acquisition, not live coordinates. "
             "Initial positioning, clamps, spindle and GRBL look-ahead are not simulated.")
+        if snapshot.synthetic:
+            note.setText("SYNTHETIC DEMO — all exported requests/plans are blocked for physical use.\n"+note.text())
         note.setWordWrap(True)
         layout.addWidget(note)
         self.load=QPushButton("Open machine profile JSON")

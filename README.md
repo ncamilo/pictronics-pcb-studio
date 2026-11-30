@@ -16,6 +16,10 @@ python -m pcb_studio
 
 A interface inicial é apenas demonstrativa. Sem conexão serial, spindle ou movimentação física.
 
+## Ensaio offline Autolevel
+
+- [Demonstração Windows sem CNC e roteiro de bancada](examples/autolevel_demo/README.md)
+
 ## Documentação
 - [Arquitetura](docs/ARCHITECTURE.md)
 - [Requisitos](docs/REQUIREMENTS.md)

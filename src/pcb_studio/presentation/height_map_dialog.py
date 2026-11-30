@@ -106,6 +106,8 @@ class HeightMapDialog(QDialog):
         info=QLabel(f"{h.grid.count} raw points | Z min {lo:.3f}, max {hi:.3f}, range {span:.3f} mm\n"
                     f"G54 at acquisition: {snapshot.g54} mm | {snapshot.completed_at}\n"
                     "Offline visualization only. XY in mm, Z legend in µm. No offset changes or motion.")
+        if snapshot.synthetic:
+            info.setText("SYNTHETIC DEMO — NOT A MEASUREMENT / NO PHYSICAL USE\n"+info.text())
         info.setWordWrap(True)
         layout.addWidget(info)
         layout.addWidget(self.surface,1)
