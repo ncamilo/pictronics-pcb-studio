@@ -824,6 +824,7 @@ def test_compensated_simulation_ui(window):
     wait_until(lambda:dialog.worker is None)
     assert dialog.simulation is not None and dialog.play.isEnabled()
     assert "WITHIN nominal envelope" in dialog.report.text()
+    assert dialog.virtual_stream.isEnabled()
     dialog.slider.setValue(10000)
     assert dialog.view.pos==(20.,20.,1.)
     assert not dialog.view.grab().isNull()
@@ -861,3 +862,23 @@ def test_cam_autolevel_direct_pipeline(window,monkeypatch):
     assert dialog.simulate.isEnabled() and dialog.export_button.isEnabled()
     assert "Readback passed" in dialog.status.text()
     dialog.close()
+
+
+def test_compensated_virtual_stream_ui(window):
+    from test_compensated_virtual_stream import model
+    from pcb_studio.presentation.compensated_stream_dialog import CompensatedStreamDialog
+    dialog=CompensatedStreamDialog(model(),window)
+    dialog.show()
+    dialog.start.click()
+    dialog.hold.click()
+    assert dialog.resume.isEnabled()
+    dialog.resume.click()
+    wait_until(lambda:not dialog.active)
+    assert dialog.runner.state=="complete"
+    assert dialog.progress.value()==dialog.progress.maximum()
+    dialog.start.click()
+    dialog.alarm.click()
+    assert dialog.runner.state=="failed"
+    assert not dialog.resume.isEnabled()
+    dialog.close()
+    assert not dialog.timer.isActive()

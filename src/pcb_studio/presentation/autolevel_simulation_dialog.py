@@ -113,6 +113,10 @@ class SimulationDialog(QDialog):
             self.speed.addItem(f"{n}×",n)
         self.speed.setCurrentIndex(2)
         row.addWidget(self.speed)
+        self.virtual_stream=QPushButton("Virtual GRBL stream")
+        self.virtual_stream.setEnabled(False)
+        self.virtual_stream.clicked.connect(self.open_virtual_stream)
+        row.addWidget(self.virtual_stream)
         close=QPushButton("Close")
         close.clicked.connect(self.reject)
         row.addWidget(close)
@@ -145,6 +149,7 @@ class SimulationDialog(QDialog):
         self.view.update()
         self.slider.setEnabled(False)
         self.play.setEnabled(False)
+        self.virtual_stream.setEnabled(False)
         self.calculate.setEnabled(self.profile is not None and bool(self.lower.text().strip()))
         self.report.setText("Inputs changed — run offline check.")
         self.position_label.setText("Tool position unavailable.")
@@ -199,6 +204,14 @@ class SimulationDialog(QDialog):
         self.progress.setValue(int(self.simulation is not None))
         self.slider.setEnabled(self.simulation is not None)
         self.play.setEnabled(self.simulation is not None)
+        self.virtual_stream.setEnabled(self.simulation is not None and self.simulation.limit_report.within_envelope)
+
+    def open_virtual_stream(self):
+        if self.worker is None and self.simulation is not None and self.simulation.limit_report.within_envelope:
+            self.timer.stop()
+            self.play.setText("Play")
+            from pcb_studio.presentation.compensated_stream_dialog import CompensatedStreamDialog
+            CompensatedStreamDialog(self.simulation,self).exec()
 
     def display(self):
         pos,kind,index=self.simulation.position(self.seconds)
