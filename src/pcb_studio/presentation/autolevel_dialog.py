@@ -486,7 +486,12 @@ class LiveAutolevelDialog(AutolevelDialog):
             return
         from pcb_studio.domain.height_map_file import from_record
         from pcb_studio.presentation.height_map_dialog import HeightMapDialog
-        HeightMapDialog(from_record(self.history[-1]),self).exec()
+        try:
+            snapshot=from_record(self.history[-1])
+        except ValueError as exc:
+            self.live_status.setText("Cannot display map: "+str(exc))
+            return
+        HeightMapDialog(snapshot,self).exec()
 
     def save_height_map(self):
         if self.running or not self.history:

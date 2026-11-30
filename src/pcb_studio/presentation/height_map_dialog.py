@@ -35,11 +35,13 @@ class SurfaceView(QWidget):
                  for r,y in enumerate(g.y) for c,x in enumerate(g.x)}
             us=[v[0] for v in pts.values()]
             vs=[v[1] for v in pts.values()]
-            scale=min(max(1,self.width()-100)/max(max(us)-min(us),1e-9),
-                      max(1,self.height()-115)/max(max(vs)-min(vs),1e-9))
+            umin,umax,vmin,vmax=min(us),max(us),min(vs),max(vs)
+            uc,vc=(umin+umax)/2,(vmin+vmax)/2
+            scale=min(max(1,self.width()-100)/max(umax-umin,1e-9),
+                      max(1,self.height()-115)/max(vmax-vmin,1e-9))
             def screen(v):
-                return QPointF(self.width()/2+(v[0]-(min(us)+max(us))/2)*scale,
-                    (self.height()-35)/2+(v[1]-(min(vs)+max(vs))/2)*scale)
+                return QPointF(self.width()/2+(v[0]-uc)*scale,
+                    (self.height()-35)/2+(v[1]-vc)*scale)
             # Precompute projections; painter's ordering is a preview, not a metrology model.
             projected={k:screen(v) for k,v in pts.items()}
             faces=[]
