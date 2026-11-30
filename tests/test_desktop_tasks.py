@@ -791,6 +791,7 @@ def test_offline_compensation_review_worker(window,tmp_path):
     assert dialog.worker is None
     assert dialog.review is not None and dialog.export_button.isEnabled()
     assert dialog.view_3d.isEnabled()
+    assert dialog.simulate.isEnabled()
     assert "Readback passed" in dialog.status.text()
     assert not dialog.plot.grab().isNull()
     assert path.read_text()==source()
@@ -806,3 +807,27 @@ def test_offline_compensation_review_worker(window,tmp_path):
     assert not overlay.surface.show_compensated
     overlay.close()
     dialog.close()
+
+
+def test_compensated_simulation_ui(window):
+    from test_autolevel_compensation import source,snapshot
+    from test_machine_profile import snapshot as settings
+    from pcb_studio.domain.machine_profile import parse_grbl_settings
+    from pcb_studio.infrastructure.cam.autolevel_review import review_stage
+    from pcb_studio.presentation.autolevel_simulation_dialog import SimulationDialog
+    s=snapshot()
+    dialog=SimulationDialog(s,review_stage(source(),s),window)
+    dialog.show()
+    dialog.set_profile(parse_grbl_settings(settings()))
+    dialog.lower.setText("-400,-390,-60")
+    dialog.calculate.click()
+    wait_until(lambda:dialog.worker is None)
+    assert dialog.simulation is not None and dialog.play.isEnabled()
+    assert "WITHIN nominal envelope" in dialog.report.text()
+    dialog.slider.setValue(10000)
+    assert dialog.view.pos==(20.,20.,1.)
+    assert not dialog.view.grab().isNull()
+    dialog.play.click()
+    assert dialog.timer.isActive()
+    dialog.close()
+    assert not dialog.timer.isActive()
