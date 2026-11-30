@@ -120,6 +120,15 @@ class CompensationDialog(QDialog):
         row.addWidget(self.close_button)
         layout.addLayout(row)
 
+    def set_cam_result(self,result):
+        self.source_path=Path("cam-isolation.preview.nc")
+        self.source_label.setText(result.label+" | generated internally and verified")
+        self.show_result(result.review)
+        self.export_button.setEnabled(True)
+        self.view_3d.setEnabled(True)
+        self.simulate.setEnabled(True)
+        self.progress.setValue(1)
+
     def choose_source(self):
         filename,_=QFileDialog.getOpenFileName(self,"Open Studio NC (G1 / G2 / G3)","","NC preview (*.nc);;All files (*)")
         if filename:

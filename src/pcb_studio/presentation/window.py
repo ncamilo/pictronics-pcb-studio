@@ -118,6 +118,9 @@ class StudioWindow(QWidget):
         self.save_nc=QPushButton("Export NC preview")
         self.save_nc.clicked.connect(self.open_nc)
         bar.addWidget(self.save_nc)
+        self.compensate_cam_button=QPushButton("CAM → Autolevel (offline)")
+        self.compensate_cam_button.clicked.connect(self.open_cam_autolevel)
+        bar.addWidget(self.compensate_cam_button)
         bar.addStretch()
         layout.addWidget(QLabel("OFFLINE ONLY  |  Hardware disabled"))
         self.toolbar_scroll=_scroll_row(bar,self)
@@ -371,7 +374,9 @@ class StudioWindow(QWidget):
     def show_task_progress(self,phase):
         if self.busy:
             self.task_status.setText(f"{self._task_name}: {phase}")
-            if self._task_name in ("NC export","Double-sided NC export") and phase.startswith("NC progress "):
+            if self._task_name=="CAM Autolevel" and phase.startswith("Compensating"):
+                self.task_progress.setRange(0,0)
+            if self._task_name in ("NC export","Double-sided NC export","CAM Autolevel") and phase.startswith("NC progress "):
                 number=phase.split("%",1)[0].removeprefix("NC progress ")
                 if number.isdigit():
                     self.task_progress.setRange(0,100)
@@ -1020,6 +1025,68 @@ class StudioWindow(QWidget):
                                                  bottom_setup,bottom_settings,progress=report),
             lambda folder:self.message.setText(f"Double-sided offline NC previews saved: {folder} | DO NOT RUN"))
 
+    def open_cam_autolevel(self):
+        if self.busy or self.cam_job is None:
+            return
+        from PySide6.QtWidgets import QInputDialog
+        from pcb_studio.domain.height_map_file import load_map
+        dialog=NcDialog(self.cam_job,self,frame=self.work_frame,saved=self.nc_settings,
+                        arcs_available=self.project is not None)
+        dialog.setWindowTitle("Autolevel — isolation process settings")
+        dialog.export_button.setText("Next: select isolation stage")
+        if dialog.exec()!=QDialog.DialogCode.Accepted:
+            return
+        try:
+            setup,settings=dialog.selection()
+        except ValueError as exc:
+            self.message.setText("NC settings failed: "+str(exc))
+            return
+        indices=[i for i,s in enumerate(self.cam_job.stages) if s.operation=="isolation"]
+        if not indices:
+            return
+        names=[f"Stage {i+1} — {self.cam_job.copper_side} isolation, {self.cam_job.stages[i].diameter_mm:g} mm" for i in indices]
+        choice,ok=QInputDialog.getItem(self,"Isolation stage","Select tool/stage for offline compensation",names,0,False)
+        if not ok:
+            return
+        filename,_=QFileDialog.getOpenFileName(self,"Select map of SAME PCB face, work origin and fixture",
+                                               "","Height map (*.json)")
+        if not filename:
+            return
+        try:
+            snapshot=load_map(filename)
+        except (ValueError,OSError) as exc:
+            self.message.setText("Height map rejected: "+str(exc))
+            return
+        self.start_cam_autolevel(setup,settings,indices[names.index(choice)],snapshot,**dialog.interpolation_selection())
+
+    def start_cam_autolevel(self,setup,settings,index,snapshot,*,interpolation="linear",arc_tolerance=.001):
+        if self.busy or self.cam_job is None or self.cam_geometry is None:
+            return False
+        from pcb_studio.infrastructure.cam.autolevel_workflow import review_cam_stage
+        try:
+            options=self._nc_interpolation(interpolation,arc_tolerance)
+        except ValueError as exc:
+            self.message.setText("NC settings failed: "+str(exc))
+            return False
+        job,frame=self.cam_job,self.work_frame
+        settings=tuple(settings)
+        start=tuple(self.cam_geometry["stock_bounds"][:2])
+        return self.start_task("CAM Autolevel",
+            lambda report:review_cam_stage(job,setup,settings,index,snapshot,start_xy=start,frame=frame,
+                                           progress=report,**options),
+            self.apply_cam_autolevel)
+
+    def apply_cam_autolevel(self,result):
+        self.message.setText("CAM isolation compensated and checked — offline only.")
+        # Present after finish_task releases the main-window busy state.
+        QTimer.singleShot(0,lambda:self.show_cam_autolevel(result))
+
+    def show_cam_autolevel(self,result):
+        from pcb_studio.presentation.autolevel_review_dialog import CompensationDialog
+        dialog=CompensationDialog(result.snapshot,self)
+        dialog.set_cam_result(result)
+        dialog.exec()
+
     def open_nc(self):
         if self.cam_job is None:
             return
@@ -1223,6 +1290,7 @@ class StudioWindow(QWidget):
                     not any(d.code in ("isolation_pass_rejected","isolation_tool_rejected")
                             for d in self.cam_job.diagnostics))
         self.save_nc.setEnabled(not self.busy and nc_allowed)
+        self.compensate_cam_button.setEnabled(not self.busy and nc_allowed)
         self.previous.setEnabled(self.data is not None and self.slider.value()>0)
         self.next.setEnabled(self.data is not None and self.slider.value()<self.slider.maximum())
         for control in (self.slider,self.stage,self.rapid):

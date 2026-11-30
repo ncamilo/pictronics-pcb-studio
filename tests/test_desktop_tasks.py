@@ -831,3 +831,33 @@ def test_compensated_simulation_ui(window):
     assert dialog.timer.isActive()
     dialog.close()
     assert not dialog.timer.isActive()
+
+
+def test_cam_autolevel_direct_pipeline(window,monkeypatch):
+    from pcb_studio.domain.height_map_file import SavedMap
+    from pcb_studio.domain.autolevel import ScanPlan,plan_grid_counts
+    from pcb_studio.infrastructure.cam.motion_preview import stage_paths
+    assert load(window)
+    assert window.generate_cam(**SETTINGS)
+    assert window.compensate_cam_button.isEnabled()
+    stage=window.cam_job.stages[0]
+    points=[window.work_frame.to_work(xy) for path in stage_paths(stage,window.cam_job) for xy in path]
+    xs,ys=zip(*points)
+    grid=plan_grid_counts(min(xs)-1,max(xs)+1,min(ys)-1,max(ys)+1,3,3)
+    saved=SavedMap(ScanPlan(grid,-2,3,5),(-100.,-100.,-20.),(-.05,)*9,
+                   "2026-11-29T23:00:00+00:00")
+    results=[]
+    monkeypatch.setattr(window,"apply_cam_autolevel",results.append)
+    assert window.start_cam_autolevel(SETUP,PARAMS,0,saved)
+    wait_until(lambda:not window.busy)
+    assert results,window.message.text()
+    result=results[0]
+    assert result.review.min_correction_mm==pytest.approx(-.05,abs=2e-6)
+    assert result.review.preview.cut_segments>0
+    assert not result.review.preview.manufacturing_ready
+    from pcb_studio.presentation.autolevel_review_dialog import CompensationDialog
+    dialog=CompensationDialog(saved,window)
+    dialog.set_cam_result(result)
+    assert dialog.simulate.isEnabled() and dialog.export_button.isEnabled()
+    assert "Readback passed" in dialog.status.text()
+    dialog.close()

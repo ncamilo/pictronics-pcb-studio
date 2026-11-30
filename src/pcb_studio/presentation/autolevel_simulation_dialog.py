@@ -165,8 +165,8 @@ class SimulationDialog(QDialog):
         self.progress.setRange(0,0)
         self.worker=SimulationWorker(self.review,self.snapshot,envelope,self)
         self.worker.result.connect(self.show_result)
-        self.worker.failed.connect(lambda s:self.report.setText("Simulation rejected: "+s))
-        self.worker.finished.connect(self.finished)
+        self.worker.failed.connect(self.show_error)
+        self.worker.finished.connect(self.on_simulation_finished)
         self.worker.start()
 
     def show_result(self,sim):
@@ -185,7 +185,10 @@ class SimulationDialog(QDialog):
         self.seconds=0.
         self.display()
 
-    def finished(self):
+    def show_error(self,message):
+        self.report.setText("Simulation rejected: "+message)
+
+    def on_simulation_finished(self):
         worker=self.worker
         self.worker=None
         worker.deleteLater()
