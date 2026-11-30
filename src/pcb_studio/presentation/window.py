@@ -172,6 +172,9 @@ class StudioWindow(QWidget):
         self.grbl_monitor_button.setToolTip("Connect, home, jog, set work zero and perform physical Autolevel with the existing USB monitor.")
         self.grbl_monitor_button.clicked.connect(self.open_grbl_monitor)
         right.addWidget(self.grbl_monitor_button)
+        self.saved_height_map_button=QPushButton("View saved height map — OFFLINE")
+        self.saved_height_map_button.clicked.connect(self.view_saved_height_map)
+        right.addWidget(self.saved_height_map_button)
         right.addWidget(self.grbl_center)
         # Keep the sidebar's full natural height inside a separately scrolling
         # viewport. It must never impose that height on the main window.
@@ -909,6 +912,11 @@ class StudioWindow(QWidget):
             self.start_task("CAM JSON export",task,
                 lambda _:self.message.setText("CAM JSON exported | Not G-code or a machine program"))
 
+    def view_saved_height_map(self):
+        if not self.busy:
+            from pcb_studio.presentation.height_map_dialog import open_saved_map
+            open_saved_map(self)
+
     def open_autolevel(self):
         if self.busy:
             return
@@ -1190,6 +1198,7 @@ class StudioWindow(QWidget):
         self.machine_profile_button.setEnabled(not self.busy)
         self.grbl_inspector_button.setEnabled(not self.busy)
         self.grbl_monitor_button.setEnabled(not self.busy)
+        self.saved_height_map_button.setEnabled(not self.busy)
         for button in (self.load,self.import_button,self.open_project_button,self.cache_manager):
             button.setEnabled(not self.busy)
         self.save_project_button.setEnabled(not self.busy and bool(self.project_sources))

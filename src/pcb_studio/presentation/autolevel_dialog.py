@@ -398,6 +398,14 @@ class LiveAutolevelDialog(AutolevelDialog):
         for widget in (self.reset_reference_button,self.export_history_button,self.history_status):
             history_row.addWidget(widget)
         self.layout().insertLayout(self.layout().count()-1,history_row)
+        map_row=QHBoxLayout()
+        self.view_surface=QPushButton("3D — last complete scan")
+        self.view_surface.clicked.connect(self.show_surface)
+        self.save_surface=QPushButton("Save last complete map")
+        self.save_surface.clicked.connect(self.save_height_map)
+        for widget in (self.view_surface,self.save_surface):
+            map_row.addWidget(widget)
+        self.layout().insertLayout(self.layout().count()-1,map_row)
         for widget in (*self.bounds,self.x_count,self.y_count,self.z_min,self.z_safe,self.probe_feed,self.xy_feed,self.retract_feed):
             widget.valueChanged.connect(self.refresh_live)
         for widget in (self.grid_mode,self.start_corner):
@@ -473,6 +481,27 @@ class LiveAutolevelDialog(AutolevelDialog):
             return
         self.live_status.setText(f"Exported {len(self.history)} complete scans to {filename}. G54 unchanged.")
 
+    def show_surface(self):
+        if self.running or not self.history:
+            return
+        from pcb_studio.domain.height_map_file import from_record
+        from pcb_studio.presentation.height_map_dialog import HeightMapDialog
+        HeightMapDialog(from_record(self.history[-1]),self).exec()
+
+    def save_height_map(self):
+        if self.running or not self.history:
+            return
+        from pcb_studio.domain.height_map_file import from_record,save_map
+        filename,_=QFileDialog.getSaveFileName(self,"Save raw measured map","pcb-height-map.json","Height map (*.json)")
+        if not filename:
+            return
+        try:
+            save_map(filename,from_record(self.history[-1]))
+        except (OSError,ValueError) as exc:
+            self.live_status.setText("Save failed: "+str(exc))
+            return
+        self.live_status.setText("Raw map saved for offline viewing. G54 unchanged.")
+
     def refresh_live(self,*_):
         m=self.monitor
         ready=not self.running and m.autolevel_button.isEnabled() and m.worker is not None
@@ -480,6 +509,8 @@ class LiveAutolevelDialog(AutolevelDialog):
         self.capture.setEnabled(ready)
         self.reset_reference_button.setEnabled(not self.running and self.baseline is not None)
         self.export_history_button.setEnabled(not self.running and bool(self.history))
+        self.view_surface.setEnabled(not self.running and bool(self.history))
+        self.save_surface.setEnabled(not self.running and bool(self.history))
         self.history_status.setText(f"History: {len(self.history)} complete scans (last 50; export before closing)")
         self.run_scan.setToolTip("Click to measure directly after verifying setup, probe and physical clearance. Session authorization and controller checks remain required.")
         try:

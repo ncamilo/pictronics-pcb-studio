@@ -682,6 +682,7 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
             assert "Reference scan stored" in live.repeat_status.text()
             assert live.baseline_number==1 and len(live.history)==1
             assert live.export_history_button.isEnabled()
+            assert live.view_surface.isEnabled() and live.save_surface.isEnabled()
             assert live.run_scan.isEnabled()
             live.run_scan.click()
             wait_until(lambda:not live.running)
@@ -755,4 +756,21 @@ def test_autolevel_bcnc_example_preset(window):
     assert p.grid.x[-1]==160 and p.grid.y[-1]==150
     assert p.max_probe_travel==4
     assert (p.probe_feed,p.xy_feed,p.retract_feed)==(5,1000,300)
+    dialog.close()
+
+
+def test_saved_surface_raster_preview(window):
+    from pcb_studio.domain.height_map_file import SavedMap
+    from pcb_studio.domain.autolevel import ScanPlan,plan_grid_counts
+    from pcb_studio.presentation.height_map_dialog import HeightMapDialog
+    snapshot=SavedMap(ScanPlan(plan_grid_counts(10,50,10,55,6,6),-2,1,5),
+        (-377.,-377.,-40.),tuple(-.084-i*.004 for i in range(36)),
+        "2026-11-29T23:00:00+00:00")
+    assert window.saved_height_map_button.isEnabled()
+    dialog=HeightMapDialog(snapshot,window)
+    dialog.show()
+    QTest.qWait(30)
+    assert not dialog.surface.grab().isNull()
+    assert dialog.surface.map.complete
+    assert dialog.surface.map.grid.x[0]==10
     dialog.close()
