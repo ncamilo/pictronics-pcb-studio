@@ -5,7 +5,7 @@ from time import monotonic
 from PySide6.QtCore import QThread,Signal
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QGridLayout,QLabel,
     QPushButton,QComboBox,QCheckBox,QPlainTextEdit,QLineEdit,QMessageBox,
-    QWidget,QScrollArea,QFrame,QDoubleSpinBox,QFileDialog)
+    QWidget,QScrollArea,QFrame,QDoubleSpinBox,QFileDialog,QProgressBar)
 from pcb_studio.infrastructure.cnc import grbl_monitor as monitor
 from pcb_studio.infrastructure.cnc import grbl_inspector as inspector
 
@@ -27,6 +27,9 @@ class MonitorWorker(QThread):
     scan_rejected=Signal(str)
     preflight_done=Signal(object)
     preflight_rejected=Signal(str)
+    dry_progress=Signal(object)
+    dry_done=Signal(object)
+    dry_rejected=Signal(str)
 
     def __init__(self,device,parent=None,*,factory=monitor.QuerySession):
         super().__init__(parent)
@@ -37,6 +40,7 @@ class MonitorWorker(QThread):
         self.jog_abort=Event()
         self.probe_abort=Event()
         self.scan_abort=Event()
+        self.dry_abort=Event()
         self.probe_result=None
 
     def request(self,command):
@@ -102,6 +106,17 @@ class MonitorWorker(QThread):
         self.scan_abort.clear()
         try:
             self.commands.put_nowait(("autolevel",plan,g54,start))
+            return True
+        except Full:
+            return False
+
+    def request_dry_run(self,plan):
+        from pcb_studio.infrastructure.cnc.dry_run_plan import DryRunPlan
+        if self.stop_requested.is_set() or not isinstance(plan,DryRunPlan):
+            return False
+        self.dry_abort.clear()
+        try:
+            self.commands.put_nowait(("dry_run_xy",plan))
             return True
         except Full:
             return False
@@ -195,6 +210,8 @@ class MonitorWorker(QThread):
                     self.log.emit("Queued operation discarded: controller state requires review.")
                     if isinstance(command,tuple) and command[0]=="dry_run_preflight":
                         self.preflight_rejected.emit("Controller state requires review")
+                    if isinstance(command,tuple) and command[0]=="dry_run_xy":
+                        self.dry_rejected.emit("Controller state requires review; no dry-run movement requested")
                     continue
                 if command=="supervised_home":
                     self.probe_result=None
@@ -239,6 +256,21 @@ class MonitorWorker(QThread):
                     if isinstance(result,ProbeResult):
                         self.probe_result=result
                     self.probed.emit(result)
+                elif isinstance(command,tuple) and command[0]=="dry_run_xy":
+                    self.probe_result=None
+                    from pcb_studio.infrastructure.cnc.grbl_dry_run import run_dry_xy
+                    try:
+                        result=run_dry_xy(session,envelope,command[1],authorized=True,
+                            abort_requested=lambda:self.dry_abort.is_set() or self.stop_requested.is_set(),
+                            progress=lambda n,total,r:self.dry_progress.emit((n,total,r)))
+                    except Exception as exc:
+                        envelope=None
+                        self.jog_ready.emit(None)
+                        self.dry_rejected.emit(str(exc) or type(exc).__name__)
+                        if session.port is None:
+                            raise
+                        continue
+                    self.dry_done.emit(result)
                 elif isinstance(command,tuple) and command[0]=="dry_run_preflight":
                     from pcb_studio.infrastructure.cnc.dry_run_preflight import check_live_preflight
                     try:
@@ -315,6 +347,8 @@ class GrblMonitorDialog(QDialog):
         self.probing=False
         self.scanning=False
         self.preflight_pending=False
+        self.dry_running=False
+        self.dry_plan=None
         self.autolevel_dialog=None
         self.jog_envelope=None
         self.homing_verified=False
@@ -342,7 +376,7 @@ class GrblMonitorDialog(QDialog):
                     "known working limits, unobstructed travel and emergency stop accessible. Stay at the machine. "
                     "Before Homing remove the probe and clear all axes; before Jog or Probe verify clearance. "
                     "Opening USB may reset the controller. Buttons command physical motion directly. "
-                    "USB abort cannot guarantee a physical stop. No firmware settings writes or machining streaming.")
+                    "USB abort cannot guarantee a physical stop. No firmware settings writes or machining streaming. XY-only dry run is physical motion.")
         note.setWordWrap(True)
         layout.addWidget(note)
         row=QHBoxLayout()
@@ -497,6 +531,29 @@ class GrblMonitorDialog(QDialog):
         self.preflight_status.setWordWrap(True)
         layout.addWidget(self.preflight_button)
         layout.addWidget(self.preflight_status)
+        dry_row=QHBoxLayout()
+        self.dry_load=QPushButton("Load XY-only dry-run plan")
+        self.dry_load.clicked.connect(self.open_dry_plan)
+        self.dry_start=QPushButton("START XY DRY RUN — physical")
+        self.dry_start.clicked.connect(self.start_dry_run)
+        self.dry_cancel=QPushButton("Abort dry run")
+        self.dry_cancel.clicked.connect(self.cancel_dry_run)
+        for widget in (self.dry_load,self.dry_start,self.dry_cancel):
+            dry_row.addWidget(widget)
+        layout.addLayout(dry_row)
+        self.dry_summary=QLabel("No XY-only plan loaded.")
+        self.dry_summary.setWordWrap(True)
+        layout.addWidget(self.dry_summary)
+        self.dry_consent=QCheckBox("Spindle physically isolated, probe removed, correct fixture and clear XY travel at this Z; emergency stop accessible")
+        self.dry_consent.toggled.connect(self.refresh)
+        layout.addWidget(self.dry_consent)
+        self.dry_progress=QProgressBar()
+        self.dry_progress.setRange(0,1)
+        self.dry_progress.setValue(0)
+        layout.addWidget(self.dry_progress)
+        self.dry_status=QLabel("No dry run executed. Position manually; no automatic approach.")
+        self.dry_status.setWordWrap(True)
+        layout.addWidget(self.dry_status)
         self.refresh_inputs()
         self.capacity_label=QLabel("Reported capacities: unknown (send $I)")
         layout.addWidget(self.capacity_label)
@@ -575,6 +632,9 @@ class GrblMonitorDialog(QDialog):
         self.worker.scan_rejected.connect(self.on_scan_rejected)
         self.worker.preflight_done.connect(self.on_preflight_done)
         self.worker.preflight_rejected.connect(self.on_preflight_rejected)
+        self.worker.dry_progress.connect(self.on_dry_progress)
+        self.worker.dry_done.connect(self.on_dry_done)
+        self.worker.dry_rejected.connect(self.on_dry_rejected)
         self.worker.controller_notice.connect(self.on_controller_notice)
         self.worker.finished.connect(self.on_finished)
         self.refresh()
@@ -587,6 +647,10 @@ class GrblMonitorDialog(QDialog):
             self.refresh()
 
     def on_controller_notice(self,data):
+        self.clear_dry_consent()
+        if self.dry_running:
+            self.dry_running=False
+            self.dry_status.setText("Dry run interrupted; verify physical stop. No automatic resume.")
         if self.preflight_pending:
             self.preflight_pending=False
             self.preflight_status.setText("Preflight interrupted; no motion authorization.")
@@ -894,6 +958,95 @@ class GrblMonitorDialog(QDialog):
                                   f"surface MPos Z={result.surface_z:.3f} mm; surface WPos Z={result.surface_z-result.g54_before[2]:.3f} mm. Returned to start. G54 unchanged.")
         self.refresh()
 
+    def clear_dry_consent(self):
+        self.dry_consent.blockSignals(True)
+        self.dry_consent.setChecked(False)
+        self.dry_consent.blockSignals(False)
+
+    def open_dry_plan(self):
+        if not self.dry_load.isEnabled():
+            return
+        from pcb_studio.infrastructure.cnc.dry_run_plan import load_plan
+        filename,_=QFileDialog.getOpenFileName(self,"Open XY-only dry-run plan","","JSON (*.json)")
+        if not filename:
+            return
+        self.dry_plan=None
+        self.clear_dry_consent()
+        self.dry_summary.setText("No valid XY-only plan loaded.")
+        self.dry_progress.setRange(0,1)
+        self.dry_progress.setValue(0)
+        try:
+            plan=load_plan(filename)
+        except (ValueError,OSError) as exc:
+            self.dry_status.setText("Plan rejected: "+str(exc))
+            self.refresh()
+            return
+        self.set_dry_plan(plan)
+
+    def set_dry_plan(self,plan):
+        if self.dry_running:
+            return
+        from pcb_studio.infrastructure.cnc.dry_run_plan import DryRunPlan
+        if not isinstance(plan,DryRunPlan):
+            raise ValueError("XY-only plan required")
+        self.dry_plan=plan
+        self.clear_dry_consent()
+        self.dry_summary.setText(f"Work start XYZ {plan.request.start} mm | "
+            f"{len(plan.points)} segments | {plan.distance:.2f} mm | F{plan.feed:g} mm/min | "
+            f"G54 {plan.request.g54} mm. Verify source, board face and actual clearance.")
+        self.dry_progress.setRange(0,len(plan.points))
+        self.dry_progress.setValue(0)
+        self.dry_status.setText("Manually jog to the listed start XYZ. No Z motion or spindle commands will be sent.")
+        self.refresh()
+
+    def start_dry_run(self):
+        if not self.dry_start.isEnabled() or self.worker is None or self.dry_plan is None or not self.dry_consent.isChecked():
+            return
+        if not self.worker.request_dry_run(self.dry_plan):
+            self.dry_status.setText("Queue busy; no dry run requested.")
+            self.clear_dry_consent()
+            self.refresh()
+            return
+        self.dry_running=True
+        self.last_probe=None
+        self.clear_dry_consent()
+        self.dry_progress.setValue(0)
+        self.dry_status.setText("Fresh preflight pending; then supervised XY-only motion. Stay at machine.")
+        self.refresh()
+
+    def cancel_dry_run(self):
+        if self.dry_running and self.worker is not None:
+            self.worker.dry_abort.set()
+            self.dry_status.setText("Abort requested — physical stop not confirmed.")
+            self.refresh()
+
+    def on_dry_progress(self,data):
+        if not self.dry_running:
+            return
+        n,total,r=data
+        self.dry_progress.setValue(n)
+        self.show_reading(r)
+        if not self.worker.dry_abort.is_set():
+            self.dry_status.setText(f"Verified Idle endpoints: {n}/{total} | MPos {r.status.mpos}")
+
+    def on_dry_done(self,result):
+        self.dry_running=False
+        self.clear_dry_consent()
+        self.dry_progress.setValue(result.completed)
+        self.show_reading(result.reading)
+        self.dry_status.setText(f"XY dry run complete: {result.completed}/{result.total} endpoints verified; "
+            "Idle, constant Z and G54 confirmed. No cutting approval.")
+        self.refresh()
+
+    def on_dry_rejected(self,message):
+        self.dry_running=False
+        self.clear_dry_consent()
+        self.homing_verified=False
+        self.jog_envelope=None
+        self.home_status.setText("Dry run interrupted; verify physical stop and home again.")
+        self.dry_status.setText("Dry run stopped/rejected: "+message+" | No automatic resume; physical stop not guaranteed.")
+        self.refresh()
+
     def open_preflight(self):
         if not self.preflight_button.isEnabled():
             return
@@ -963,12 +1116,12 @@ class GrblMonitorDialog(QDialog):
         self.refresh()
 
     def send_query(self):
-        if self.online and not self.homing and not self.jogging and not self.zero_pending and not self.probing and not self.scanning and not self.preflight_pending and self.worker is not None:
+        if self.online and not self.homing and not self.jogging and not self.zero_pending and not self.probing and not self.scanning and not self.preflight_pending and not self.dry_running and self.worker is not None:
             if not self.worker.request(self.command.currentText()):
                 self.console.appendPlainText("Query queue busy")
 
     def disconnect_port(self):
-        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering or self.scanning or self.preflight_pending:
+        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering or self.scanning or self.preflight_pending or self.dry_running:
             return
         if self.worker is not None:
             self.online=False
@@ -983,6 +1136,10 @@ class GrblMonitorDialog(QDialog):
             self.refresh()
 
     def on_failure(self,message):
+        self.clear_dry_consent()
+        if self.dry_running:
+            self.dry_running=False
+            self.dry_status.setText("Dry run interrupted; verify physical stop. No automatic resume.")
         if self.preflight_pending:
             self.preflight_pending=False
             self.preflight_status.setText("Preflight interrupted; no motion authorization.")
@@ -1018,6 +1175,10 @@ class GrblMonitorDialog(QDialog):
         self.refresh()
 
     def on_finished(self):
+        self.clear_dry_consent()
+        if self.dry_running:
+            self.dry_running=False
+            self.dry_status.setText("Dry run interrupted; verify physical stop. No automatic resume.")
         if self.preflight_pending:
             self.preflight_pending=False
             self.preflight_status.setText("Preflight interrupted; no motion authorization.")
@@ -1064,7 +1225,7 @@ class GrblMonitorDialog(QDialog):
 
     def refresh(self,*_):
         idle=self.worker is None
-        motion=self.homing or self.jogging or self.zero_pending or self.probing or self.recovering or self.scanning or self.preflight_pending
+        motion=self.homing or self.jogging or self.zero_pending or self.probing or self.recovering or self.scanning or self.preflight_pending or self.dry_running
         self.connect_button.setEnabled(idle and self.consent.isChecked() and self.ports.currentData() is not None)
         self.disconnect_button.setEnabled(not idle and not motion and not self.worker.stop_requested.is_set())
         for widget in (self.ports,self.scan,self.consent):
@@ -1099,6 +1260,22 @@ class GrblMonitorDialog(QDialog):
                    and self.jog_envelope is not None and r is not None
                    and stopped(r,self.capacities))
         self.preflight_button.setEnabled(jog_ready)
+        self.dry_load.setEnabled(not motion)
+        # Consent is per run, never retained across another operation or loss of readiness.
+        start_ok=False
+        if jog_ready and self.dry_plan is not None:
+            from pcb_studio.infrastructure.cnc.grbl_jog import close_enough
+            request=self.dry_plan.request
+            target=tuple(a+b for a,b in zip(request.start,request.g54))
+            pos=r.status.mpos
+            start_ok=(close_enough(pos[:2],target[:2],.025) and abs(pos[2]-target[2])<=.002
+                      and self.jog_envelope.minimum_machine_xyz==request.lower)
+        if not start_ok:
+            self.clear_dry_consent()
+        self.dry_consent.setEnabled(start_ok)
+        self.dry_start.setEnabled(start_ok and self.dry_consent.isChecked())
+        self.dry_start.setToolTip("Requires verified home, stopped controller, exact planned start and explicit physical clearance confirmation. Fresh preflight repeats before motion.")
+        self.dry_cancel.setEnabled(self.dry_running and self.worker is not None and not self.worker.dry_abort.is_set())
         self.jog_step.setEnabled(jog_ready)
         self.direct_jog.setEnabled(jog_ready)
         if jog_ready and self.arm_after_home:
@@ -1169,7 +1346,7 @@ class GrblMonitorDialog(QDialog):
         self.use.setEnabled(valid)
 
     def done(self,result):
-        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering or self.scanning or self.preflight_pending:
+        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering or self.scanning or self.preflight_pending or self.dry_running:
             self.console.appendPlainText("Motion pending; abort or wait for controller completion before closing.")
             return
         if self.worker is not None:
@@ -1179,7 +1356,7 @@ class GrblMonitorDialog(QDialog):
         super().done(result)
 
     def closeEvent(self,event):
-        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering or self.scanning or self.preflight_pending:
+        if self.homing or self.jogging or self.zero_pending or self.probing or self.recovering or self.scanning or self.preflight_pending or self.dry_running:
             self.console.appendPlainText("Motion pending; abort or wait for controller completion before closing.")
             event.ignore()
             return

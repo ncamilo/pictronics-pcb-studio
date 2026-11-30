@@ -249,7 +249,7 @@ class SimulationDialog(QDialog):
             save_plan(filename,plan)
             self.report.setText(self.report.text()+f"\nXY-only plan saved: {len(plan.points)} points, "
                 f"{plan.distance:.2f} mm, F{plan.feed:g}, work start {plan.request.start}. "
-                "No physical execution UI yet.")
+                "Use Machine Control / Dry run after CI validation; verify physical clearance.")
         except (ValueError,OSError) as exc:
             self.report.setText(self.report.text()+"\nPlan save rejected: "+str(exc))
 

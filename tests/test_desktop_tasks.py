@@ -882,3 +882,99 @@ def test_compensated_virtual_stream_ui(window):
     assert not dialog.resume.isEnabled()
     dialog.close()
     assert not dialog.timer.isActive()
+
+
+def test_live_dry_run_ui_supervised_worker(window,monkeypatch):
+    from pcb_studio.presentation import grbl_monitor_dialog as ui
+    from pcb_studio.infrastructure.cnc import grbl_monitor as m,grbl_homing,grbl_dry_run
+    from test_grbl_jog import SETTINGS as GRBL_SETTINGS
+    from test_grbl_dry_run import model
+    plan,_=model()
+    entered,release=Event(),Event()
+    calls=[]
+    monkeypatch.setattr(ui.inspector,"list_ports",lambda:(ui.inspector.PortInfo("COM5","Fake"),))
+    class FakeSession:
+        notices=()
+        critical_alarm=False
+        def __init__(self,device,log=None):
+            self.latest=m.parse_reading("<Alarm|MPos:0,0,0|Bf:35,254|FS:0,0>")
+            self.settings=None
+            self.capacities=None
+            self.port=object()
+        def open(self):
+            return self.latest
+        def observe(self):
+            return self.latest
+        def close(self):
+            self.port=None
+    def home(s,**kwargs):
+        s.settings=GRBL_SETTINGS
+        s.capacities=(35,254)
+        s.latest=m.parse_reading("<Idle|MPos:-377,-377,-3|Bf:35,254|FS:0,0>")
+        return s.latest
+    def run(s,e,p,*,authorized,abort_requested,progress):
+        calls.append((get_ident(),p,authorized))
+        entered.set()
+        if not release.wait(5):
+            raise ValueError("Test timed out")
+        if abort_requested():
+            raise ValueError("Dry run cancelled")
+        for n in range(1,len(p.points)+1):
+            progress(n,len(p.points),s.latest)
+        return grbl_dry_run.DryRunResult(s.latest,len(p.points),len(p.points))
+    monkeypatch.setattr(grbl_homing,"supervised_home",home)
+    monkeypatch.setattr(grbl_dry_run,"run_dry_xy",run)
+    original=ui.MonitorWorker
+    sessions=[]
+    def factory(*args,**kwargs):
+        s=FakeSession(*args,**kwargs)
+        sessions.append(s)
+        return s
+    monkeypatch.setattr(ui,"MonitorWorker",lambda device,parent:original(device,parent,factory=factory))
+    d=ui.GrblMonitorDialog(window)
+    d.show()
+    d.set_dry_plan(plan)
+    assert not d.dry_start.isEnabled()
+    d.consent.setChecked(True)
+    d.connect_button.click()
+    wait_until(lambda:d.online)
+    try:
+        d.home_button.click()
+        wait_until(lambda:d.jog_envelope is not None and not d.homing)
+        assert not d.dry_start.isEnabled()
+        x,y,z=(a+b for a,b in zip(plan.request.start,plan.request.g54))
+        sessions[0].latest=m.parse_reading(f"<Idle|MPos:{x},{y},{z}|Bf:35,254|FS:0,0>")
+        wait_until(lambda:d.dry_consent.isEnabled())
+        assert not d.dry_start.isEnabled()
+        d.dry_consent.setChecked(True)
+        assert d.dry_start.isEnabled()
+        d.dry_start.click()
+        wait_until(entered.is_set)
+        assert d.dry_running and d.dry_cancel.isEnabled()
+        assert not d.home_button.isEnabled() and not d.disconnect_button.isEnabled()
+        assert not d.send.isEnabled() and not d.dry_load.isEnabled()
+        assert not d.dry_consent.isChecked()
+        release.set()
+        wait_until(lambda:not d.dry_running)
+        assert d.dry_progress.value()==len(plan.points)
+        assert "complete" in d.dry_status.text()
+        assert calls[0][0]!=get_ident() and calls[0][1:]==(plan,True)
+        assert not d.dry_start.isEnabled()
+        entered.clear()
+        release.clear()
+        d.dry_consent.setChecked(True)
+        d.dry_start.click()
+        wait_until(entered.is_set)
+        d.dry_cancel.click()
+        assert not d.dry_cancel.isEnabled()
+        release.set()
+        wait_until(lambda:not d.dry_running)
+        assert "cancelled" in d.dry_status.text()
+        assert not d.homing_verified and not d.dry_start.isEnabled()
+    finally:
+        release.set()
+        wait_until(lambda:not d.dry_running)
+        if d.worker is not None:
+            d.disconnect_port()
+            wait_until(lambda:d.worker is None)
+        d.close()
