@@ -39,7 +39,7 @@ class ProfileView(QWidget):
             p.setPen(QColor("#e7edf6"))
             r=self.review
             if r is None:
-                p.drawText(20,30,"Select a linear Studio NC file to compare.")
+                p.drawText(20,30,"Select a Studio NC file to compare.")
                 return
             lo=min(min(s.original_z,s.start_z,s.end_z) for s in r.profile)
             hi=max(max(s.original_z,s.start_z,s.end_z) for s in r.profile)
@@ -81,10 +81,10 @@ class CompensationDialog(QDialog):
         note=QLabel(f"Raw work Z reference, G54 at acquisition: {snapshot.g54} mm.\n"
             f"Map coverage X {g.x[0]:g} to {g.x[-1]:g}, Y {g.y[0]:g} to {g.y[-1]:g} mm.\n"
             "Source and map must use the same work origin, board face and fixture. "
-            "This is not verified by the file format. Linear Studio stage files only. No machine motion.")
+            "This is not verified by the file format. Studio linear and explicit XY arc stages only. No machine motion.")
         note.setWordWrap(True)
         layout.addWidget(note)
-        self.source_button=QPushButton("Open linear Studio NC")
+        self.source_button=QPushButton("Open Studio NC (G1 / G2 / G3)")
         self.source_button.clicked.connect(self.choose_source)
         layout.addWidget(self.source_button)
         self.source_label=QLabel("No source selected.")
@@ -113,7 +113,7 @@ class CompensationDialog(QDialog):
         layout.addLayout(row)
 
     def choose_source(self):
-        filename,_=QFileDialog.getOpenFileName(self,"Open linear Studio NC","","NC preview (*.nc);;All files (*)")
+        filename,_=QFileDialog.getOpenFileName(self,"Open Studio NC (G1 / G2 / G3)","","NC preview (*.nc);;All files (*)")
         if filename:
             self.start_review(filename)
 
@@ -141,8 +141,9 @@ class CompensationDialog(QDialog):
         self.plot.review=review
         self.plot.update()
         p=review.preview
-        self.status.setText(f"Readback passed | {p.source_moves+2} → {p.output_moves} moves | "
-            f"{p.cut_segments} cutting segments\n"
+        self.status.setText(f"Readback passed | {review.original_moves} → {p.output_moves} moves | "
+            f"{p.cut_segments} cutting segments | {review.arc_count} arcs expanded\n"
+            f"Arc XY bound {review.max_arc_xy_error_mm*1000:.3f} µm | "
             f"Corrected Z range {p.z_min:.3f} to {p.z_max:.3f} mm | "
             f"Correction {review.min_correction_mm*1000:.1f} to {review.max_correction_mm*1000:.1f} µm | "
             f"Model error {review.max_depth_error_mm*1000:.3f} µm\n"

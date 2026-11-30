@@ -1,5 +1,5 @@
 """Independent readback of compensated offline words against source XY and map."""
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 from math import hypot
 from hashlib import sha256
 import re
@@ -28,12 +28,22 @@ class Review:
     max_depth_error_mm: float
     min_correction_mm: float
     max_correction_mm: float
+    arc_count: int=0
+    max_arc_xy_error_mm: float=0.
+    original_moves: int=0
 
 def verify_compensation(source,snapshot,preview):
     """Parse serialized result. Check source order, depth, endpoints, feed and clearance.
     Profile is bounded to the first 5000 cutting segments; validation covers all.
     """
     require(preview.source_sha256==sha256(source.encode("ascii")).hexdigest(),"Source hash mismatch")
+    from pcb_studio.infrastructure.cam.autolevel_arcs import has_arc_modes,linearize_arcs
+    if has_arc_modes(source):
+        expanded=linearize_arcs(source,snapshot)
+        normalized=replace(preview,source_sha256=sha256(expanded.source.encode("ascii")).hexdigest())
+        result=verify_compensation(expanded.source,snapshot,normalized)
+        return replace(result,preview=preview,arc_count=expanded.arcs,
+                       max_arc_xy_error_mm=expanded.max_xy_error_mm,original_moves=expanded.original_moves)
     src=source.splitlines()
     require(src[:4]==[HEADER,"G21","G90","G94"] and src[-1]==FOOTER,"Source envelope")
     raw=preview.text.splitlines()
@@ -149,7 +159,16 @@ def verify_compensation(source,snapshot,preview):
     require(depth is None and count>0 and next(it,None) is None,"Extra or incomplete output")
     require(count==preview.cut_segments and output_count==preview.output_moves and
             preview.source_moves==len(src)-7,"Movement count mismatch")
-    return Review(preview,tuple(profile),distance,profile[-1].distance_end,err,min(corrections),max(corrections))
+    return Review(preview,tuple(profile),distance,profile[-1].distance_end,err,min(corrections),max(corrections),
+                  original_moves=preview.source_moves+2)
 
 def review_stage(source,snapshot):
+    from pcb_studio.infrastructure.cam.autolevel_arcs import has_arc_modes,linearize_arcs
+    if has_arc_modes(source):
+        expanded=linearize_arcs(source,snapshot)
+        p=compensate_stage(expanded.source,snapshot)
+        result=verify_compensation(expanded.source,snapshot,p)
+        return replace(result,preview=replace(p,source_sha256=sha256(source.encode("ascii")).hexdigest()),
+                       arc_count=expanded.arcs,max_arc_xy_error_mm=expanded.max_xy_error_mm,
+                       original_moves=expanded.original_moves)
     return verify_compensation(source,snapshot,compensate_stage(source,snapshot))
