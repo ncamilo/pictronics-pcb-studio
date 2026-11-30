@@ -774,3 +774,23 @@ def test_saved_surface_raster_preview(window):
     assert dialog.surface.map.complete
     assert dialog.surface.map.grid.x[0]==10
     dialog.close()
+
+
+def test_offline_compensation_review_worker(window,tmp_path):
+    from pcb_studio.presentation.autolevel_review_dialog import CompensationDialog
+    from test_autolevel_compensation import source,snapshot
+    path=tmp_path/"linear.preview.nc"
+    path.write_text(source(),encoding="ascii")
+    dialog=CompensationDialog(snapshot(),window)
+    dialog.show()
+    dialog.start_review(path)
+    for _ in range(200):
+        QTest.qWait(10)
+        if dialog.worker is None:
+            break
+    assert dialog.worker is None
+    assert dialog.review is not None and dialog.export_button.isEnabled()
+    assert "Readback passed" in dialog.status.text()
+    assert not dialog.plot.grab().isNull()
+    assert path.read_text()==source()
+    dialog.close()

@@ -104,9 +104,16 @@ class HeightMapDialog(QDialog):
             row.addWidget(label)
             row.addWidget(slider,1)
             layout.addLayout(row)
+        compare=QPushButton("Compare original / compensated NC")
+        compare.clicked.connect(self.compare_nc)
+        layout.addWidget(compare)
         close=QPushButton("Close")
         close.clicked.connect(self.reject)
         layout.addWidget(close)
+
+    def compare_nc(self):
+        from pcb_studio.presentation.autolevel_review_dialog import CompensationDialog
+        CompensationDialog(self.surface.snapshot,self).exec()
 
 def open_saved_map(parent):
     filename,_=QFileDialog.getOpenFileName(parent,"Open saved surface (offline)","","Height map (*.json)")
