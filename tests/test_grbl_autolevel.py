@@ -178,3 +178,20 @@ def test_too_high_requires_manual_positioning(monkeypatch):
     with pytest.raises(ValueError,match="more than 10"):
         a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False,allow_positioning=True)
     assert not calls
+
+
+def test_history_csv_raw_coordinates_and_reference(monkeypatch):
+    import csv
+    from io import StringIO
+    s,e,p,calls=setup(monkeypatch)
+    out=a.scan_autolevel(s,e,p,authorized=True,abort_requested=lambda:False)
+    records=[a.ScanRecord(n,"2026-11-29T20:00:00+00:00",p,out,1) for n in (1,2)]
+    rows=list(csv.DictReader(StringIO(a.scan_history_csv(records))))
+    assert len(rows)==12
+    assert rows[0]["planned_x_mm"]=="0.000000"
+    assert rows[0]["machine_z_mm"]=="-40.000000"
+    assert rows[0]["g54_z_mm"]=="-40.000000"
+    assert rows[0]["work_z_mm"]=="0.000000"
+    assert rows[6]["scan"]=="2" and rows[6]["reference_scan"]=="1"
+    assert rows[2]["work_z_mm"]=="0.100000"
+    assert rows[2]["probe_feed_mm_min"]=="5"

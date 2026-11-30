@@ -669,11 +669,9 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
             assert live.current_plan().effective_point_timeout_s==51
             live.probe_feed.setValue(5)
             assert live.current_plan().effective_point_timeout_s==69
-            assert not live.run_scan.isEnabled()
-            live.run_scan.click()
-            assert not live.running
-            live.scan_consent.setChecked(True)
+            assert not hasattr(live,"scan_consent")
             assert live.run_scan.isEnabled()
+            assert not live.export_history_button.isEnabled()
             live.run_scan.click()
             assert live.running and dialog.scanning and not dialog.disconnect_button.isEnabled()
             assert not live.generate.isEnabled() and not live.close_button.isEnabled()
@@ -682,13 +680,21 @@ def test_supervised_jog_ui_worker_lifecycle(window,monkeypatch):
             assert live.progress.value()==9 and live.height_map.complete
             assert dialog.direct_jog.isChecked()
             assert "Reference scan stored" in live.repeat_status.text()
+            assert live.baseline_number==1 and len(live.history)==1
+            assert live.export_history_button.isEnabled()
             assert live.run_scan.isEnabled()
             live.run_scan.click()
             wait_until(lambda:not live.running)
             assert "maximum difference 0.0" in live.repeat_status.text()
+            assert len(live.history)==2 and live.history[-1].reference_number==1
+            live.reset_reference_button.click()
+            assert live.baseline is None and len(live.history)==2
+            live.run_scan.click()
+            wait_until(lambda:not live.running)
+            assert live.baseline_number==3 and len(live.history)==3
             live.probe_feed.setValue(6)
-            assert not live.scan_consent.isChecked() and not live.run_scan.isEnabled()
-            assert [v[0] for v in calls][-2:]==["scan","scan"]
+            assert live.run_scan.isEnabled()
+            assert [v[0] for v in calls][-3:]==["scan","scan","scan"]
             assert calls[-1][1]!=get_ident()
         finally:
             dialog.autolevel_dialog=None

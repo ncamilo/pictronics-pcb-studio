@@ -1,7 +1,10 @@
 """Offline Autolevel planning and manually entered heights. No CNC connection."""
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QGridLayout,QLabel,
-    QDoubleSpinBox,QPushButton,QTableWidget,QTableWidgetItem,QMessageBox,QSpinBox,QComboBox,QProgressBar,QAbstractItemView,QCheckBox)
+    QDoubleSpinBox,QPushButton,QTableWidget,QTableWidgetItem,QMessageBox,QSpinBox,QComboBox,QProgressBar,QAbstractItemView,QFileDialog)
 from PySide6.QtGui import QColor
+from collections import deque
+from datetime import datetime,timezone
+from pathlib import Path
 from pcb_studio.domain.autolevel import plan_grid,plan_grid_counts,HeightMap,ScanPlan
 
 class AutolevelDialog(QDialog):
@@ -350,6 +353,9 @@ class LiveAutolevelDialog(AutolevelDialog):
         self.running=False
         self.baseline=None
         self.baseline_plan=None
+        self.baseline_number=None
+        self.history=deque(maxlen=50)
+        self.scan_number=0
         self.active_plan=None
         self.setWindowTitle("Autolevel — supervised direct PCB contact")
         self.layout().itemAt(0).widget().setText(
@@ -375,9 +381,6 @@ class LiveAutolevelDialog(AutolevelDialog):
         self.position_hint=QLabel("")
         self.position_hint.setWordWrap(True)
         self.layout().insertWidget(self.layout().count()-2,self.position_hint)
-        self.scan_consent=QCheckBox("Scan ready — setup, probe and clearance verified")
-        self.scan_consent.toggled.connect(self.refresh_live)
-        self.layout().insertWidget(self.layout().count()-2,self.scan_consent)
         self.progress=QProgressBar()
         self.layout().insertWidget(self.layout().count()-1,self.progress)
         self.live_status=QLabel("No physical measurement yet.")
@@ -386,10 +389,19 @@ class LiveAutolevelDialog(AutolevelDialog):
         self.repeat_status=QLabel("First complete scan becomes the repeatability reference for this window.")
         self.repeat_status.setWordWrap(True)
         self.layout().insertWidget(self.layout().count()-1,self.repeat_status)
+        history_row=QHBoxLayout()
+        self.reset_reference_button=QPushButton("Reset repeatability reference")
+        self.reset_reference_button.clicked.connect(self.reset_reference)
+        self.export_history_button=QPushButton("Export scans CSV")
+        self.export_history_button.clicked.connect(self.export_history)
+        self.history_status=QLabel("History: 0 complete scans")
+        for widget in (self.reset_reference_button,self.export_history_button,self.history_status):
+            history_row.addWidget(widget)
+        self.layout().insertLayout(self.layout().count()-1,history_row)
         for widget in (*self.bounds,self.x_count,self.y_count,self.z_min,self.z_safe,self.probe_feed,self.xy_feed,self.retract_feed):
-            widget.valueChanged.connect(self.invalidate_scan_consent)
+            widget.valueChanged.connect(self.refresh_live)
         for widget in (self.grid_mode,self.start_corner):
-            widget.currentIndexChanged.connect(self.invalidate_scan_consent)
+            widget.currentIndexChanged.connect(self.refresh_live)
         self.small_test()
         self.refresh_live()
 
@@ -430,21 +442,51 @@ class LiveAutolevelDialog(AutolevelDialog):
         except ValueError as exc:
             self.live_status.setText(str(exc))
 
-    def invalidate_scan_consent(self,*_):
-        self.scan_consent.setChecked(False)
+    def reset_reference(self):
+        if self.running:
+            return
+        self.baseline=None
+        self.baseline_plan=None
+        self.baseline_number=None
+        self.repeat_status.setText("Reference reset. Next complete scan becomes the new reference; history retained.")
         self.refresh_live()
+
+    def clear_samples(self):
+        if self.running:
+            return
+        old=self.height_map
+        super().clear_samples()
+        if self.height_map is not old:
+            self.reset_reference()
+
+    def export_history(self):
+        if self.running or not self.history:
+            return
+        from pcb_studio.infrastructure.cnc.grbl_autolevel import scan_history_csv
+        filename,_=QFileDialog.getSaveFileName(self,"Export raw scans", "autolevel-scans.csv","CSV (*.csv)")
+        if not filename:
+            return
+        try:
+            Path(filename).write_text(scan_history_csv(self.history),encoding="utf-8-sig",newline="")
+        except (OSError,ValueError) as exc:
+            self.live_status.setText("Export failed: "+str(exc))
+            return
+        self.live_status.setText(f"Exported {len(self.history)} complete scans to {filename}. G54 unchanged.")
 
     def refresh_live(self,*_):
         m=self.monitor
         ready=not self.running and m.autolevel_button.isEnabled() and m.worker is not None
-        self.scan_consent.setEnabled(ready)
-        self.run_scan.setEnabled(ready and self.scan_consent.isChecked())
+        self.run_scan.setEnabled(ready)
         self.capture.setEnabled(ready)
+        self.reset_reference_button.setEnabled(not self.running and self.baseline is not None)
+        self.export_history_button.setEnabled(not self.running and bool(self.history))
+        self.history_status.setText(f"History: {len(self.history)} complete scans (last 50; export before closing)")
+        self.run_scan.setToolTip("Click to measure directly after verifying setup, probe and physical clearance. Session authorization and controller checks remain required.")
         try:
             _,_,w=self.work_snapshot()
             self.position_hint.setText(f"Current work XYZ: ({w[0]:.3f}, {w[1]:.3f}, {w[2]:.3f}) mm. "
                 f"Allowed start Z: {self.z_min.value():g} to {self.z_safe.value()+10:g} mm. "
-                "Mark Scan ready after checking the setup, then click SCAN.")
+                "Check setup and clearance before clicking SCAN.")
         except ValueError as exc:
             self.position_hint.setText(str(exc))
         self.abort_scan.setEnabled(self.running and m.worker is not None and not m.worker.scan_abort.is_set())
@@ -529,19 +571,23 @@ class LiveAutolevelDialog(AutolevelDialog):
         if outcome.complete:
             self.height_map=outcome.height_map()
             self.live_status.setText("Scan complete; safe Z confirmed; G54 unchanged.")
-            from pcb_studio.infrastructure.cnc.grbl_autolevel import repeatability
+            from pcb_studio.infrastructure.cnc.grbl_autolevel import repeatability,ScanRecord
+            self.scan_number+=1
             if self.baseline is None or self.baseline_plan!=self.active_plan or self.baseline.g54!=outcome.g54:
                 self.baseline=outcome
                 self.baseline_plan=self.active_plan
-                self.repeat_status.setText("Reference scan stored. Repeat with same fixture, tool and settings.")
+                self.baseline_number=self.scan_number
+                self.repeat_status.setText(f"Reference scan stored (#{self.baseline_number}). Repeat with same fixture, tool and settings.")
             else:
                 peak,rms,bias=repeatability(self.baseline,outcome)
-                self.repeat_status.setText(f"Vs first scan: maximum difference {peak*1000:.1f} µm; RMS {rms*1000:.1f} µm; mean {bias*1000:.1f} µm")
+                self.repeat_status.setText(f"Vs reference #{self.baseline_number}: maximum difference {peak*1000:.1f} µm; RMS {rms*1000:.1f} µm; mean {bias*1000:.1f} µm")
+            self.history.append(ScanRecord(self.scan_number,datetime.now(timezone.utc).isoformat(),
+                                           self.active_plan,outcome,self.baseline_number))
         else:
-            self.scan_consent.setChecked(False)
             self.live_status.setText("Scan incomplete: "+outcome.reason+". No automatic retract or next point. Verify physical position.")
             self.baseline=None
             self.baseline_plan=None
+            self.baseline_number=None
             self.repeat_status.setText("Incomplete scan; repeatability reference cleared.")
             self.height_map=HeightMap(outcome.grid)
             for sample in outcome.samples:
@@ -551,9 +597,9 @@ class LiveAutolevelDialog(AutolevelDialog):
 
     def fail_scan(self,message):
         self.running=False
-        self.scan_consent.setChecked(False)
         self.baseline=None
         self.baseline_plan=None
+        self.baseline_number=None
         self.repeat_status.setText("Repeatability reference invalidated by controller event.")
         if self.active_plan is not None:
             self.height_map=HeightMap(self.active_plan.grid)

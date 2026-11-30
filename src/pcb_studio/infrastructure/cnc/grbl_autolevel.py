@@ -213,3 +213,34 @@ def repeatability(reference,current):
         raise ValueError("Mismatched sample coordinates")
     delta=[b[k]-a[k] for k in a]
     return max(abs(v) for v in delta),(sum(v*v for v in delta)/len(delta))**.5,sum(delta)/len(delta)
+
+
+@dataclass(frozen=True)
+class ScanRecord:
+    number: int
+    completed_at: str
+    plan: ScanPlan
+    outcome: ScanOutcome
+    reference_number: int
+
+def scan_history_csv(records):
+    """Raw, completed measurements in acquisition order, independent of map zero."""
+    import csv
+    from io import StringIO
+    output=StringIO(newline="")
+    writer=csv.writer(output,lineterminator="\n")
+    writer.writerow(("scan","completed_at_utc","reference_scan","method","row","column",
+        "planned_x_mm","planned_y_mm","machine_x_mm","machine_y_mm","machine_z_mm",
+        "work_z_mm","g54_x_mm","g54_y_mm","g54_z_mm","z_min_mm","z_safe_mm",
+        "probe_feed_mm_min","xy_feed_mm_min","retract_feed_mm_min","start_corner"))
+    for record in records:
+        p,o=record.plan,record.outcome
+        if not o.complete or p.grid!=o.grid:
+            raise ValueError("Only complete scans with matching grid can be exported")
+        for s in o.samples:
+            writer.writerow((record.number,record.completed_at,record.reference_number,"direct PCB contact",
+                s.row,s.column,f"{p.grid.x[s.column]:.6f}",f"{p.grid.y[s.row]:.6f}",
+                *(f"{v:.6f}" for v in s.contact_machine),f"{s.height:.6f}",
+                *(f"{v:.6f}" for v in o.g54),p.z_min,p.z_safe,p.probe_feed,
+                p.xy_feed,p.retract_feed,p.start_corner))
+    return output.getvalue()
