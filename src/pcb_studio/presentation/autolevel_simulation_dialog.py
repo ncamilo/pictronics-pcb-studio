@@ -121,6 +121,10 @@ class SimulationDialog(QDialog):
         self.save_preflight.setEnabled(False)
         self.save_preflight.clicked.connect(self.export_preflight)
         layout.addWidget(self.save_preflight)
+        self.save_dry_plan=QPushButton("Save XY-only dry-run plan")
+        self.save_dry_plan.setEnabled(False)
+        self.save_dry_plan.clicked.connect(self.export_dry_plan)
+        layout.addWidget(self.save_dry_plan)
         close=QPushButton("Close")
         close.clicked.connect(self.reject)
         row.addWidget(close)
@@ -155,6 +159,7 @@ class SimulationDialog(QDialog):
         self.play.setEnabled(False)
         self.virtual_stream.setEnabled(False)
         self.save_preflight.setEnabled(False)
+        self.save_dry_plan.setEnabled(False)
         self.calculate.setEnabled(self.profile is not None and bool(self.lower.text().strip()))
         self.report.setText("Inputs changed — run offline check.")
         self.position_label.setText("Tool position unavailable.")
@@ -212,6 +217,7 @@ class SimulationDialog(QDialog):
         self.play.setEnabled(self.simulation is not None)
         self.virtual_stream.setEnabled(self.simulation is not None and self.simulation.limit_report.within_envelope)
         self.save_preflight.setEnabled(self.virtual_stream.isEnabled())
+        self.save_dry_plan.setEnabled(self.virtual_stream.isEnabled())
 
     def export_preflight(self):
         if self.worker is not None or self.simulation is None or not self.save_preflight.isEnabled():
@@ -226,6 +232,26 @@ class SimulationDialog(QDialog):
             self.report.setText(self.report.text()+"\nRead-only request saved; no machine approval.")
         except (ValueError,OSError) as exc:
             self.report.setText(self.report.text()+"\nRequest rejected: "+str(exc))
+
+    def export_dry_plan(self):
+        if self.worker is not None or not self.save_dry_plan.isEnabled():
+            return
+        from pcb_studio.infrastructure.cnc.dry_run_plan import build_plan,save_plan
+        try:
+            plan=build_plan(self.review,self.snapshot,self.simulation,self.checked_envelope)
+        except ValueError as exc:
+            self.report.setText(self.report.text()+"\nXY plan rejected: "+str(exc))
+            return
+        filename,_=QFileDialog.getSaveFileName(self,"Save offline XY-only plan","xy-dry-run.json","JSON (*.json)")
+        if not filename:
+            return
+        try:
+            save_plan(filename,plan)
+            self.report.setText(self.report.text()+f"\nXY-only plan saved: {len(plan.points)} points, "
+                f"{plan.distance:.2f} mm, F{plan.feed:g}, work start {plan.request.start}. "
+                "No physical execution UI yet.")
+        except (ValueError,OSError) as exc:
+            self.report.setText(self.report.text()+"\nPlan save rejected: "+str(exc))
 
     def open_virtual_stream(self):
         if self.worker is None and self.simulation is not None and self.simulation.limit_report.within_envelope:
