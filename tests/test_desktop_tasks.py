@@ -790,7 +790,19 @@ def test_offline_compensation_review_worker(window,tmp_path):
             break
     assert dialog.worker is None
     assert dialog.review is not None and dialog.export_button.isEnabled()
+    assert dialog.view_3d.isEnabled()
     assert "Readback passed" in dialog.status.text()
     assert not dialog.plot.grab().isNull()
     assert path.read_text()==source()
+    from pcb_studio.presentation.height_map_dialog import HeightMapDialog
+    overlay=HeightMapDialog(snapshot(),dialog,review=dialog.review)
+    overlay.show()
+    QTest.qWait(30)
+    assert not overlay.surface.grab().isNull()
+    assert overlay.surface.review==dialog.review
+    overlay.original_toggle.setChecked(False)
+    assert not overlay.surface.show_original
+    overlay.corrected_toggle.setChecked(False)
+    assert not overlay.surface.show_compensated
+    overlay.close()
     dialog.close()

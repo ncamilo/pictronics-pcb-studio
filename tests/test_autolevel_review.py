@@ -10,6 +10,8 @@ def test_comparison_profile_reads_all_serialized_moves():
     assert r.cutting_distance_mm==pytest.approx(2**.5*10)
     assert r.profile[0].start_z==pytest.approx(-.1)
     assert r.profile[-1].end_z==pytest.approx(.2)
+    assert r.profile[0].start_xy==(10.,10.)
+    assert r.profile[-1].end_xy==(20.,20.)
     assert all(s.original_z==-.1 for s in r.profile)
     assert r.max_depth_error_mm<.000002
     assert r.min_correction_mm==pytest.approx(0)

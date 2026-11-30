@@ -18,6 +18,8 @@ class ProfileSpan:
     original_z: float
     start_z: float
     end_z: float
+    start_xy: tuple[float,float]
+    end_xy: tuple[float,float]
 
 @dataclass(frozen=True)
 class Review:
@@ -138,7 +140,7 @@ def verify_compensation(source,snapshot,preview):
                 require(err<=ERROR_MM+TOL,"Compensated chord exceeds model error limit")
                 require(abs(z-depth-surface(px,py))<=TOL,"Cut endpoint depth mismatch")
                 if len(profile)<PROFILE_LIMIT:
-                    profile.append(ProfileSpan(distance,distance+seg,depth,last_z,z))
+                    profile.append(ProfileSpan(distance,distance+seg,depth,last_z,z,pos,(px,py)))
                 distance+=seg
                 corrections.append(z-depth)
                 last_z=z

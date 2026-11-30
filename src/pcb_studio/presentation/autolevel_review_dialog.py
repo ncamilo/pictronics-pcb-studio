@@ -108,6 +108,10 @@ class CompensationDialog(QDialog):
         self.export_button.clicked.connect(self.export)
         self.close_button=QPushButton("Close")
         self.close_button.clicked.connect(self.reject)
+        self.view_3d=QPushButton("3D cutting paths")
+        self.view_3d.setEnabled(False)
+        self.view_3d.clicked.connect(self.show_3d)
+        row.addWidget(self.view_3d)
         row.addWidget(self.export_button)
         row.addWidget(self.close_button)
         layout.addLayout(row)
@@ -126,6 +130,7 @@ class CompensationDialog(QDialog):
         self.source_label.setText(str(filename))
         self.source_path=Path(filename)
         self.export_button.setEnabled(False)
+        self.view_3d.setEnabled(False)
         self.source_button.setEnabled(False)
         self.close_button.setEnabled(False)
         self.progress.setRange(0,0)
@@ -160,8 +165,14 @@ class CompensationDialog(QDialog):
         self.source_button.setEnabled(True)
         self.close_button.setEnabled(True)
         self.export_button.setEnabled(self.review is not None)
+        self.view_3d.setEnabled(self.review is not None)
         self.progress.setRange(0,1)
         self.progress.setValue(int(self.review is not None))
+
+    def show_3d(self):
+        if self.worker is None and self.review is not None:
+            from pcb_studio.presentation.height_map_dialog import HeightMapDialog
+            HeightMapDialog(self.snapshot,self,review=self.review).exec()
 
     def export(self):
         if self.worker is not None or self.review is None:
