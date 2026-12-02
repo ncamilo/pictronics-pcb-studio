@@ -202,13 +202,19 @@ def test_double_cam_async_and_phase_preview(window,tmp_path,app,monkeypatch):
     assert window.view_double_cam.isEnabled()
     assert window.work_frame==frame and window.project is project
     assert window.cam_job is None and window.board.hidden_layers==hidden
-    assert not window.save_nc.isEnabled()
+    assert window.save_nc.isEnabled() and window.save_cam.isEnabled()
+    assert not window.compensate_cam_button.isEnabled()
     assert window.double_view_active() and not window.double_toolbar.isHidden()
     panel=window._double_panel
     assert window.views.currentWidget() is panel
     assert panel.phase.currentData()=="top_isolation"
     assert panel.board.cam["stages"] and panel.board.cam["stages"][0]["paths"]
-    assert not window.save_nc.isEnabled() and window.export_double_nc.isEnabled()
+    assert window.save_nc.isEnabled() and window.export_double_nc.isEnabled()
+    assert window.playback_controls.isHidden() and panel.diagnostics.isHidden()
+    panel.show_diagnostics.setChecked(True)
+    assert not panel.diagnostics.isHidden()
+    panel.show_diagnostics.setChecked(False)
+    assert panel.diagnostics.isHidden()
     assert not window.inspect_bar.isVisible() and not window.tree.isEnabled()
     # Even an artificially tiny old phase budget must not omit machining paths.
     monkeypatch.setattr(dc,"MAX_PREVIEW_VERTICES",0)
@@ -231,8 +237,26 @@ def test_double_cam_async_and_phase_preview(window,tmp_path,app,monkeypatch):
     window.back_to_pcb.click()
     assert window.views.currentWidget() is window.board and window.tree.isEnabled()
     assert window.board.hidden_layers==hidden and window.work_frame==frame
+    assert not window.save_nc.isEnabled() and not window.save_cam.isEnabled()
     window.view_double_cam.click()
     assert window._double_panel is panel and window.double_view_active()
+    calls=[]
+    monkeypatch.setattr(window,"open_double_nc",lambda:calls.append("both"))
+    window.save_nc.click()
+    assert calls==["both"]
+    destination=tmp_path/"both.cam.json"
+    monkeypatch.setattr(module.QFileDialog,"getSaveFileName",lambda *a:(str(destination),""))
+    window.save_cam.click()
+    wait_until(lambda:not window.busy)
+    import json
+    exported=json.loads(destination.read_text(encoding="utf-8"))
+    assert exported["format"]=="offline-double-sided-cam-geometry"
+    assert exported["manufacturing_ready"] is False
+    for saved,phase in zip(exported["phases"],window.double_cam_job.phases):
+        assert saved["name"]==phase.name and saved["face"]==phase.face
+        assert saved["work_frame"]["mirror"]==phase.frame.mirror
+        for data,stage in zip(saved["stages"],phase.stages):
+            assert tuple(tuple(tuple(p) for p in line) for line in data["paths"])==window.double_cam_job.paths_work(phase,stage)
     # The standalone compatibility dialog uses the same phase renderer.
     view=dc.DoubleCamPreview(project,window.double_cam_job)
     assert view.panel.board.cam["stages"]
@@ -286,6 +310,7 @@ def test_double_nc_export_worker(window,tmp_path):
     wait_until(lambda:not window.busy)
     assert window.task_progress.value()==100,window.message.text()
     folder=next(tmp_path.glob("pcb-double-nc-preview-*"))
+    assert window._double_nc_folder==folder
     manifest=json.loads((folder/"manifest.json").read_text())
     assert manifest["manufacturing_ready"] is False
     assert manifest["phases"][1]["files"] and manifest["phases"][3]["files"]
@@ -300,6 +325,13 @@ def test_double_nc_export_worker(window,tmp_path):
     assert not sim.play.isEnabled()
     sim.next_stage()
     assert sim.steps[sim.index][0].name=="top_isolation"
+    assert sim.canvas._copper["top"] and sim.canvas.show_copper
+    sim.copper.setChecked(False)
+    assert not sim.canvas.show_copper
+    sim.copper.setChecked(True)
+    sim.canvas.viewport.zoom=2
+    sim.fit.click()
+    assert sim.canvas.viewport.zoom==1
     assert not sim.next.isEnabled()
     sim.next_stage()
     assert sim.index==1
@@ -319,7 +351,7 @@ def test_double_nc_export_worker(window,tmp_path):
 
     assert window.work_frame==frame and window.cam_job is None and window.nc_settings is None
     assert window.export_double_nc.isEnabled()
-    assert not window.save_nc.isEnabled()
+    assert window.save_nc.isEnabled() and window.save_cam.isEnabled()
 
 
 def test_machine_profile_dialog_explicit_offsets(window,app):
