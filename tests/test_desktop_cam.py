@@ -42,12 +42,68 @@ def test_dual_side_explicit_selection(window):
     window.set_project(replace(project,copper=(replace(project.copper[0],side="top"),project.copper[0])))
     dialog=CamDialog(window.project)
     assert dialog.selection()["side"] is None
+    assert not dialog.generate_button.isEnabled()
+    assert not dialog.both_button.isHidden()
+    dialog.accept()
+    assert dialog.result()==0
+    dialog.side.setCurrentIndex(dialog.side.findData("bottom"))
+    assert dialog.generate_button.isEnabled()
+    dialog.side.setCurrentIndex(0)
+    assert not dialog.generate_button.isEnabled()
     assert not window.generate_cam(**(SETTINGS|{"side":None}))
     assert window.generate_cam(**SETTINGS),window.message.text()
     assert ("copper",0) in window.board.hidden_layers
     assert len(window.project.copper)==2
     assert window.cam_geometry["side"]=="bottom"
     dialog.close()
+
+
+def test_single_face_dialog_keeps_default_and_hides_both(window):
+    assert load(window)
+    dialog=CamDialog(window.project)
+    assert dialog.selection()["side"]=="bottom"
+    assert dialog.generate_button.isEnabled()
+    assert dialog.both_button.isHidden()
+    dialog.plan_both()
+    assert dialog.result()==0
+    dialog.close()
+
+
+@pytest.mark.parametrize("configured",[False,True])
+def test_both_faces_routes_to_existing_double_cam(window,monkeypatch,configured):
+    assert load(window)
+    project=window.project
+    window.set_project(replace(project,copper=(replace(project.copper[0],side="top"),project.copper[0])))
+    calls=[]
+    registration=object()
+    if configured:
+        window.registration=registration
+    def choose_both(dialog):
+        dialog.plan_both()
+        return dialog.result()
+    def setup():
+        calls.append("setup")
+        window.registration=registration
+    monkeypatch.setattr(CamDialog,"exec",choose_both)
+    monkeypatch.setattr(window,"open_double_side_setup",setup)
+    monkeypatch.setattr(window,"open_double_cam",lambda:calls.append("double"))
+    monkeypatch.setattr(window,"start_cam",lambda **kw:pytest.fail("Single-face planner must not run"))
+    window.open_cam()
+    assert calls==(["double"] if configured else ["setup","double"])
+
+
+def test_both_faces_cancelled_setup_does_not_plan(window,monkeypatch):
+    assert load(window)
+    project=window.project
+    window.set_project(replace(project,copper=(replace(project.copper[0],side="top"),project.copper[0])))
+    assert window.registration is None
+    monkeypatch.setattr(CamDialog,"exec",lambda self:CamDialog.PLAN_BOTH)
+    calls=[]
+    monkeypatch.setattr(window,"open_double_side_setup",lambda:calls.append("cancelled"))
+    monkeypatch.setattr(window,"open_double_cam",lambda:pytest.fail("No registration"))
+    monkeypatch.setattr(window,"start_cam",lambda **kw:pytest.fail("Single-face planner must not run"))
+    window.open_cam()
+    assert calls==["cancelled"]
 
 
 def test_failed_plan_preserves_preview_and_reimport_clears(window):
