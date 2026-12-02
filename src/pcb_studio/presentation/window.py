@@ -21,7 +21,7 @@ from pcb_studio.presentation.work_frame_dialog import WorkFrameDialog
 from pcb_studio.presentation.double_side_dialog import DoubleSideDialog
 from pcb_studio.presentation.double_cam_dialog import DoubleCamDialog, DoubleCamPanel
 from pcb_studio.presentation.task_worker import TaskWorker
-from pcb_studio.presentation.offline_tasks import import_inputs, write_geometry
+from pcb_studio.presentation.offline_tasks import import_inputs, write_geometry, write_double_geometry
 
 
 def _scroll_row(row,parent):
@@ -53,6 +53,7 @@ class StudioWindow(QWidget):
         self._worker=None
         self._gpu_view=None
         self._double_panel=None
+        self._double_nc_folder=None
         self._gpu_worker=None
         self._gpu_request=None
         self._graphics_checked=False
@@ -214,9 +215,10 @@ class StudioWindow(QWidget):
         self.view_double_cam.clicked.connect(self.open_double_cam_preview)
         self.export_double_nc=QPushButton("Export Double-Sided NC Preview")
         self.export_double_nc.clicked.connect(self.open_double_nc)
-        self.load_double_sim=QPushButton("Load Double-Sided NC Simulation")
+        self.export_double_nc.hide() # unified main Export NC button
+        self.load_double_sim=QPushButton("Verify / Load NC")
         self.load_double_sim.clicked.connect(self.open_double_simulation)
-        self.play_double_sim=QPushButton("Play Verified NC Simulation")
+        self.play_double_sim=QPushButton("View / Play NC")
         self.play_double_sim.clicked.connect(self.show_double_simulation)
         self.pick_zero=QPushButton("Pick XY zero")
         self.pick_zero.setCheckable(True)
@@ -257,7 +259,7 @@ class StudioWindow(QWidget):
         self.back_to_pcb=QPushButton("PCB / single-face view")
         self.back_to_pcb.clicked.connect(self.show_pcb_view)
         for button in (self.back_to_pcb,self.double_side_setup,self.plan_double_cam,
-                       self.view_double_cam,self.export_double_nc,self.load_double_sim,self.play_double_sim):
+                       self.view_double_cam,self.load_double_sim,self.play_double_sim):
             dual_row.addWidget(button)
         dual_row.addStretch()
         self.double_toolbar=_scroll_row(dual_row,self)
@@ -327,7 +329,10 @@ class StudioWindow(QWidget):
         for widget in (self.previous,self.slider,self.next,self.stage,self.rapid):
             controls.addWidget(widget)
         controls.setStretch(1,1)
-        layout.addLayout(controls)
+        self.playback_controls=QWidget()
+        controls.setContentsMargins(0,0,0,0)
+        self.playback_controls.setLayout(controls)
+        layout.addWidget(self.playback_controls)
         self.message=QLabel("Ready to load offline demonstration.")
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
@@ -832,6 +837,7 @@ class StudioWindow(QWidget):
         return self._double_panel is not None and self.views.currentWidget() is self._double_panel
 
     def clear_double_preview(self):
+        self._double_nc_folder=None
         panel=self._double_panel
         if panel is not None:
             if self.double_view_active():
@@ -878,8 +884,7 @@ class StudioWindow(QWidget):
         self.inspect_bar.hide()
         job=self.double_cam_job
         self.detail.setText("Double-sided CAM / separate fixture phases")
-        self.diagnostics.setText("Diagnostics:\n"+("\n".join(f"{side}: {d.code} — {d.detail}"
-            for side,d in job.diagnostics) or "None reported"))
+        self.diagnostics.setText(f"{len(job.diagnostics)} CAM diagnostics — see Diagnostics in the phase view.")
         self.tab_count.setText(f"Double CAM tabs: {len(job.bottom_job.cutout.tab_gaps)}")
         self.graphics_status.setText("Active: QPainter | Double-sided fixture preview")
         self.refresh()
@@ -1005,6 +1010,18 @@ class StudioWindow(QWidget):
         write_geometry(path,self.cam_geometry,self.work_frame)
 
     def export_cam(self):
+        if self.busy:
+            return
+        if self.double_view_active():
+            job=self.double_cam_job
+            if job is None:
+                return
+            path,_=QFileDialog.getSaveFileName(self,"Export both faces (offline)","double-preview.cam.json","CAM geometry (*.cam.json)")
+            if path:
+                path=path if path.lower().endswith(".cam.json") else path+".cam.json"
+                self.start_task("CAM JSON export",lambda report:write_double_geometry(path,job,report),
+                    lambda _:self.message.setText("Double-sided CAM JSON exported | Both faces and fixture frames | Not G-code"))
+            return
         if self.cam_geometry is None:
             return
         path,_=QFileDialog.getSaveFileName(self,"Export offline CAM geometry","preview.cam.json","CAM geometry (*.cam.json)")
@@ -1064,7 +1081,8 @@ class StudioWindow(QWidget):
     def open_double_simulation(self):
         if self.busy or self.double_cam_job is None:
             return
-        directory=QFileDialog.getExistingDirectory(self,"Select exported double-sided NC preview folder")
+        directory=QFileDialog.getExistingDirectory(self,"Select exported double-sided NC preview folder",
+                                                  str(self._double_nc_folder or ""))
         if directory:
             self.start_double_simulation(directory)
 
@@ -1119,11 +1137,17 @@ class StudioWindow(QWidget):
             return False
         from pcb_studio.infrastructure.cam.double_side_nc import export_double_side_nc
         job=self.double_cam_job
+        self.double_simulation=None
+        self._double_nc_folder=None
         top_settings,bottom_settings=tuple(top_settings),tuple(bottom_settings)
         return self.start_task("Double-sided NC export",
             lambda report:export_double_side_nc(directory,job,top_setup,top_settings,
                                                  bottom_setup,bottom_settings,progress=report),
-            lambda folder:self.message.setText(f"Double-sided offline NC previews saved: {folder} | DO NOT RUN"))
+            self.apply_double_nc_export)
+
+    def apply_double_nc_export(self,folder):
+        self._double_nc_folder=folder
+        self.message.setText(f"NC previews saved: {folder} | Next: Verify / Load NC, then View / Play NC | DO NOT RUN")
 
     def open_cam_autolevel(self):
         if self.busy or self.cam_job is None:
@@ -1188,6 +1212,11 @@ class StudioWindow(QWidget):
         dialog.exec()
 
     def open_nc(self):
+        if self.busy:
+            return
+        if self.double_view_active():
+            self.open_double_nc()
+            return
         if self.cam_job is None:
             return
         dialog=NcDialog(self.cam_job,self,frame=self.work_frame,saved=self.nc_settings,
@@ -1380,7 +1409,10 @@ class StudioWindow(QWidget):
         self.back_to_pcb.setEnabled(not self.busy and dual_active)
         self.tree.setEnabled(not dual_active)
         self.tree.setHeaderLabels(["PCB source layers (PCB view)" if dual_active else "Project / CAM stages"])
-        self.save_cam.setEnabled(not self.busy and not dual_active and self.cam_geometry is not None)
+        self.playback_controls.setVisible(self.data is not None)
+        self.save_cam.setText("Export CAM JSON (both)" if dual_active else "Export CAM JSON")
+        self.save_nc.setText("Export NC preview (both)" if dual_active else "Export NC preview")
+        self.save_cam.setEnabled(not self.busy and (self.double_cam_job is not None if dual_active else self.cam_geometry is not None))
         self.gpu_preview.setEnabled(not self.busy and not dual_active and self.cam_geometry is not None and
                                     any(s["operation"]=="isolation" for s in self.cam_geometry["stages"]))
         self.copper_view.setEnabled(not self.busy and not dual_active and self.project is not None)
@@ -1397,8 +1429,9 @@ class StudioWindow(QWidget):
                     any(s.operation=="isolation" for s in self.cam_job.stages) and
                     not any(d.code in ("isolation_pass_rejected","isolation_tool_rejected")
                             for d in self.cam_job.diagnostics))
-        self.save_nc.setEnabled(not self.busy and not dual_active and nc_allowed)
+        self.save_nc.setEnabled(not self.busy and (self.export_double_nc.isEnabled() if dual_active else nc_allowed))
         self.compensate_cam_button.setEnabled(not self.busy and not dual_active and nc_allowed)
+        self.compensate_cam_button.setToolTip("Double-sided Autolevel requires a separate verified height map per fixture face; not integrated yet." if dual_active else "Offline single-face CAM compensation")
         self.previous.setEnabled(self.data is not None and self.slider.value()>0)
         self.next.setEnabled(self.data is not None and self.slider.value()<self.slider.maximum())
         for control in (self.slider,self.stage,self.rapid):
