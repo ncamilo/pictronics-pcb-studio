@@ -429,6 +429,20 @@ class StudioWindow(QWidget):
             record_run(operation=self._task_name,outcome=outcome,cache_status=cache_status,
                        worker_s=worker.seconds,view_update_s=view_seconds if error is None else None,
                        total_s=total_seconds,**worker.metrics,**counts)
+        elif self._task_name=="Double-sided CAM":
+            from pcb_studio.infrastructure.persistence.performance import record_run
+            job=self.double_cam_job if error is None else None
+            counts=dict(stages=sum(len(p.stages) for p in job.phases),
+                        isolation_paths=sum(s.feature_count for p in job.phases for s in p.stages
+                                            if s.operation=="isolation")) if job is not None else {}
+            outcome=("failed" if error is not None else
+                     "partial" if job is not None and not job.isolation_complete else "complete")
+            record_run(operation=self._task_name,outcome=outcome,
+                       cache_status=worker.result[1] if job is not None else None,
+                       worker_s=worker.seconds,view_update_s=view_seconds if error is None else None,
+                       total_s=total_seconds,**counts)
+            if error is None:
+                self.message.setText(self.message.text()+f" | View update {view_seconds:.2f} s")
         self.task_progress.setRange(0,100)
         self.task_progress.setValue(0 if error is not None else 100)
         if error is not None:
@@ -807,10 +821,6 @@ class StudioWindow(QWidget):
         self.double_cam_settings=recipe
         status="planned" if job.isolation_complete else "incomplete — review rejected isolation"
         message=f"Double-sided CAM {status} | {cache_status} | {seconds:.2f} s | OFFLINE ONLY"
-        self.detail.setText("Double-sided CAM / separate fixture phases")
-        self.diagnostics.setText("Diagnostics:\n"+("\n".join(f"{side}: {d.code} — {d.detail}"
-            for side,d in job.diagnostics) or "None reported"))
-        self.tab_count.setText(f"Double CAM tabs: {len(job.bottom_job.cutout.tab_gaps)}")
         try:
             self.show_double_preview()
         except Exception as exc:
@@ -827,15 +837,32 @@ class StudioWindow(QWidget):
             if self.double_view_active():
                 self.views.setCurrentWidget(self.board)
                 self.inspect_bar.setVisible(self.project is not None)
+                self.restore_pcb_status()
             self._double_panel=None
             self.views.removeWidget(panel)
             panel.deleteLater()
+
+    def restore_pcb_status(self):
+        if self.cam_geometry is None:
+            self.detail.setText("Imported geometry only")
+            self.diagnostics.setText("CAM not planned for single-face view")
+            self.tab_count.setText("Tabs: single-face CAM not planned")
+        else:
+            data=self.cam_geometry
+            self.detail.setText(f'CAM geometry / {data["side"]} / {len(data["stages"])} stages')
+            self.diagnostics.setText("Diagnostics:\n"+("\n".join(
+                f'{d["code"]}: {d["detail"]}' for d in data["diagnostics"]) or "None reported"))
+            count=len(data["tab_gaps"])
+            self.tab_count.setText(f'Tabs: {count} | {data["settings"]["tab_width_mm"]:g} mm each'
+                                   if count else 'Tabs: 0 — NO HOLDING TABS')
+        self.graphics_status.setText("Active: QPainter")
 
     def show_pcb_view(self):
         if self.busy or self.project is None:
             return
         self.views.setCurrentWidget(self.board)
         self.inspect_bar.show()
+        self.restore_pcb_status()
         self.refresh()
         self.apply_graphics_mode()
 
@@ -849,6 +876,11 @@ class StudioWindow(QWidget):
             self._double_panel=panel
         self.views.setCurrentWidget(self._double_panel)
         self.inspect_bar.hide()
+        job=self.double_cam_job
+        self.detail.setText("Double-sided CAM / separate fixture phases")
+        self.diagnostics.setText("Diagnostics:\n"+("\n".join(f"{side}: {d.code} — {d.detail}"
+            for side,d in job.diagnostics) or "None reported"))
+        self.tab_count.setText(f"Double CAM tabs: {len(job.bottom_job.cutout.tab_gaps)}")
         self.graphics_status.setText("Active: QPainter | Double-sided fixture preview")
         self.refresh()
 
