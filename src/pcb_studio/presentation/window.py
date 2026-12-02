@@ -819,7 +819,16 @@ class StudioWindow(QWidget):
             dialog.margin.setValue(s['stock_margin_mm'])
             dialog.width.setValue(s['tab_width_mm'])
             dialog.anchors.setText('; '.join(f'{x!r},{y!r}' for x,y in s['tab_anchors']))
-        if dialog.exec()==QDialog.DialogCode.Accepted:
+        result=dialog.exec()
+        if result==CamDialog.PLAN_BOTH:
+            if not self.can_plan_double_side():
+                return
+            if self.registration is None:
+                self.open_double_side_setup()
+            if self.registration is not None:
+                self.open_double_cam()
+            return
+        if result==QDialog.DialogCode.Accepted:
             try:
                 settings=dialog.selection()
             except ValueError as exc:
