@@ -253,6 +253,8 @@ class DoubleCamPanel(QWidget):
         self.job=job
         self.project=project
         layout=QVBoxLayout(self)
+        layout.setContentsMargins(0,0,0,0)
+        layout.setSpacing(4)
         controls=QHBoxLayout()
         self.phase=QComboBox()
         for i,phase in enumerate(job.phases,1):
@@ -264,6 +266,8 @@ class DoubleCamPanel(QWidget):
         self.grid=QCheckBox("Grid")
         self.grid.setChecked(True)
         controls.addWidget(self.grid)
+        self.show_diagnostics=QCheckBox("Diagnostics")
+        controls.addWidget(self.show_diagnostics)
         layout.addLayout(controls)
         self.stack=QStackedWidget()
         self.canvas=PhaseCanvas(project,job)
@@ -278,10 +282,12 @@ class DoubleCamPanel(QWidget):
         layout.addWidget(self.summary)
         self.diagnostics=QPlainTextEdit()
         self.diagnostics.setReadOnly(True)
-        self.diagnostics.setMaximumHeight(100)
+        self.diagnostics.setMaximumHeight(120)
         self.diagnostics.setPlainText("\n".join(f"{side}: {d.code} — {d.detail}"
                                                 for side,d in job.diagnostics) or "No geometry diagnostics reported")
         layout.addWidget(self.diagnostics)
+        self.diagnostics.hide()
+        self.show_diagnostics.toggled.connect(self.diagnostics.setVisible)
         self.phase.currentIndexChanged.connect(self.refresh)
         # Show actual isolation first; registration remains selectable.
         index=self.phase.findData("top_isolation")
@@ -313,8 +319,8 @@ class DoubleCamPanel(QWidget):
         if machining and not phase.stages:
             rows.append("No paths in this phase; review diagnostics.")
         rows.append("Isolation checks: "+("no rejected stages" if self.job.isolation_complete else "incomplete / rejected"))
-        rows.append("Not manufacturing-ready. QPainter phase preview; no machine commands.")
-        self.summary.setText("\n".join(rows))
+        rows.append(f"{len(self.job.diagnostics)} diagnostics — offline only, not manufacturing-ready")
+        self.summary.setText(" | ".join(rows))
 
 
 class DoubleCamPreview(QDialog):
