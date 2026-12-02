@@ -19,7 +19,7 @@ from pcb_studio.domain.work_frame import WorkFrame,corner_frame
 from pcb_studio.domain.pcb import BoardOutline, PanelOutline, outline_boards
 from pcb_studio.presentation.work_frame_dialog import WorkFrameDialog
 from pcb_studio.presentation.double_side_dialog import DoubleSideDialog
-from pcb_studio.presentation.double_cam_dialog import DoubleCamDialog, DoubleCamPreview
+from pcb_studio.presentation.double_cam_dialog import DoubleCamDialog, DoubleCamPanel
 from pcb_studio.presentation.task_worker import TaskWorker
 from pcb_studio.presentation.offline_tasks import import_inputs, write_geometry
 
@@ -52,6 +52,7 @@ class StudioWindow(QWidget):
         self.service=service
         self._worker=None
         self._gpu_view=None
+        self._double_panel=None
         self._gpu_worker=None
         self._gpu_request=None
         self._graphics_checked=False
@@ -251,12 +252,17 @@ class StudioWindow(QWidget):
         self.copper_view.activated.connect(self.apply_copper_view)
         right.addWidget(QLabel("PCB / DOUBLE-SIDED CAM"))
         right.addWidget(self.copper_view)
-        right.addWidget(self.double_side_setup)
-        right.addWidget(self.plan_double_cam)
-        right.addWidget(self.view_double_cam)
-        right.addWidget(self.export_double_nc)
-        right.addWidget(self.load_double_sim)
-        right.addWidget(self.play_double_sim)
+        # Keep the complete dual-face workflow visible above the work area.
+        dual_row=QHBoxLayout()
+        self.back_to_pcb=QPushButton("PCB / single-face view")
+        self.back_to_pcb.clicked.connect(self.show_pcb_view)
+        for button in (self.back_to_pcb,self.double_side_setup,self.plan_double_cam,
+                       self.view_double_cam,self.export_double_nc,self.load_double_sim,self.play_double_sim):
+            dual_row.addWidget(button)
+        dual_row.addStretch()
+        self.double_toolbar=_scroll_row(dual_row,self)
+        layout.insertWidget(3,self.double_toolbar)
+        self.double_toolbar.hide()
         right.addWidget(QLabel("GRAPHICS"))
         right.addWidget(self.graphics_mode)
         right.addWidget(self.cpu_profile)
@@ -477,7 +483,7 @@ class StudioWindow(QWidget):
 
     def apply_graphics_mode(self):
         from pcb_studio.presentation.graphics_policy import select_renderer
-        if self.busy or self.project is None or self.cam_geometry is None:
+        if self.busy or self.project is None or self.cam_geometry is None or self.double_view_active():
             return
         mode=self.graphics_mode.currentData()
         count=sum(len(p) for s in self.cam_geometry["stages"] if s["operation"]=="isolation"
@@ -611,6 +617,7 @@ class StudioWindow(QWidget):
         self.set_preview(data)
 
     def set_preview(self,data):
+        self.clear_double_preview()
         self.leave_gpu_view()
         self.project=None
         self.cam_geometry=None
@@ -669,6 +676,7 @@ class StudioWindow(QWidget):
         return True
 
     def set_project(self,project):
+        self.clear_double_preview()
         self.leave_gpu_view()
         self.data=None
         self.project=project
@@ -755,6 +763,7 @@ class StudioWindow(QWidget):
         if dialog.exec()==QDialog.DialogCode.Accepted:
             settings=dialog.selection()
             if settings!=self.registration:
+                self.clear_double_preview()
                 self.double_cam_job=None
                 self.double_simulation=None
                 self.double_cam_settings=None
@@ -784,6 +793,7 @@ class StudioWindow(QWidget):
             return False
         project,registration,sources=self.project,self.registration,self.project_sources
         # A failed replan must not leave a previous plan looking current.
+        self.clear_double_preview()
         self.double_cam_job=None
         self.double_simulation=None
         self.double_cam_settings=None
@@ -796,12 +806,59 @@ class StudioWindow(QWidget):
         self.double_cam_job=job
         self.double_cam_settings=recipe
         status="planned" if job.isolation_complete else "incomplete — review rejected isolation"
-        self.message.setText(f"Double-sided CAM {status} | {cache_status} | {seconds:.2f} s | OFFLINE ONLY")
+        message=f"Double-sided CAM {status} | {cache_status} | {seconds:.2f} s | OFFLINE ONLY"
+        self.detail.setText("Double-sided CAM / separate fixture phases")
+        self.diagnostics.setText("Diagnostics:\n"+("\n".join(f"{side}: {d.code} — {d.detail}"
+            for side,d in job.diagnostics) or "None reported"))
+        self.tab_count.setText(f"Double CAM tabs: {len(job.bottom_job.cutout.tab_gaps)}")
+        try:
+            self.show_double_preview()
+        except Exception as exc:
+            message+=f" | Preview unavailable: {exc}. Plan retained; use View Double-Sided CAM to retry."
+        self.message.setText(message)
+        self.refresh()
+
+    def double_view_active(self):
+        return self._double_panel is not None and self.views.currentWidget() is self._double_panel
+
+    def clear_double_preview(self):
+        panel=self._double_panel
+        if panel is not None:
+            if self.double_view_active():
+                self.views.setCurrentWidget(self.board)
+                self.inspect_bar.setVisible(self.project is not None)
+            self._double_panel=None
+            self.views.removeWidget(panel)
+            panel.deleteLater()
+
+    def show_pcb_view(self):
+        if self.busy or self.project is None:
+            return
+        self.views.setCurrentWidget(self.board)
+        self.inspect_bar.show()
+        self.refresh()
+        self.apply_graphics_mode()
+
+    def show_double_preview(self):
+        if self.double_cam_job is None:
+            return
+        self.leave_gpu_view()
+        if self._double_panel is None:
+            panel=DoubleCamPanel(self.project,self.double_cam_job,self.views)
+            self.views.addWidget(panel)
+            self._double_panel=panel
+        self.views.setCurrentWidget(self._double_panel)
+        self.inspect_bar.hide()
+        self.graphics_status.setText("Active: QPainter | Double-sided fixture preview")
+        self.refresh()
 
     def open_double_cam_preview(self):
         if self.busy or self.double_cam_job is None:
             return
-        DoubleCamPreview(self.project,self.double_cam_job,self).exec()
+        try:
+            self.show_double_preview()
+        except Exception as exc:
+            self.message.setText(f"Double-sided preview unavailable: {exc} | Plan retained")
 
     def open_cam(self):
         if self.project is None or self.project.outline is None:
@@ -863,6 +920,8 @@ class StudioWindow(QWidget):
 
     def apply_cam(self,result,job):
         self.leave_gpu_view()
+        self.views.setCurrentWidget(self.board)
+        self.inspect_bar.show()
         if self.cam_geometry and self.cam_geometry['side']!=result['side']:
             # Explicitly select reflection again for the new side.
             self.set_work_frame(WorkFrame(self.work_frame.origin))
@@ -998,7 +1057,7 @@ class StudioWindow(QWidget):
         DoubleSimulationDialog(self.project,self.double_cam_job,self.double_simulation,self).exec()
 
     def open_double_nc(self):
-        if self.busy or self.double_cam_job is None:
+        if self.busy or self.double_cam_job is None or not self.double_cam_job.isolation_complete:
             return
         from pcb_studio.infrastructure.cam.double_side_nc import face_jobs
         try:
@@ -1183,6 +1242,8 @@ class StudioWindow(QWidget):
         self.set_work_frame(frame)
         if cam is not None:
             self.apply_cam(cam,job)
+        elif double_job is not None:
+            self.apply_double_cam((double_job,"restored",0.0),double_settings)
         self.nc_settings=nc
         self.refresh()
         codes={d.code for d in job.diagnostics} if job is not None else set()
@@ -1279,12 +1340,18 @@ class StudioWindow(QWidget):
             button.setEnabled(not self.busy)
         self.save_project_button.setEnabled(not self.busy and bool(self.project_sources))
         self.work_setup.setEnabled(not self.busy and self.project is not None and self.project.outline is not None)
-        self.plan_cam.setEnabled(self.project is not None and self.project.outline is not None)
+        self.plan_cam.setEnabled(not self.busy and self.project is not None and self.project.outline is not None)
         self.pick_zero.setEnabled(self.project is not None and self.project.outline is not None)
-        self.save_cam.setEnabled(not self.busy and self.cam_geometry is not None)
-        self.gpu_preview.setEnabled(not self.busy and self.cam_geometry is not None and
+        dual_active=self.double_view_active()
+        self.double_toolbar.setVisible(self.project is not None and
+            {layer.side for layer in self.project.copper}=={"top","bottom"})
+        self.back_to_pcb.setEnabled(not self.busy and dual_active)
+        self.tree.setEnabled(not dual_active)
+        self.tree.setHeaderLabels(["PCB source layers (PCB view)" if dual_active else "Project / CAM stages"])
+        self.save_cam.setEnabled(not self.busy and not dual_active and self.cam_geometry is not None)
+        self.gpu_preview.setEnabled(not self.busy and not dual_active and self.cam_geometry is not None and
                                     any(s["operation"]=="isolation" for s in self.cam_geometry["stages"]))
-        self.copper_view.setEnabled(not self.busy and self.project is not None)
+        self.copper_view.setEnabled(not self.busy and not dual_active and self.project is not None)
         self.double_side_setup.setEnabled(self.can_plan_double_side())
         self.plan_double_cam.setEnabled(self.can_plan_double_side() and self.registration is not None)
         self.view_double_cam.setEnabled(not self.busy and self.double_cam_job is not None)
@@ -1292,14 +1359,14 @@ class StudioWindow(QWidget):
                                          and self.double_cam_job.isolation_complete)
         self.load_double_sim.setEnabled(self.export_double_nc.isEnabled())
         self.play_double_sim.setEnabled(not self.busy and self.double_simulation is not None)
-        self.graphics_mode.setEnabled(self._worker is None and self.project is not None and self.cam_geometry is not None)
-        self.cpu_profile.setEnabled(not self.busy and self.project is not None and self.cam_geometry is not None)
+        self.graphics_mode.setEnabled(not dual_active and self._worker is None and self.project is not None and self.cam_geometry is not None)
+        self.cpu_profile.setEnabled(not dual_active and not self.busy and self.project is not None and self.cam_geometry is not None)
         nc_allowed=(self.cam_job is not None and
                     any(s.operation=="isolation" for s in self.cam_job.stages) and
                     not any(d.code in ("isolation_pass_rejected","isolation_tool_rejected")
                             for d in self.cam_job.diagnostics))
-        self.save_nc.setEnabled(not self.busy and nc_allowed)
-        self.compensate_cam_button.setEnabled(not self.busy and nc_allowed)
+        self.save_nc.setEnabled(not self.busy and not dual_active and nc_allowed)
+        self.compensate_cam_button.setEnabled(not self.busy and not dual_active and nc_allowed)
         self.previous.setEnabled(self.data is not None and self.slider.value()>0)
         self.next.setEnabled(self.data is not None and self.slider.value()<self.slider.maximum())
         for control in (self.slider,self.stage,self.rapid):
