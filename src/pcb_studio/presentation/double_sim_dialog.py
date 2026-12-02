@@ -102,6 +102,7 @@ class SimulationCanvas(QWidget):
         for layer in self.project.drills:
             for drill in layer.drills:
                 p.drawEllipse(QPointF(*f.to_work(drill.center)),drill.diameter_mm/2,drill.diameter_mm/2)
+        p.setBrush(Qt.BrushStyle.NoBrush)
         def line(coords,color):
             path=QPainterPath()
             path.moveTo(*coords[0])
