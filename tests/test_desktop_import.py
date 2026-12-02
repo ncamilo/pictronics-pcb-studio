@@ -154,11 +154,33 @@ def test_sidebar_scroll_and_footer_after_import(app,tmp_path,width,height):
             app.processEvents()
             top=w.graphics_status.mapTo(viewport,QPoint(0,0))
             assert 0<=top.y() and top.y()+w.graphics_status.height()<=viewport.height()
-            # Footer stays visible independently of the sidebar scrollbar.
-            for widget in (w.previous,w.slider,w.task_status,w.task_progress,w.cache_manager):
+            # Task footer must always fit. Playback is intentionally visible
+            # only when a motion preview is installed in the main workspace.
+            assert w.playback_controls.isVisible()==(w.data is not None)
+            footer=(w.task_status,w.task_progress,w.cache_manager)
+            if w.data is not None:
+                footer+=(w.previous,w.slider,w.next,w.stage,w.rapid)
+            else:
+                assert not w.previous.isVisible() and not w.slider.isVisible()
+            for widget in footer:
                 assert widget.isVisible()
                 top=widget.mapTo(w,QPoint(0,0))
                 assert 0<=top.y() and top.y()+widget.height()<=w.height(),widget
+            # Dual-face commands must be reachable without sidebar scrolling.
+            dual=w.project is not None and {c.side for c in w.project.copper}=={"top","bottom"}
+            assert w.double_toolbar.isVisible()==dual
+            if dual:
+                assert w.double_side_setup.isVisible() and w.plan_double_cam.isVisible()
+                for widget in (w.double_toolbar,w.toolbar_scroll):
+                    top=widget.mapTo(w,QPoint(0,0))
+                    assert 0<=top.y() and top.y()+widget.height()<=w.height()
+                hscroll=w.double_toolbar.horizontalScrollBar()
+                hscroll.setValue(hscroll.maximum())
+                app.processEvents()
+                viewport_dual=w.double_toolbar.viewport()
+                pos=w.play_double_sim.mapTo(viewport_dual,QPoint(0,0))
+                assert 0<=pos.x() and pos.x()+w.play_double_sim.width()<=viewport_dual.width()
+                hscroll.setValue(0)
             scroll.setValue(0)
             app.processEvents()
             top=w.coords.mapTo(viewport,QPoint(0,0))
