@@ -203,19 +203,39 @@ def test_double_cam_async_and_phase_preview(window,tmp_path,app,monkeypatch):
     assert window.work_frame==frame and window.project is project
     assert window.cam_job is None and window.board.hidden_layers==hidden
     assert not window.save_nc.isEnabled()
-    view=dc.DoubleCamPreview(project,window.double_cam_job)
-    view.show()
-    for i in range(6):
-        view.phase.setCurrentIndex(i)
-        app.processEvents()
-        assert view.canvas.phase is window.double_cam_job.phases[i]
-        assert not view.canvas.grab().isNull()
-    view.phase.setCurrentIndex(3)
-    assert view.canvas.paths
+    assert window.double_view_active() and not window.double_toolbar.isHidden()
+    panel=window._double_panel
+    assert window.views.currentWidget() is panel
+    assert panel.phase.currentData()=="top_isolation"
+    assert panel.board.cam["stages"] and panel.board.cam["stages"][0]["paths"]
+    assert not window.save_nc.isEnabled() and window.export_double_nc.isEnabled()
+    assert not window.inspect_bar.isVisible() and not window.tree.isEnabled()
+    # Even an artificially tiny old phase budget must not omit machining paths.
     monkeypatch.setattr(dc,"MAX_PREVIEW_VERTICES",0)
-    view.refresh()
-    assert view.canvas.omitted and not view.canvas.paths
-    assert "omitted" in view.summary.text()
+    for i,phase in enumerate(window.double_cam_job.phases):
+        panel.phase.setCurrentIndex(i)
+        app.processEvents()
+        if phase.name in ("registration","manual_flip"):
+            assert panel.stack.currentWidget() is panel.canvas
+            assert panel.canvas.phase is phase
+        else:
+            assert panel.stack.currentWidget() is panel.board
+            assert panel.board.work_frame==phase.frame
+            assert panel.board.hidden_layers=={("copper",j) for j,layer in enumerate(project.copper)
+                                               if layer.side!=phase.face}
+            assert len(panel.board.cam["stages"])==len(phase.stages)
+            for data,stage in zip(panel.board.cam["stages"],phase.stages):
+                assert tuple(tuple(phase.frame.to_work(p) for p in path) for path in data["paths"])==window.double_cam_job.paths_work(phase,stage)
+            assert "omitted" not in panel.summary.text()
+        assert not panel.stack.currentWidget().grab().isNull()
+    window.back_to_pcb.click()
+    assert window.views.currentWidget() is window.board and window.tree.isEnabled()
+    assert window.board.hidden_layers==hidden and window.work_frame==frame
+    window.view_double_cam.click()
+    assert window._double_panel is panel and window.double_view_active()
+    # The standalone compatibility dialog uses the same phase renderer.
+    view=dc.DoubleCamPreview(project,window.double_cam_job)
+    assert view.panel.board.cam["stages"]
     view.close()
     dialog.close()
     class ChangeFixture:
@@ -228,6 +248,7 @@ def test_double_cam_async_and_phase_preview(window,tmp_path,app,monkeypatch):
     monkeypatch.setattr(module,"DoubleSideDialog",ChangeFixture)
     window.open_double_side_setup()
     assert window.double_cam_job is None and not window.view_double_cam.isEnabled()
+    assert window._double_panel is None and window.views.currentWidget() is window.board
     assert load(window)
     assert window.registration is None and not window.plan_double_cam.isEnabled()
 
