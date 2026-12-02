@@ -849,6 +849,8 @@ class StudioWindow(QWidget):
             panel.deleteLater()
 
     def restore_pcb_status(self):
+        x,y=self.work_frame.origin
+        self.work_label.setText(f"Work X0 Y0 = source ({x:.3f}, {y:.3f}) mm | Mirror: {self.work_frame.mirror}")
         if self.cam_geometry is None:
             self.detail.setText("Imported geometry only")
             self.diagnostics.setText("CAM not planned for single-face view")
@@ -880,7 +882,9 @@ class StudioWindow(QWidget):
             panel=DoubleCamPanel(self.project,self.double_cam_job,self.views)
             self.views.addWidget(panel)
             self._double_panel=panel
+            panel.phase.currentIndexChanged.connect(self.update_double_frame_label)
         self.views.setCurrentWidget(self._double_panel)
+        self.update_double_frame_label()
         self.inspect_bar.hide()
         job=self.double_cam_job
         self.detail.setText("Double-sided CAM / separate fixture phases")
@@ -888,6 +892,12 @@ class StudioWindow(QWidget):
         self.tab_count.setText(f"Double CAM tabs: {len(job.bottom_job.cutout.tab_gaps)}")
         self.graphics_status.setText("Active: QPainter | Double-sided fixture preview")
         self.refresh()
+
+    def update_double_frame_label(self,*_):
+        if self.double_view_active() and self.double_cam_job is not None:
+            phase=self.double_cam_job.phases[self._double_panel.phase.currentIndex()]
+            x,y=phase.frame.origin
+            self.work_label.setText(f"{phase.face.upper()} fixture XY | source zero ({x:.3f}, {y:.3f}) mm | Mirror: {phase.frame.mirror}")
 
     def open_double_cam_preview(self):
         if self.busy or self.double_cam_job is None:
