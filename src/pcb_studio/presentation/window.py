@@ -685,9 +685,9 @@ class StudioWindow(QWidget):
         self.project_sources=sources
         self.refresh()
 
-    def import_files(self, *, name, top="", bottom="", outline="", drills=()):
+    def import_files(self, *, name, top="", bottom="", outline="", drills=(), repair_outline=False):
         try:
-            result=import_inputs(None,name=name,top=top,bottom=bottom,outline=outline,drills=drills)
+            result=import_inputs(None,name=name,top=top,bottom=bottom,outline=outline,drills=drills,repair_outline=repair_outline)
         except Exception as exc:
             self.message.setText(f"Import failed: {exc}")
             return False
@@ -724,6 +724,8 @@ class StudioWindow(QWidget):
         if project.outline:
             label=f"Panel outline / {len(project.outline.boards)} boards" if isinstance(project.outline,PanelOutline) else "Board outline"
             entries.append((("outline",0),label))
+        elif project.open_outline_paths:
+            entries.append((("outline",0),"Open outline — CAM blocked"))
         for key,label in entries:
             item=QTreeWidgetItem(root,[label])
             item.setData(0,Qt.ItemDataRole.UserRole,key)
@@ -743,6 +745,14 @@ class StudioWindow(QWidget):
             self.message.setText("Panel imported | No toolpaths generated | OFFLINE ONLY")
         else:
             self.message.setText("Import complete | No toolpaths generated | Not manufacturing-ready")
+        if project.open_outline_paths:
+            gaps=", ".join(f"{g:.6f}" for g in project.outline_gaps_mm)
+            self.diagnostics.setText(f"Open outline gaps (mm): {gaps}. CAM blocked. Reimport and approve endpoint correction to plan offline.")
+            self.message.setText("PCB imported with open outline | CAM blocked | Review diagnostics")
+        elif getattr(project.outline,"repair_gaps_mm",()):
+            gaps=", ".join(f"{g:.6f}" for g in project.outline.repair_gaps_mm)
+            self.diagnostics.setText(f"Approved endpoint corrections (mm): {gaps}. Derived outline; review before fabrication.")
+            self.message.setText("PCB imported with approved outline correction | OFFLINE ONLY")
         self.refresh()
 
     def outline_bounds(self):
