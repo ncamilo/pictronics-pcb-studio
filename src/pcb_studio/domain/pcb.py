@@ -79,6 +79,7 @@ class BoardOutline:
     source: str
     exterior: Ring
     holes: tuple[Ring, ...] = ()
+    repair_gaps_mm: tuple[float, ...] = ()
 
     def __post_init__(self):
         validate_ring(self.exterior)
@@ -113,6 +114,8 @@ class PCBProject:
     copper: tuple[CopperLayer, ...]
     drills: tuple[DrillLayer, ...] = ()
     outline: BoardOutline | PanelOutline | None = None
+    open_outline_paths: tuple[tuple[XY, ...], ...] = ()
+    outline_gaps_mm: tuple[float, ...] = ()
     # Preview only until full parser coverage and CAM validation are implemented.
     @property
     def manufacturing_ready(self) -> bool:
