@@ -120,6 +120,11 @@ class BoardWidget(QWidget):
         if boards:
             xs,ys=zip(*(xy for board in boards for xy in board.exterior))
             candidates.extend(reference_points((min(xs),min(ys),max(xs),max(ys))))
+        if self.project.open_outline_paths:
+            # Snap to provisional outline bounds, not copper or drill extents.
+            # A reference point is not a repaired manufacturing boundary.
+            xs,ys=zip(*(p for chain in self.project.open_outline_paths for p in chain))
+            candidates.extend(reference_points((min(xs),min(ys),max(xs),max(ys))))
         if self.cam:
             candidates.extend(reference_points(self.cam["stock_bounds"]))
         # Object references have priority, as in FlatCAM; free click otherwise.
