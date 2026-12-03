@@ -200,3 +200,51 @@ def test_sidebar_scroll_and_footer_after_import(app,tmp_path,width,height):
         assert_layout()
     finally:
         w.close()
+
+
+def test_easyeda_open_outline_preview_approval_and_cache(window,tmp_path,monkeypatch,app):
+    from test_gerbonara_adapter import EASYEDA_OUTLINE,EASYEDA_DRILL
+    from pcb_studio.infrastructure.cam.project_file import import_sources,save_project,load_project
+    from pcb_studio.infrastructure.cam.project_cache import cache_key
+    from pcb_studio.domain.work_frame import WorkFrame
+    monkeypatch.delenv("PCB_STUDIO_DISABLE_CACHE",raising=False)
+    monkeypatch.setenv("PCB_STUDIO_CACHE_DIR",str(tmp_path/"cache"))
+    outline=tmp_path/"outline.gko"
+    outline.write_text(EASYEDA_OUTLINE,encoding="ascii")
+    drill=tmp_path/"mixed.drl"
+    drill.write_text(EASYEDA_DRILL.replace("X003770Y018750",
+        "X003770Y018750G85X004770Y018750"),encoding="ascii")
+    settings=dict(outline=str(outline),drills=(str(drill),))
+    assert load(window,**settings),window.message.text()
+    raw=window.project
+    raw_sources=window.project_sources
+    assert raw.outline is None and len(raw.open_outline_paths)==3
+    assert raw.outline_gaps_mm==pytest.approx((.0003,.0005,.02))
+    assert len(raw.drills[0].drills)==2 and len(raw.drills[0].slots)==1
+    assert not window.plan_cam.isEnabled() and not window.plan_double_cam.isEnabled()
+    assert "CAM blocked" in window.diagnostics.text()
+    assert window.board.viewport is not None
+    app.processEvents()
+    assert not window.board.grab().isNull()
+    assert import_sources(raw.name,raw_sources)==raw
+    archive=tmp_path/"open.pcbstudio.json"
+    save_project(archive,raw,raw_sources,WorkFrame(),None,None)
+    assert load_project(archive)[0]==raw
+    assert load(window,repair_outline=True,**settings),window.message.text()
+    fixed=window.project
+    fixed_sources=window.project_sources
+    assert fixed.outline is not None and not fixed.open_outline_paths
+    assert fixed.outline.repair_gaps_mm==pytest.approx(raw.outline_gaps_mm)
+    assert window.plan_cam.isEnabled()
+    assert "Approved endpoint corrections" in window.diagnostics.text()
+    assert cache_key(raw.name,raw_sources,None)!=cache_key(fixed.name,fixed_sources,None)
+    assert import_sources(fixed.name,fixed_sources)==fixed
+    archive=tmp_path/"approved.pcbstudio.json"
+    save_project(archive,fixed,fixed_sources,WorkFrame(),None,None)
+    assert load_project(archive)[0]==fixed
+    assert outline.read_text(encoding="ascii")==EASYEDA_OUTLINE
+    dialog=ImportDialog()
+    assert not dialog.selection()["repair_outline"]
+    dialog.repair_outline.setChecked(True)
+    assert dialog.selection()["repair_outline"]
+    dialog.close()
