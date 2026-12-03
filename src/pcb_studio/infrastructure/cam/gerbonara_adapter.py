@@ -82,7 +82,7 @@ def _easyeda_metric_drills(path):
 
     Only recognize a fully validated grammar; never suppress other parser
     warnings or infer units, relative coordinates or unknown tools.
-    Return a canonical parser input and independent expected hole records.
+    Return canonical hole and slot records from explicit signed coordinates.
     """
     import re
     from decimal import Decimal
@@ -131,11 +131,6 @@ def _easyeda_metric_drills(path):
                 and not line.startswith((";EasyEDA v",";Gerber Generator version ",";Holesize"))):
             if not re.fullmatch(r";[a-fA-F0-9]{32},[a-fA-F0-9]{32},[0-9]+",line):
                 return None
-    output=["M48","; #@! TF.FileFunction,Plated,1,2,PTH","FMAT,2","METRIC"]
-    for index,diameter in tools.items():
-        output.extend(("; #@! TA.AperFunction,Plated,PTH,ComponentDrill",
-                       f"T{index}C{diameter:f}"))
-    output.extend(("%","G90","G05"))
     expected=[]
     expected_slots=[]
     selected=None
@@ -145,7 +140,6 @@ def _easyeda_metric_drills(path):
             selected=int(m[1])
             if selected not in tools:
                 raise PCBImportError("Undefined EasyEDA drill tool")
-            output.append(f"T{selected}")
             continue
         m=re.fullmatch(r"X([+-]?[0-9]{6})Y([+-]?[0-9]{6})(?:G85X([+-]?[0-9]{6})Y([+-]?[0-9]{6}))?",line)
         if not m:
@@ -156,42 +150,29 @@ def _easyeda_metric_drills(path):
         if m[3] is not None:
             x2,y2=(Decimal(m[i])/1000 for i in (3,4))
             if (x,y)!=(x2,y2):
-                # Gerbonara's existing routed straight-slot support; endpoints
-                # are cutter centers, not the ends of the swept aperture.
-                output.extend((f"G00X{x:.3f}Y{y:.3f}","M15",
-                               f"G01X{x2:.3f}Y{y2:.3f}","M16","G05"))
+                # Endpoints are cutter centers, not swept-aperture edges.
                 expected_slots.append((float(x),float(y),float(x2),float(y2),float(tools[selected])))
                 continue
         # A zero-length G85 is a circular aperture, not a zero-length Slot.
-        output.append(f"X{x:.3f}Y{y:.3f}")
         expected.append((float(x),float(y),float(tools[selected])))
     if not expected and not expected_slots and not (";Layer: PTH_Through_Via" in lines
                              and len(tools)==1 and tools.get(1)==Decimal("0.001")
                              and not commands[end+3:-1]):
         return None
-    output.append("M30")
-    return "\n".join(output)+"\n",tuple(expected),tuple(expected_slots)
+    return tuple(expected),tuple(expected_slots)
 
 
 def _load_easyeda_metric_drills(path,normalized):
-    import tempfile
-    text,expected,expected_slots=normalized
-    if not expected and not expected_slots:
-        return DrillLayer(str(path))
-    with tempfile.TemporaryDirectory(prefix="pcb-easyeda-") as directory:
-        canonical=Path(directory)/"normalized.drl"
-        canonical.write_text(text,encoding="ascii")
-        layer=GerbonaraImporter().drills(canonical)
-    actual=tuple((d.center[0],d.center[1],d.diameter_mm) for d in layer.drills)
-    actual_slots=tuple((*slot.start,*slot.end,slot.diameter_mm) for slot in layer.slots)
-    def same(rows,wants):
-        return len(rows)==len(wants) and all(
-            math.isclose(a,b,rel_tol=0,abs_tol=1e-9)
-            for row,want in zip(rows,wants) for a,b in zip(row,want))
-    if (not same(actual,expected) or not same(actual_slots,expected_slots)
-            or any(d.plated is not True for d in (*layer.drills,*layer.slots))):
-        raise PCBImportError("EasyEDA normalized drill geometry or plating differs")
-    return DrillLayer(str(path),layer.drills,layer.slots)
+    # The grammar above requires explicit TYPE=PLATED, a metric 3:3
+    # format, absolute coordinates, known tool definitions and M30.
+    # Avoid re-parsing synthesized metadata through a different dialect.
+    expected,expected_slots=normalized
+    try:
+        return DrillLayer(str(path),
+            tuple(Drill((x,y),d,True) for x,y,d in expected),
+            tuple(Slot((x,y),(x2,y2),d,True) for x,y,x2,y2,d in expected_slots))
+    except ValueError as exc:
+        raise PCBImportError(str(exc)) from exc
 
 
 def _name(obj):
