@@ -86,8 +86,11 @@ def _easyeda_metric_drills(path):
     """
     import re
     from decimal import Decimal
-    lines=[line.strip() for line in Path(path).read_text(encoding="utf-8-sig").splitlines()
-           if line.strip()]
+    try:
+        lines=[line.strip() for line in Path(path).read_text(encoding="utf-8-sig").splitlines()
+               if line.strip()]
+    except (OSError, UnicodeError):
+        return None
     if not any(re.match(r";EasyEDA v[0-9]",line) for line in lines):
         return None
     if lines.count(";FILE_FORMAT=3:3")!=1 or lines.count(";TYPE=PLATED")!=1:
@@ -122,9 +125,10 @@ def _easyeda_metric_drills(path):
         seen.add(index)
     # Do not reinterpret additional semantic metadata in this narrow dialect.
     for line in lines:
-        if line.startswith(";") and not line.startswith((
-                ";FILE_FORMAT=3:3",";TYPE=PLATED",";Layer: PTH_Through",
-                ";EasyEDA v",";Gerber Generator version ",";Holesize")):
+        if (line.startswith(";")
+                and line not in (";FILE_FORMAT=3:3",";TYPE=PLATED",
+                                 ";Layer: PTH_Through",";Layer: PTH_Through_Via")
+                and not line.startswith((";EasyEDA v",";Gerber Generator version ",";Holesize"))):
             if not re.fullmatch(r";[a-fA-F0-9]{32},[a-fA-F0-9]{32},[0-9]+",line):
                 return None
     output=["M48","; #@! TF.FileFunction,Plated,1,2,PTH","FMAT,2","METRIC"]
@@ -150,6 +154,10 @@ def _easyeda_metric_drills(path):
         x,y=(Decimal(m[i])/1000 for i in (1,2))
         output.append(f"X{x:.3f}Y{y:.3f}")
         expected.append((float(x),float(y),float(tools[selected])))
+    if not expected and not (";Layer: PTH_Through_Via" in lines
+                             and len(tools)==1 and tools.get(1)==Decimal("0.001")
+                             and not commands[end+3:-1]):
+        return None
     output.append("M30")
     return "\n".join(output)+"\n",tuple(expected)
 
