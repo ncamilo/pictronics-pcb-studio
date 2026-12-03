@@ -1,6 +1,6 @@
 """Explicit file roles, without automatic coordinate transforms."""
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QFormLayout,QLineEdit,
-    QPushButton,QHBoxLayout,QFileDialog,QLabel,QDialogButtonBox,QListWidget)
+    QPushButton,QHBoxLayout,QFileDialog,QLabel,QDialogButtonBox,QListWidget,QCheckBox)
 
 
 class ImportDialog(QDialog):
@@ -16,6 +16,9 @@ class ImportDialog(QDialog):
         self.top=self._file_row(form,"Top copper")
         self.bottom=self._file_row(form,"Bottom copper")
         self.outline=self._file_row(form,"Board outline")
+        self.repair_outline=QCheckBox("Approve EasyEDA endpoint correction (max gap 0.025 mm)")
+        self.repair_outline.setToolTip("Only unique matching endpoints; original files preserved. Review derived outline before manufacturing.")
+        form.addRow(self.repair_outline)
         self.drills=QListWidget()
         form.addRow("Drill files",self.drills)
         row=QHBoxLayout()
@@ -57,4 +60,5 @@ class ImportDialog(QDialog):
     def selection(self):
         return dict(name=self.name.text().strip(),top=self.top.text().strip(),
                     bottom=self.bottom.text().strip(),outline=self.outline.text().strip(),
-                    drills=tuple(self.drills.item(i).text() for i in range(self.drills.count())))
+                    drills=tuple(self.drills.item(i).text() for i in range(self.drills.count())),
+                    repair_outline=self.repair_outline.isChecked())
