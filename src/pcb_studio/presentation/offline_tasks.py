@@ -3,9 +3,9 @@ from pathlib import Path
 import json
 
 
-def import_inputs(progress, *, name, top="", bottom="", outline="", drills=()):
+def import_inputs(progress, *, name, top="", bottom="", outline="", drills=(), repair_outline=False):
     from pcb_studio.infrastructure.cam.project_file import capture_sources, import_sources
-    sources = capture_sources(top,bottom,outline,drills,progress=progress)
+    sources = capture_sources(top,bottom,outline,drills,progress=progress,repair_outline=repair_outline)
     project = import_sources(name,sources,progress=progress)
     return project,sources
 
