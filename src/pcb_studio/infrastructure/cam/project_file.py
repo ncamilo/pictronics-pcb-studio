@@ -22,7 +22,9 @@ MAX_FILE=32*1024*1024
 MAX_PROJECT=128*1024*1024
 
 
-def capture_sources(top="",bottom="",outline="",drills=(),*,progress=None):
+def capture_sources(top="",bottom="",outline="",drills=(),*,progress=None,repair_outline=False):
+    if type(repair_outline) is not bool or (repair_outline and not outline):
+        raise ValueError("Explicit outline file required for repair")
     roles=[(role,path) for role,path in (("top",top),("bottom",bottom),("outline",outline)) if path]
     roles.extend(("drill",path) for path in drills)
     if len({Path(path).resolve() for _,path in roles})!=len(roles):
@@ -41,6 +43,8 @@ def capture_sources(top="",bottom="",outline="",drills=(),*,progress=None):
             raise ValueError("Embedded sources exceed project budget")
         sources.append({"role":role,"name":p.name,"sha256":sha256(data).hexdigest(),
                         "base64":base64.b64encode(data).decode("ascii")})
+        if role=="outline" and repair_outline:
+            sources[-1]["repair_outline"]=True
     return sources
 
 
@@ -57,6 +61,8 @@ def verify_sources(name,sources,*,progress=None):
         if progress:
             progress(f'Checking embedded source {i+1}/{len(sources)}')
         role=item["role"]
+        if "repair_outline" in item and (role!="outline" or type(item["repair_outline"]) is not bool):
+            raise ValueError("Invalid outline correction approval")
         label=item["name"]
         if (role not in ("top","bottom","outline","drill") or not isinstance(label,str)
                 or not label or len(label)>512 or "/" in label or chr(92) in label):
@@ -105,13 +111,14 @@ def _import_with_cache(name,sources,verified,*,progress=None):
     if progress:
         progress("Import cache miss — processing source geometry" if key is not None else
                  "Import cache unavailable — processing source geometry")
-    project=_import_verified(name,verified,progress=progress)
+    project=_import_verified(name,verified,progress=progress,
+        repair_outline=any(s["role"]=="outline" and s.get("repair_outline",False) for s in sources))
     if key is not None:
         write_cache(key,project,None)
     return project
 
 
-def _import_verified(name,verified,*,progress=None):
+def _import_verified(name,verified,*,progress=None,repair_outline=False):
     with tempfile.TemporaryDirectory(prefix="pcb-project-") as directory:
         copper,drills,outline=[],[],None
         labels={}
@@ -126,7 +133,7 @@ def _import_verified(name,verified,*,progress=None):
                 drills.append(path)
             else:
                 outline=path
-        project=import_project(GerbonaraImporter(allow_panel=True),name,copper_files=tuple(copper),
+        project=import_project(GerbonaraImporter(allow_panel=True,repair_outline=repair_outline),name,copper_files=tuple(copper),
                                drill_files=tuple(drills),outline_file=outline,progress=progress,
                                source_label=lambda path:labels[str(path)])
         profile=project.outline
