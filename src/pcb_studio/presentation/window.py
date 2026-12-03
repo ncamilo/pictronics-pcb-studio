@@ -759,6 +759,21 @@ class StudioWindow(QWidget):
         xs,ys=zip(*(xy for board in outline_boards(self.project.outline) for xy in board.exterior))
         return min(xs),min(ys),max(xs),max(ys)
 
+    def inspection_bounds(self):
+        """Nominal XY references only; never authorize CAM from an open profile."""
+        if self.project is None:
+            return None
+        if self.project.outline is not None:
+            return self.outline_bounds()
+        if self.project.open_outline_paths:
+            xs,ys=zip(*(xy for chain in self.project.open_outline_paths for xy in chain))
+            return min(xs),min(ys),max(xs),max(ys)
+        return None
+
+    def can_set_inspection_origin(self):
+        return (not self.busy and not self.double_view_active()
+                and self.board.viewport is not None and self.inspection_bounds() is not None)
+
     def set_work_frame(self,frame):
         self.work_frame=frame
         self.board.set_work_frame(frame)
@@ -768,17 +783,25 @@ class StudioWindow(QWidget):
 
     def pick_work_origin(self,xy):
         self.pick_zero.setChecked(False)
+        if not self.can_set_inspection_origin():
+            return
         self.set_work_frame(WorkFrame(tuple(xy),self.work_frame.mirror))
-        self.message.setText("Selected point is work X0 Y0 | View refitted | Re-export JSON and NC")
+        self.message.setText("Selected point is provisional work X0 Y0 | Open outline | CAM blocked"
+                             if self.project.outline is None else
+                             "Selected point is work X0 Y0 | View refitted | Re-export JSON and NC")
 
     def open_work_frame(self):
-        if self.project is None or self.project.outline is None:
+        if not self.can_set_inspection_origin():
             return
         stock=tuple(self.cam_geometry["stock_bounds"]) if self.cam_geometry else None
-        dialog=WorkFrameDialog(self.outline_bounds(),stock,self.work_frame,self)
+        dialog=WorkFrameDialog(self.inspection_bounds(),stock,self.work_frame,self)
+        if self.project.outline is None:
+            dialog.setWindowTitle("Work XY setup — provisional open outline (offline)")
         if dialog.exec()==QDialog.DialogCode.Accepted:
             self.set_work_frame(dialog.selection())
-            self.message.setText("Work XY updated | View refitted | Re-export JSON and NC")
+            self.message.setText("Provisional work XY updated | Open outline | CAM blocked"
+                                 if self.project.outline is None else
+                                 "Work XY updated | View refitted | Re-export JSON and NC")
 
     def can_plan_double_side(self):
         return (not self.busy and self.project is not None and self.project.outline is not None
@@ -1420,9 +1443,12 @@ class StudioWindow(QWidget):
         for button in (self.load,self.import_button,self.open_project_button,self.cache_manager):
             button.setEnabled(not self.busy)
         self.save_project_button.setEnabled(not self.busy and bool(self.project_sources))
-        self.work_setup.setEnabled(not self.busy and self.project is not None and self.project.outline is not None)
+        can_origin=self.can_set_inspection_origin()
+        self.work_setup.setEnabled(can_origin)
         self.plan_cam.setEnabled(not self.busy and self.project is not None and self.project.outline is not None)
-        self.pick_zero.setEnabled(self.project is not None and self.project.outline is not None)
+        self.pick_zero.setEnabled(can_origin)
+        if not can_origin and self.pick_zero.isChecked():
+            self.pick_zero.setChecked(False)
         dual_active=self.double_view_active()
         self.double_toolbar.setVisible(self.project is not None and
             {layer.side for layer in self.project.copper}=={"top","bottom"})
