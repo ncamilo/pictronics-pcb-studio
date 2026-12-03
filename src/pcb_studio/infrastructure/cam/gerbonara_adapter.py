@@ -77,6 +77,101 @@ def _empty_kicad_npth(path):
     )
 
 
+def _easyeda_metric_drills(path):
+    """Normalize the explicit EasyEDA 3:3 plated, absolute, round-hole dialect.
+
+    Only recognize a fully validated grammar; never suppress other parser
+    warnings or infer units, slots, relative coordinates or unknown tools.
+    Return a canonical parser input and independent expected hole records.
+    """
+    import re
+    from decimal import Decimal
+    lines=[line.strip() for line in Path(path).read_text(encoding="utf-8-sig").splitlines()
+           if line.strip()]
+    if not any(re.match(r";EasyEDA v[0-9]",line) for line in lines):
+        return None
+    if lines.count(";FILE_FORMAT=3:3")!=1 or lines.count(";TYPE=PLATED")!=1:
+        return None
+    commands=[line for line in lines if not line.startswith(";")]
+    if commands[:2]!=["M48","METRIC,LZ,000.000"] or commands.count("%")!=1:
+        return None
+    end=commands.index("%")
+    if commands[end+1:end+3]!=["G05","G90"] or commands[-1]!="M30":
+        return None
+    tools={}
+    for line in commands[2:end]:
+        m=re.fullmatch(r"T([0-9]+)C([0-9]+(?:\.[0-9]+)?)",line)
+        if not m:
+            return None
+        index,diameter=int(m[1]),Decimal(m[2])
+        if index<=0 or diameter<=0 or index in tools:
+            raise PCBImportError("Invalid or duplicate EasyEDA tool definition")
+        tools[index]=diameter
+    if not tools:
+        return None
+    seen=set()
+    for line in lines:
+        if not line.startswith(";Holesize"):
+            continue
+        m=re.fullmatch(r";Holesize\s+([0-9]+)\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+mm",line)
+        if not m:
+            return None
+        index=int(m[1])
+        if index in seen or tools.get(index)!=Decimal(m[2]):
+            raise PCBImportError("Conflicting EasyEDA Holesize and tool definition")
+        seen.add(index)
+    # Do not reinterpret additional semantic metadata in this narrow dialect.
+    for line in lines:
+        if line.startswith(";") and not line.startswith((
+                ";FILE_FORMAT=3:3",";TYPE=PLATED",";Layer: PTH_Through",
+                ";EasyEDA v",";Gerber Generator version ",";Holesize")):
+            if not re.fullmatch(r";[a-fA-F0-9]{32},[a-fA-F0-9]{32},[0-9]+",line):
+                return None
+    output=["M48","; #@! TF.FileFunction,Plated,1,2,PTH","FMAT,2","METRIC"]
+    for index,diameter in tools.items():
+        output.extend(("; #@! TA.AperFunction,Plated,PTH,ComponentDrill",
+                       f"T{index}C{diameter:f}"))
+    output.extend(("%","G90","G05"))
+    expected=[]
+    selected=None
+    for line in commands[end+3:-1]:
+        m=re.fullmatch(r"T([0-9]+)",line)
+        if m:
+            selected=int(m[1])
+            if selected not in tools:
+                raise PCBImportError("Undefined EasyEDA drill tool")
+            output.append(f"T{selected}")
+            continue
+        m=re.fullmatch(r"X([+-]?[0-9]{6})Y([+-]?[0-9]{6})",line)
+        if not m:
+            return None
+        if selected is None:
+            raise PCBImportError("EasyEDA drill coordinate without tool")
+        x,y=(Decimal(m[i])/1000 for i in (1,2))
+        output.append(f"X{x:.3f}Y{y:.3f}")
+        expected.append((float(x),float(y),float(tools[selected])))
+    output.append("M30")
+    return "\n".join(output)+"\n",tuple(expected)
+
+
+def _load_easyeda_metric_drills(path,normalized):
+    import tempfile
+    text,expected=normalized
+    if not expected:
+        return DrillLayer(str(path))
+    with tempfile.TemporaryDirectory(prefix="pcb-easyeda-") as directory:
+        canonical=Path(directory)/"normalized.drl"
+        canonical.write_text(text,encoding="ascii")
+        layer=GerbonaraImporter().drills(canonical)
+    actual=tuple((d.center[0],d.center[1],d.diameter_mm) for d in layer.drills)
+    if (layer.slots or len(actual)!=len(expected)
+            or any(not math.isclose(a,b,rel_tol=0,abs_tol=1e-9)
+                   for row,want in zip(actual,expected) for a,b in zip(row,want))
+            or any(d.plated is not True for d in layer.drills)):
+        raise PCBImportError("EasyEDA normalized drill geometry or plating differs")
+    return DrillLayer(str(path),layer.drills,layer.slots)
+
+
 def _name(obj):
     return type(obj).__name__
 
@@ -232,6 +327,9 @@ class GerbonaraImporter:
     def drills(self, path):
         if _empty_kicad_npth(path):
             return DrillLayer(str(path))
+        normalized=_easyeda_metric_drills(path)
+        if normalized is not None:
+            return _load_easyeda_metric_drills(path,normalized)
         layer = _load(ExcellonFile, path)
         drills, slots = [], []
         for obj in layer.objects:
