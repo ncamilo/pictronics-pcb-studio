@@ -411,6 +411,8 @@ class GerbonaraImporter:
                 repaired,gaps=_repair_outline_endpoints(loops)
                 polygons=[Polygon(loop.coords) for loop in repaired]
                 profile=_classify_outlines(polygons,str(path),allow_panel=self.allow_panel)
+                if not isinstance(profile,BoardOutline):
+                    raise PCBImportError("Endpoint correction for panels is not supported")
                 if not self.repair_outline:
                     raise OpenOutlinePreview(tuple(_ring(loop.coords) for loop in loops),gaps)
                 from dataclasses import replace
