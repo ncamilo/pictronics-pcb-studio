@@ -436,3 +436,58 @@ def test_region_cutins_reject_same_winding():
     with pytest.raises(PCBImportError,match="winding"):
         region_polygon([(0,0),(10,0),(10,10),(0,10),(0,5),(2,5),
                         (2,4),(4,4),(4,6),(2,6),(2,5),(0,5),(0,0)])
+
+
+EASYEDA_DRILL = ("M48\nMETRIC,LZ,000.000\n;FILE_FORMAT=3:3\n;TYPE=PLATED\n"
+                 ";Layer: PTH_Through\n;EasyEDA v6.5.61, 2026-12-02 12:49:48\n"
+                 ";Holesize 1 = 0.762 mm\nT01C0.762\n"
+                 ";Holesize 2 = 0.800 mm\nT02C0.800\n%\nG05\nG90\n"
+                 "T01\nX-053340Y-045720\nX003770Y018750\n"
+                 "T02\nX-052070Y-013970\nM30\n")
+
+
+def test_easyeda_metric_drill_with_redundant_tool_comments(tmp_path):
+    p=tmp_path/"Drill_PTH_Through.DRL"
+    p.write_text(EASYEDA_DRILL,encoding="ascii")
+    layer=GerbonaraImporter().drills(p)
+    assert layer.source==str(p)
+    assert [(d.center,d.diameter_mm,d.plated) for d in layer.drills]==[
+        ((-53.34,-45.72),.762,True),((3.77,18.75),.762,True),
+        ((-52.07,-13.97),.8,True)]
+    assert not layer.slots
+    assert p.read_text(encoding="ascii")==EASYEDA_DRILL
+
+
+def test_easyeda_empty_via_file(tmp_path):
+    p=tmp_path/"Drill_PTH_Through_Via.DRL"
+    p.write_text("M48\nMETRIC,LZ,000.000\n;FILE_FORMAT=3:3\n;TYPE=PLATED\n"
+                 ";Layer: PTH_Through_Via\n;EasyEDA v6.5.61\n"
+                 "T01C0.001\n%\nG05\nG90\nM30\n",encoding="ascii")
+    layer=GerbonaraImporter().drills(p)
+    assert layer.source==str(p) and not layer.drills and not layer.slots
+
+
+@pytest.mark.parametrize("old,new",[
+    (";Holesize 1 = 0.762 mm",";Holesize 1 = 0.700 mm"),
+    ("T02C0.800","T01C0.800"),
+    ("T02\nX-052070","T99\nX-052070"),
+])
+def test_easyeda_conflicting_drill_data_is_rejected(tmp_path,old,new):
+    from pcb_studio.ports.pcb_import import PCBImportError
+    p=tmp_path/"conflict.drl"
+    p.write_text(EASYEDA_DRILL.replace(old,new),encoding="ascii")
+    with pytest.raises(PCBImportError):
+        GerbonaraImporter().drills(p)
+
+
+@pytest.mark.parametrize("old,new",[
+    (";FILE_FORMAT=3:3",";FILE_FORMAT=2:4"),
+    ("G90","G91"),
+    ("M30\n",""),
+    ("X003770Y018750","X003770Y018750G85X004000Y018750"),
+])
+def test_easyeda_normalizer_does_not_guess_other_dialects(tmp_path,old,new):
+    from pcb_studio.infrastructure.cam.gerbonara_adapter import _easyeda_metric_drills
+    p=tmp_path/"other.drl"
+    p.write_text(EASYEDA_DRILL.replace(old,new),encoding="ascii")
+    assert _easyeda_metric_drills(p) is None
