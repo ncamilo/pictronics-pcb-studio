@@ -13,7 +13,7 @@ from shapely.ops import linemerge
 from pcb_studio.domain.pcb import (
     BoardOutline, PanelOutline, CopperLayer, CopperPolygon, Drill, DrillLayer, Slot,
 )
-from pcb_studio.ports.pcb_import import PCBImportError
+from pcb_studio.ports.pcb_import import PCBImportError, OpenOutlinePreview
 from pcb_studio.infrastructure.cam.copper_composition import compose_copper
 
 # Fixed preview resolution, not a certified machining tolerance.
@@ -307,8 +307,9 @@ def _ring(coords):
 class GerbonaraImporter:
     """Import an explicit, limited subset without mirroring or recentering."""
 
-    def __init__(self, *, allow_panel=False):
+    def __init__(self, *, allow_panel=False, repair_outline=False):
         self.allow_panel = allow_panel
+        self.repair_outline = repair_outline
 
     def copper(self, path, side):
         layer = _load(GerberFile, path)
@@ -399,7 +400,21 @@ class GerbonaraImporter:
             else:
                 raise PCBImportError("Unsupported merged outline")
             if not loops or any(not loop.is_ring for loop in loops):
-                raise PCBImportError("All outline loops must be closed and simple")
+                # Only the explicit EasyEDA straight-line dialect is eligible
+                # for this bounded, operator-authorized endpoint correction.
+                raw=Path(path).read_text(encoding="utf-8-sig")
+                if (not loops or not raw.startswith("G04 Layer: BoardOutlineLayer*")
+                        or "G04 EasyEDA v" not in raw
+                        or "%MOMM*%" not in raw or "%FSLAX45Y45*%" not in raw
+                        or any(_name(obj)!="Line" for obj in layer.objects)):
+                    raise PCBImportError("All outline loops must be closed and simple")
+                repaired,gaps=_repair_outline_endpoints(loops)
+                polygons=[Polygon(loop.coords) for loop in repaired]
+                profile=_classify_outlines(polygons,str(path),allow_panel=self.allow_panel)
+                if not self.repair_outline:
+                    raise OpenOutlinePreview(tuple(_ring(loop.coords) for loop in loops),gaps)
+                from dataclasses import replace
+                return replace(profile,repair_gaps_mm=gaps)
             polygons = [Polygon(loop.coords) for loop in loops]
             if any(not p.is_valid or p.area <= 0 for p in polygons):
                 raise PCBImportError("Invalid outline loop")
@@ -408,6 +423,46 @@ class GerbonaraImporter:
             raise
         except (ValueError, TypeError, GEOSException) as exc:
             raise PCBImportError(str(exc)) from exc
+
+
+def _repair_outline_endpoints(loops, tolerance_mm=0.025):
+    """Pair only unique nearby open ends, move both to their midpoint.
+
+    Reject crossings, branches, ambiguous matches and invalid topology.
+    Do not bridge overlapping overshoots (a bridge can double back).
+    Original lines are not modified; this returns a derived profile.
+    """
+    chains=[list(_ring(loop.coords)) for loop in loops]
+    ends=[(i,k,chain[k]) for i,chain in enumerate(chains)
+          if chain[0]!=chain[-1] for k in (0,-1)]
+    if not ends or len(ends)>512 or any(not loop.is_simple for loop in loops):
+        raise PCBImportError("Outline closure not safely repairable")
+    matches=[]
+    for i,(_,_,p) in enumerate(ends):
+        candidates=[j for j,(_,_,q) in enumerate(ends)
+                    if i!=j and 0<math.dist(p,q)<=tolerance_mm]
+        if len(candidates)!=1:
+            raise PCBImportError("Outline endpoints have missing or ambiguous matches within 0.025 mm")
+        matches.append(candidates[0])
+    gaps=[]
+    for i,j in enumerate(matches):
+        if matches[j]!=i:
+            raise PCBImportError("Non-reciprocal outline endpoint match")
+        if j<i:
+            continue
+        a,k,p=ends[i]
+        b,l,q=ends[j]
+        midpoint=tuple((x+y)/2 for x,y in zip(p,q))
+        chains[a][k]=chains[b][l]=midpoint
+        gaps.append(math.dist(p,q))
+    if any(any(p==q for p,q in zip(chain,chain[1:])) for chain in chains):
+        raise PCBImportError("Outline correction would collapse a segment")
+    merged=linemerge([LineString(chain) for chain in chains])
+    repaired=[merged] if merged.geom_type=="LineString" else list(merged.geoms)
+    if not repaired or any(not loop.is_ring or not Polygon(loop).is_valid
+                           or Polygon(loop).area<=0 for loop in repaired):
+        raise PCBImportError("Outline correction would produce invalid geometry")
+    return repaired,tuple(sorted(gaps))
 
 
 def _classify_outlines(polygons, source, *, allow_panel=False):
