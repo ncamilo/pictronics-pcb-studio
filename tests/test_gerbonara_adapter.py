@@ -484,10 +484,60 @@ def test_easyeda_conflicting_drill_data_is_rejected(tmp_path,old,new):
     (";FILE_FORMAT=3:3",";FILE_FORMAT=2:4"),
     ("G90","G91"),
     ("M30\n",""),
-    ("X003770Y018750","X003770Y018750G85X004000Y018750"),
+    ("X003770Y018750","X003770Y018750G85X004000"),
 ])
 def test_easyeda_normalizer_does_not_guess_other_dialects(tmp_path,old,new):
     from pcb_studio.infrastructure.cam.gerbonara_adapter import _easyeda_metric_drills
     p=tmp_path/"other.drl"
     p.write_text(EASYEDA_DRILL.replace(old,new),encoding="ascii")
     assert _easyeda_metric_drills(p) is None
+
+
+def test_easyeda_g85_slots_and_coincident_endpoints(tmp_path):
+    p=tmp_path/"mixed.drl"
+    p.write_text(EASYEDA_DRILL.replace("X003770Y018750",
+        "X003770Y018750G85X004770Y018750\nX001000Y002000G85X001000Y002000"),encoding="ascii")
+    layer=GerbonaraImporter().drills(p)
+    assert [(d.center,d.diameter_mm,d.plated) for d in layer.drills]==[
+        ((-53.34,-45.72),.762,True),((1.,2.),.762,True),((-52.07,-13.97),.8,True)]
+    assert len(layer.slots)==1
+    assert layer.slots[0].start==(3.77,18.75)
+    assert layer.slots[0].end==(4.77,18.75)
+    assert layer.slots[0].diameter_mm==pytest.approx(.762)
+    assert layer.slots[0].plated is True
+
+
+# Synthetic contour with a small corner gap and a 20 um overshoot,
+# not customer PCB data.
+EASYEDA_OUTLINE = ("G04 Layer: BoardOutlineLayer*\nG04 EasyEDA v6.5.61*\n"
+    "%FSLAX45Y45*%\n%MOMM*%\n%ADD10C,0.2540*%\nD10*\n"
+    "X0Y0D02*\nG01*\nX1000000Y0D01*\n"
+    "X1000000Y-2000D02*\nG01*\nX1000000Y1000000D01*\n"
+    "X999950Y1000000D02*\nG01*\nX0Y1000000D01*\n"
+    "X0Y999970D02*\nG01*\nX0Y0D01*\nM02*\n")
+
+
+def test_easyeda_outline_requires_explicit_approval(tmp_path):
+    from pcb_studio.ports.pcb_import import OpenOutlinePreview
+    from shapely.geometry import Polygon
+    p=tmp_path/"outline.gko"
+    p.write_text(EASYEDA_OUTLINE,encoding="ascii")
+    with pytest.raises(OpenOutlinePreview) as error:
+        GerbonaraImporter().outline(p)
+    assert len(error.value.paths)==3
+    assert error.value.gaps_mm==pytest.approx((.0003,.0005,.02))
+    outline=GerbonaraImporter(repair_outline=True).outline(p)
+    assert outline.repair_gaps_mm==pytest.approx((.0003,.0005,.02))
+    assert Polygon(outline.exterior).is_valid
+    assert p.read_text(encoding="ascii")==EASYEDA_OUTLINE
+
+
+@pytest.mark.parametrize("chains",[
+    [[(0,0),(1,0)],[(1.1,0),(0,0.01)]],
+    [[(0,0),(1,0)],[(1.01,0),(1.02,0)],[(1.015,0.005),(0,.01)]],
+])
+def test_outline_repair_rejects_large_or_ambiguous_gaps(chains):
+    from shapely.geometry import LineString
+    from pcb_studio.infrastructure.cam.gerbonara_adapter import _repair_outline_endpoints
+    with pytest.raises(ValueError):
+        _repair_outline_endpoints([LineString(c) for c in chains])
