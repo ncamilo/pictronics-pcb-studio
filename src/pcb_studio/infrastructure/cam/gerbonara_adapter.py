@@ -78,10 +78,10 @@ def _empty_kicad_npth(path):
 
 
 def _easyeda_metric_drills(path):
-    """Normalize the explicit EasyEDA 3:3 plated, absolute, round-hole dialect.
+    """Normalize the explicit EasyEDA 3:3 plated, absolute, round-hole and G85 slot dialect.
 
     Only recognize a fully validated grammar; never suppress other parser
-    warnings or infer units, slots, relative coordinates or unknown tools.
+    warnings or infer units, relative coordinates or unknown tools.
     Return a canonical parser input and independent expected hole records.
     """
     import re
@@ -137,6 +137,7 @@ def _easyeda_metric_drills(path):
                        f"T{index}C{diameter:f}"))
     output.extend(("%","G90","G05"))
     expected=[]
+    expected_slots=[]
     selected=None
     for line in commands[end+3:-1]:
         m=re.fullmatch(r"T([0-9]+)",line)
@@ -146,36 +147,49 @@ def _easyeda_metric_drills(path):
                 raise PCBImportError("Undefined EasyEDA drill tool")
             output.append(f"T{selected}")
             continue
-        m=re.fullmatch(r"X([+-]?[0-9]{6})Y([+-]?[0-9]{6})",line)
+        m=re.fullmatch(r"X([+-]?[0-9]{6})Y([+-]?[0-9]{6})(?:G85X([+-]?[0-9]{6})Y([+-]?[0-9]{6}))?",line)
         if not m:
             return None
         if selected is None:
             raise PCBImportError("EasyEDA drill coordinate without tool")
         x,y=(Decimal(m[i])/1000 for i in (1,2))
+        if m[3] is not None:
+            x2,y2=(Decimal(m[i])/1000 for i in (3,4))
+            if (x,y)!=(x2,y2):
+                # Gerbonara's existing routed straight-slot support; endpoints
+                # are cutter centers, not the ends of the swept aperture.
+                output.extend((f"G00X{x:.3f}Y{y:.3f}","M15",
+                               f"G01X{x2:.3f}Y{y2:.3f}","M16","G05"))
+                expected_slots.append((float(x),float(y),float(x2),float(y2),float(tools[selected])))
+                continue
+        # A zero-length G85 is a circular aperture, not a zero-length Slot.
         output.append(f"X{x:.3f}Y{y:.3f}")
         expected.append((float(x),float(y),float(tools[selected])))
-    if not expected and not (";Layer: PTH_Through_Via" in lines
+    if not expected and not expected_slots and not (";Layer: PTH_Through_Via" in lines
                              and len(tools)==1 and tools.get(1)==Decimal("0.001")
                              and not commands[end+3:-1]):
         return None
     output.append("M30")
-    return "\n".join(output)+"\n",tuple(expected)
+    return "\n".join(output)+"\n",tuple(expected),tuple(expected_slots)
 
 
 def _load_easyeda_metric_drills(path,normalized):
     import tempfile
-    text,expected=normalized
-    if not expected:
+    text,expected,expected_slots=normalized
+    if not expected and not expected_slots:
         return DrillLayer(str(path))
     with tempfile.TemporaryDirectory(prefix="pcb-easyeda-") as directory:
         canonical=Path(directory)/"normalized.drl"
         canonical.write_text(text,encoding="ascii")
         layer=GerbonaraImporter().drills(canonical)
     actual=tuple((d.center[0],d.center[1],d.diameter_mm) for d in layer.drills)
-    if (layer.slots or len(actual)!=len(expected)
-            or any(not math.isclose(a,b,rel_tol=0,abs_tol=1e-9)
-                   for row,want in zip(actual,expected) for a,b in zip(row,want))
-            or any(d.plated is not True for d in layer.drills)):
+    actual_slots=tuple((*slot.start,*slot.end,slot.diameter_mm) for slot in layer.slots)
+    def same(rows,wants):
+        return len(rows)==len(wants) and all(
+            math.isclose(a,b,rel_tol=0,abs_tol=1e-9)
+            for row,want in zip(rows,wants) for a,b in zip(row,want))
+    if (not same(actual,expected) or not same(actual_slots,expected_slots)
+            or any(d.plated is not True for d in (*layer.drills,*layer.slots))):
         raise PCBImportError("EasyEDA normalized drill geometry or plating differs")
     return DrillLayer(str(path),layer.drills,layer.slots)
 
