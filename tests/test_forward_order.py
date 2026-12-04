@@ -148,3 +148,42 @@ def test_unrestricted_benchmark_counts_reversals_and_preserves_passes():
     assert sum(reverse for _,reverse in route)==1
     assert rapid==3. and skipped==0
     assert paths[0]==((10.,0.),(1.,0.))
+
+
+def test_projected_vendor_orientation_bits_are_discarded(monkeypatch):
+    from pcb_studio.vendor.flatcam import path_order
+    entries=((1.,0.),(9.,0.),(12.,0.))
+    exits=((2.,0.),(10.,0.),(13.,0.))
+    def walk(points,start):
+        assert points.tolist()==[[1.,0.],[2.,0.],[9.,0.],[10.,0.],[12.,0.],[13.,0.]]
+        return [5,1,2]
+    monkeypatch.setattr(path_order,"walk_nearest",walk)
+    monkeypatch.setattr(path_order,"improve_order",lambda points,visits,start:visits)
+    assert module._flatcam_projected(entries,exits,(0,1,2),(0.,0.))==(2,0,1)
+    monkeypatch.setattr(path_order,"improve_order",lambda points,visits,start:[1,0,2])
+    assert module._flatcam_projected(entries,exits,(0,1,2),(0.,0.))==(0,1,2)
+
+
+def test_projected_mixed_groups_compete_without_reversing_paths():
+    from random import Random
+    rng=Random(20261204)
+    paths=[]
+    groups=[]
+    for p in range(3):
+        for i in range(24):
+            x,y=rng.uniform(0,100),rng.uniform(0,100)
+            paths.append(((x,y),(x+2,y-1)) if i in (0,1) else ring(x,y))
+            groups.append(p)
+    paths=tuple(paths)
+    groups=tuple(groups)
+    settings=dict(start=(1.,2.),end=(100.,100.))
+    result=module.plan_forward_order(paths,groups,method="projected",**settings)
+    assert result==module.plan_forward_order(paths,groups,method="projected",**settings)
+    assert sorted(result.indices)==list(range(len(paths)))
+    assert tuple(groups[i] for i in result.indices)==groups
+    assert result.candidate_rapid_mm==module._travel(
+        tuple(p[0] for p in paths),tuple(p[-1] for p in paths),
+        result.indices,settings["start"],settings["end"])
+    for method in ("greedy","flatcam"):
+        reference=module.plan_forward_order(paths,groups,method=method,**settings)
+        assert result.candidate_rapid_mm<=reference.candidate_rapid_mm
