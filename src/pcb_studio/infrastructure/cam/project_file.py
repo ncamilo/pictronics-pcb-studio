@@ -20,6 +20,7 @@ from pcb_studio.infrastructure.cam.project_cache import cache_key,read_cache,wri
 
 MAX_FILE=32*1024*1024
 MAX_PROJECT=128*1024*1024
+DRILL_ROLES=("drill","drill_pth","drill_npth")
 
 
 def capture_sources(top="",bottom="",outline="",drills=(),*,progress=None,repair_outline=False):
@@ -185,10 +186,10 @@ def verify_sources(name,sources,*,progress=None):
         if "repair_outline" in item and (role!="outline" or type(item["repair_outline"]) is not bool):
             raise ValueError("Invalid outline correction approval")
         label=item["name"]
-        if (role not in ("top","bottom","outline","drill") or not isinstance(label,str)
+        if (role not in ("top","bottom","outline",*DRILL_ROLES) or not isinstance(label,str)
                 or not label or len(label)>512 or "/" in label or chr(92) in label):
             raise ValueError("Invalid embedded source role or name")
-        if role!="drill" and role in roles:
+        if role not in DRILL_ROLES and role in roles:
             raise ValueError("Duplicate source role")
         roles.append(role)
         encoded=item["base64"]
@@ -243,20 +244,32 @@ def _import_verified(name,verified,*,progress=None,repair_outline=False):
     with tempfile.TemporaryDirectory(prefix="pcb-project-") as directory:
         copper,drills,outline=[],[],None
         labels={}
+        plating={}
         for i,(role,label,data) in enumerate(verified):
-            suffix=".drl" if role=="drill" else ".gbr"
+            suffix=".drl" if role in DRILL_ROLES else ".gbr"
             path=Path(directory)/f"{i:03d}{suffix}"
             path.write_bytes(data)
             labels[str(path)]=label
             if role in ("top","bottom"):
                 copper.append((path,role))
-            elif role=="drill":
+            elif role in DRILL_ROLES:
                 drills.append(path)
+                if role!="drill":
+                    plating[str(path)]=role=="drill_pth"
             else:
                 outline=path
         project=import_project(GerbonaraImporter(allow_panel=True,repair_outline=repair_outline),name,copper_files=tuple(copper),
                                drill_files=tuple(drills),outline_file=outline,progress=progress,
                                source_label=lambda path:labels[str(path)])
+        def assign_plating(layer):
+            if layer.source not in plating:
+                return layer
+            selected=plating[layer.source]
+            features=(*layer.drills,*layer.slots)
+            if any(f.plated is not None and f.plated!=selected for f in features):
+                raise ValueError("Drill plating conflicts with source metadata: "+labels[layer.source])
+            return replace(layer,drills=tuple(replace(f,plated=selected) for f in layer.drills),
+                           slots=tuple(replace(f,plated=selected) for f in layer.slots))
         profile=project.outline
         if isinstance(profile, PanelOutline):
             label=labels[profile.source]
@@ -265,7 +278,7 @@ def _import_verified(name,verified,*,progress=None,repair_outline=False):
             profile=replace(profile,source=labels[profile.source])
         return replace(project,
             copper=tuple(replace(layer,source=labels[layer.source]) for layer in project.copper),
-            drills=tuple(replace(layer,source=labels[layer.source]) for layer in project.drills),
+            drills=tuple(replace(assign_plating(layer),source=labels[layer.source]) for layer in project.drills),
             outline=profile)
 
 
