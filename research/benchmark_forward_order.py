@@ -163,10 +163,14 @@ def _analyze_face(project,side,diameter,passes,target,*,trials,progress):
             for stage in preview.stages]
     return dict(side=side,manufacturing_ready=False,residual_mm2=preview.residual_mm2,
         geometry_seconds=geometry_seconds,isolation_seconds=isolation_seconds,
-        comparison_wall_seconds=perf_counter()-tick,stages=stages)
+        comparison_wall_seconds=perf_counter()-tick,stages=stages,
+        isolation_pass_reports=[dict(tool_index=i,**asdict(p))
+            for i,stage in enumerate(preview.stages) for p in stage.pass_reports],
+        rejected_stages=[dict(tool_index=i,reason=stage.rejection)
+            for i,stage in enumerate(preview.stages) if stage.rejection is not None])
 
 
-def real_board(path,side,diameter,passes,target,repair,*,trials=3,progress=None):
+def real_board(path,side,diameter,passes,target,repair,*,trials=3,progress=None,project_archive=False):
     """Single archive inspection/import, optionally both faces; no NC output."""
     from pcb_studio.infrastructure.cam.project_file import capture_archive_sources,import_sources
     if side not in ("top","bottom","both"):
@@ -174,12 +178,23 @@ def real_board(path,side,diameter,passes,target,repair,*,trials=3,progress=None)
     if progress:
         progress("Inspecting archive and importing project")
     tick=perf_counter()
-    sources=capture_archive_sources(path,repair_outline=repair)
+    if project_archive:
+        if repair:
+            raise ValueError("Saved projects retain their embedded outline repair approval")
+        from benchmark_project import read_project
+        record=read_project(path)
+        name,sources=record["name"],record["sources"]
+        repair=any(s["role"]=="outline" and s.get("repair_outline",False) for s in sources)
+    else:
+        name=path.stem
+        sources=capture_archive_sources(path,repair_outline=repair)
     inventory_seconds=perf_counter()-tick
     tick=perf_counter()
-    project=import_sources(path.stem,sources)
+    project=import_sources(name,sources)
     import_seconds=perf_counter()-tick
     metadata=dict(archive=path.name,manufacturing_ready=False,
+        input_kind="saved_project" if project_archive else "gerber_zip",
+        settings_note="Explicit benchmark settings, not saved machining settings.",
         inventory_seconds=inventory_seconds,import_seconds=import_seconds,
         import_note="Current import cache policy applies; not a guaranteed cold parse.",
         settings=dict(diameter_mm=diameter,passes=passes,target_width_mm=target,
@@ -195,7 +210,9 @@ def real_board(path,side,diameter,passes,target,repair,*,trials=3,progress=None)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--zip",type=Path)
+    source=parser.add_mutually_exclusive_group()
+    source.add_argument("--zip",type=Path,help="Gerber ZIP")
+    source.add_argument("--project",type=Path,help="Saved .pcbstudio.json or ZIP containing one saved project")
     parser.add_argument("--side",choices=("top","bottom","both"),default="bottom")
     parser.add_argument("--diameter",type=float,default=.15)
     parser.add_argument("--passes",type=int,default=3)
@@ -207,11 +224,14 @@ def main():
     args=parser.parse_args()
     if not 1<=args.trials<=15 or not 1<=args.synthetic_count<=8192 or not 1<=args.passes<=100:
         parser.error("Expected 1-15 trials, 1-8192 synthetic paths per pass and 1-100 passes")
-    if not args.zip and args.synthetic_count*args.passes>100_000:
+    if args.project and args.repair_outline:
+        parser.error("Saved projects retain their embedded outline repair approval")
+    if not (args.zip or args.project) and args.synthetic_count*args.passes>100_000:
         parser.error("Synthetic study limited to 100000 paths")
-    if args.zip:
-        report=real_board(args.zip,args.side,args.diameter,args.passes,args.target,args.repair_outline,
-                          trials=args.trials,progress=lambda msg:print(msg,file=sys.stderr,flush=True))
+    if args.zip or args.project:
+        report=real_board(args.zip or args.project,args.side,args.diameter,args.passes,args.target,args.repair_outline,
+                          trials=args.trials,progress=lambda msg:print(msg,file=sys.stderr,flush=True),
+                          project_archive=args.project is not None)
     else:
         report=synthetic(args.synthetic_count,args.passes,trials=args.trials)
     payload=json.dumps(report,indent=2,allow_nan=False)
