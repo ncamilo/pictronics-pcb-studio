@@ -343,6 +343,7 @@ def test_dialog_zip_selection_uses_standard_worker(window,tmp_path,monkeypatch):
     monkeypatch.setattr(QFileDialog,"getOpenFileName",lambda *a:(str(archive),""))
     def choose(dialog):
         dialog._choose_archive()
+        wait_until(lambda:not dialog.scanning)
         assert dialog.selection()["archive"]==str(archive)
         assert not dialog.selection()["bottom"]
         return QDialog.DialogCode.Accepted
@@ -369,8 +370,10 @@ def test_zip_workspace_manual_review_and_original_snapshot(window,tmp_path,monke
         assert not dialog.manual.isHidden()
         dialog.advanced.setChecked(False)
         dialog.load_archive(archive)
+        wait_until(lambda:not dialog.scanning)
         assert dialog.table.rowCount()==4
         assert "EasyEDA" in dialog.generator.text()
+        assert "6.5.61" in dialog.generator.text()
         assert not dialog.import_button.isEnabled()
         custom=dialog.combos[0]
         assert custom.currentData()=="unknown"
@@ -396,6 +399,7 @@ def test_zip_workspace_manual_review_and_original_snapshot(window,tmp_path,monke
 
 
 def test_zip_workspace_blocks_duplicate_roles_and_invalid_archive(app,tmp_path):
+    from test_desktop_tasks import wait_until
     from zipfile import ZipFile
     archive=tmp_path/"duplicate.zip"
     with ZipFile(archive,"w") as z:
@@ -403,11 +407,13 @@ def test_zip_workspace_blocks_duplicate_roles_and_invalid_archive(app,tmp_path):
         z.write(ROOT/"bottom.gbr","second.GBL")
     dialog=ImportDialog()
     dialog.load_archive(archive)
+    wait_until(lambda:not dialog.scanning)
     assert not dialog.import_button.isEnabled()
     assert "Duplicate" in dialog.status.text()
     dialog.combos[1].setCurrentIndex(dialog.combos[1].findData("ignore"))
     assert dialog.import_button.isEnabled()
     dialog.load_archive(tmp_path/"missing.zip")
+    wait_until(lambda:not dialog.scanning)
     assert not dialog.import_button.isEnabled() and dialog.table.rowCount()==0
     dialog.close()
 
@@ -441,3 +447,80 @@ def test_reviewed_plating_roles_survive_save_and_reject_conflicts(tmp_path,monke
     assert cache_key("Plating",wrong,None)!=cache_key("Plating",sources,None)
     with pytest.raises(ValueError,match="plating conflicts"):
         import_sources("Plating",wrong)
+
+
+@pytest.mark.parametrize("close_dialog",[False,True])
+def test_archive_scan_responsive_and_cooperatively_cancelled(app,tmp_path,monkeypatch,close_dialog):
+    from threading import Event,get_ident
+    from time import sleep,monotonic
+    from PySide6.QtCore import QTimer
+    from pcb_studio.presentation import import_dialog as module
+    from test_desktop_tasks import wait_until
+    entered=Event()
+    caller=get_ident()
+    identities=[]
+    def slow(path,*,progress,cancelled):
+        identities.append(get_ident())
+        progress("Controlled archive scan")
+        entered.set()
+        deadline=monotonic()+5
+        while not cancelled() and monotonic()<deadline:
+            sleep(.01)
+        if not cancelled():
+            raise RuntimeError("Cancellation was not delivered")
+        raise InterruptedError("Cancelled")
+    monkeypatch.setattr(module,"inspect_archive",slow)
+    dialog=ImportDialog()
+    dialog.show()
+    try:
+        assert dialog.load_archive(tmp_path/"controlled.zip")
+        wait_until(lambda:entered.is_set() and "Controlled" in dialog.status.text())
+        assert dialog.scanning and not dialog.import_button.isEnabled()
+        assert not dialog.browse_zip.isEnabled() and not dialog.advanced.isEnabled()
+        assert not dialog.load_archive(tmp_path/"other.zip")
+        ticks=[]
+        QTimer.singleShot(30,lambda:ticks.append(True))
+        wait_until(lambda:bool(ticks))
+        if close_dialog:
+            dialog.reject()
+        else:
+            dialog.stop_scan.click()
+        wait_until(lambda:not dialog.scanning)
+        assert identities==[identities[0]] and identities[0]!=caller
+        assert not dialog.import_button.isEnabled()
+        assert dialog.table.rowCount()==0
+        if close_dialog:
+            assert not dialog.isVisible()
+        else:
+            assert dialog.isVisible() and "cancelled" in dialog.status.text()
+            assert dialog.browse_zip.isEnabled()
+    finally:
+        if dialog.scanning:
+            dialog.reject()
+            wait_until(lambda:not dialog.scanning)
+        dialog.close()
+        dialog.deleteLater()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("width,height",[(800,500),(1000,570)])
+def test_import_workspace_footer_and_advanced_scroll(app,width,height):
+    from PySide6.QtCore import QPoint
+    dialog=ImportDialog()
+    dialog.resize(width,height)
+    dialog.show()
+    try:
+        for advanced in (False,True,False):
+            dialog.advanced.setChecked(advanced)
+            app.processEvents()
+            for control in (dialog.import_button,dialog.status,dialog.generator):
+                assert control.isVisible()
+                p=control.mapTo(dialog,QPoint(0,0))
+                assert 0<=p.y() and p.y()+control.height()<=dialog.height()
+            assert dialog.manual_scroll.isVisible()==advanced
+            if advanced:
+                assert dialog.manual_scroll.verticalScrollBar().maximum()>0
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        app.processEvents()
