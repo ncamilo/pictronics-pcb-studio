@@ -13,6 +13,7 @@ from pcb_studio.domain.work_frame import WorkFrame, RegistrationSettings
 from pcb_studio.domain.pcb import PanelOutline
 from pcb_studio.domain.depth import DepthSetup, validate_depth
 from pcb_studio.domain.tools import ProcessSettings
+from pcb_studio.infrastructure.cam.drill_metadata import declared_plating
 from pcb_studio.infrastructure.cam.gerbonara_adapter import GerbonaraImporter
 from pcb_studio.infrastructure.cam.geometry_job import plan_geometry_job, describe_geometry_job
 from pcb_studio.infrastructure.cam.job_preview import JobDiagnostic
@@ -199,6 +200,10 @@ def verify_sources(name,sources,*,progress=None):
         total+=len(data)
         if len(data)>MAX_FILE or total>MAX_PROJECT//2 or sha256(data).hexdigest()!=item["sha256"]:
             raise ValueError("Source checksum or size mismatch")
+        if role in ("drill_pth","drill_npth"):
+            explicit=declared_plating(data)
+            if explicit and explicit!={role=="drill_pth"}:
+                raise ValueError("Drill plating conflicts with source metadata: "+label)
         verified.append((role,label,data))
     if not any(role in ("top","bottom") for role in roles):
         raise ValueError("At least one copper file required")
