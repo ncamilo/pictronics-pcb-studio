@@ -7,6 +7,8 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from math import cos, isfinite, pi, radians, tan
 
+import numpy as np
+
 from shapely import get_coordinates, get_num_coordinates, prepare
 from shapely.geometry import LineString, Point, Polygon, MultiPolygon
 from shapely.geometry.polygon import orient
@@ -36,7 +38,7 @@ def v_bit_diameter(tip_mm, angle_deg, depth_mm):
 def _polygonal(shape):
     if (not isinstance(shape, (Polygon, MultiPolygon)) or shape.is_empty
             or not shape.is_valid or shape.has_z
-            or not all(isfinite(v) for pt in get_coordinates(shape) for v in pt)
+            or not np.isfinite(get_coordinates(shape)).all()
             or not isfinite(shape.area)):
         raise ValueError("Expected valid finite XY copper or board polygon")
     return [shape] if isinstance(shape, Polygon) else list(shape.geoms)
