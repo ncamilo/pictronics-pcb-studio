@@ -475,3 +475,22 @@ def test_offline_cam_parallel_benchmark_reports_exact_job_and_exchange():
     assert "residual_workers" not in report["settings"]
     with pytest.raises(ValueError,match="Fixed isolation mode"):
         bench(PROJECT,dict(settings,isolation_mode="legacy"),workers=(2,),trials=1)
+
+
+def test_offline_cam_parallel_saved_recipe_regression():
+    from runpy import run_path
+    from types import SimpleNamespace
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_cam_parallel.py"
+    load=run_path(str(script))["saved_research_settings"]
+    saved=dict(side="top",diameter=.4,target=.3,passes=1,overlap=.1,
+               cutter=1.,stock_margin=5.,tab_anchors=[[2.,3.]],tab_width=1.5)
+    args=SimpleNamespace(side="bottom",diameter=.15,target=.15,passes=5,overlap=.2)
+    actual=load({"cam":saved},args)
+    assert actual==dict(side="bottom",diameter=.15,target=.15,passes=5,overlap=.2,
+                        cutter=1.,stock_margin=5.,tab_anchors=((2.,3.),),tab_width=1.5,
+                        isolation_mode="fixed")
+    assert saved["tab_anchors"]==[[2.,3.]] and saved["passes"]==1
+    args.side=None
+    assert load({"cam":saved},args)["side"]=="top"
+    with pytest.raises(ValueError,match="Unexpected saved CAM runtime setting"):
+        load({"cam":dict(saved,residual_workers=4)},args)
