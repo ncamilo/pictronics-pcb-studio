@@ -1,6 +1,7 @@
 """Experimental direction-preserving isolation ordering; analysis only."""
 from dataclasses import dataclass
 from math import dist, isfinite, fsum
+from functools import lru_cache
 import numpy as np
 
 # Bound quadratic work; larger passes retain their original order for now.
@@ -96,18 +97,19 @@ def _flatcam_projected(entries,exits,indices,start):
     return tuple(indices[e//2] for e in visits)
 
 
-def _relocate(entries,exits,order,start,end):
+def _relocate(entries,exits,order,start,end,*,sweeps=2):
     """Bounded single-path Or-opt without ever reversing an individual path.
 
     Evaluate every insertion gap after removal using directed endpoint
     distances. Accept only an improvement of the exact complete group cost.
-    Two deterministic sweeps, O(n^2) candidate work and O(n) scratch space.
+    At most two deterministic sweeps by default, O(n^2) candidate work
+    per sweep and O(n) scratch space.
     """
     if len(order)<3:
         return order
     order=list(order)
     before=_travel(entries,exits,order,start,end)
-    for _ in range(2):
+    for _ in range(sweeps):
         changed=False
         for item in tuple(order):
             i=order.index(item)
@@ -145,10 +147,13 @@ def plan_forward_order(paths,pass_indices,*,start=(0.,0.),end=None,method="hybri
     comparison across multiple passes). Projected adds a mixed-group vendor
     permutation proposal, discards all orientation bits, and compares exact
     directed travel against greedy and closed-only candidates. The existing
-    hybrid and reference methods are unchanged. No motion/NC/cache integration;
+    hybrid and reference methods are unchanged. Adaptive uses projected
+    candidates, then one directed relocation sweep for mixed/open groups only,
+    retaining the complete projected route if refinement is worse. Candidate
+    reuse is local to this call; no motion/NC/persistent-cache integration;
     rapid XY distance only, no Z or timing.
     """
-    if method not in ("greedy","flatcam","hybrid","projected"):
+    if method not in ("greedy","flatcam","hybrid","projected","adaptive"):
         raise ValueError("Unknown forward ordering method")
     start=_xy(start)
     end=None if end is None else _xy(end)
@@ -170,6 +175,17 @@ def plan_forward_order(paths,pass_indices,*,start=(0.,0.),end=None,method="hybri
         exits.append(_xy(path[-1]))
     original=tuple(range(len(paths)))
     before=_travel(entries,exits,original,start,end)
+
+    @lru_cache(maxsize=64)
+    def proposal(kind,indices,current):
+        # Identical group and starting point imply the same deterministic
+        # candidate. Reuse it across full-route comparisons in this call.
+        if kind=="greedy":
+            return _greedy(entries,exits,indices,current)
+        if kind=="closed":
+            return _flatcam_closed(entries,indices,current)
+        return _flatcam_projected(entries,exits,indices,current)
+
     def route(strategy):
         ordered=[]
         current=start
@@ -187,15 +203,17 @@ def plan_forward_order(paths,pass_indices,*,start=(0.,0.),end=None,method="hybri
             elif len(baseline)>1:
                 choices=[baseline]
                 closed=all(entries[i]==exits[i] for i in baseline)
-                if strategy in ("greedy","hybrid","projected"):
-                    choices.append(_greedy(entries,exits,baseline,current))
-                if closed and strategy in ("flatcam","hybrid","projected"):
-                    choices.append(_flatcam_closed(entries,baseline,current))
-                elif not closed and strategy=="projected":
-                    choices.append(_flatcam_projected(entries,exits,baseline,current))
+                if strategy in ("greedy","hybrid","projected","adaptive"):
+                    choices.append(proposal("greedy",baseline,current))
+                if closed and strategy in ("flatcam","hybrid","projected","adaptive"):
+                    choices.append(proposal("closed",baseline,current))
+                elif not closed and strategy in ("projected","adaptive"):
+                    choices.append(proposal("projected",baseline,current))
                 selected=min(choices,key=lambda order:_travel(entries,exits,order,current,anchor))
                 if strategy=="hybrid":
                     selected=_relocate(entries,exits,selected,current,anchor)
+                elif strategy=="adaptive" and not closed:
+                    selected=_relocate(entries,exits,selected,current,anchor,sweeps=1)
                 if selected!=baseline:
                     changed+=1
             ordered.extend(selected)
@@ -211,9 +229,12 @@ def plan_forward_order(paths,pass_indices,*,start=(0.,0.),end=None,method="hybri
     result=route(method)
     # Different pass endings can influence downstream costs. Compare full
     # routes, not just per-pass improvements, before choosing the hybrid.
-    if method in ("hybrid","projected") and len(set(passes))>1:
-        result=min((result,route("greedy"),route("flatcam")),
-                   key=lambda report:report.candidate_rapid_mm)
+    if method in ("hybrid","projected","adaptive") and len(set(passes))>1:
+        references=[result,route("greedy"),route("flatcam")]
+        if method=="adaptive":
+            references.append(route("projected"))
+        result=min(references,key=lambda report:report.candidate_rapid_mm)
+    proposal.cache_clear()
     return result
 
 
