@@ -590,3 +590,53 @@ def test_empty_drill_explicit_metadata_cannot_be_overridden(tmp_path):
     assert rows[1].role=="drill_npth"
     with pytest.raises(ValueError,match="plating conflicts"):
         reviewed_sources(rows,["bottom","drill_pth"])
+
+
+def test_reviewed_zip_preserves_legacy_geometry(tmp_path):
+    from zipfile import ZipFile
+    from runpy import run_path
+    archive=tmp_path/"board.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.write(ROOT/"bottom.gbr","board.GTL")
+        z.write(ROOT/"outline.gbr","board.GKO")
+        z.write(ROOT/"drills.drl","holes.drl")
+        z.writestr("board.GTS","Auxiliary")
+    script=Path(__file__).resolve().parents[1]/"research"/"check_import_workspace.py"
+    report=run_path(str(script))["compare"](archive)
+    assert report["geometry_equal"] and report["source_bytes_equal"]
+    assert report["copper_layers"]==2 and report["drills"]==2
+    assert report["selected_files"]==4 and report["ignored_files"]==1
+    assert report["outline_closed"] and not report["manufacturing_ready"]
+
+
+def test_repeated_import_dialog_releases_qt_children(window,app,tmp_path,monkeypatch):
+    from zipfile import ZipFile
+    from PySide6.QtCore import QCoreApplication,QEvent
+    from test_desktop_tasks import wait_until
+    archive=tmp_path/"repeat.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.write(ROOT/"outline.gbr","board.GKO")
+    old=window.project
+    for accept in (False,True,False):
+        def choose(dialog):
+            dialog.load_archive(archive)
+            wait_until(lambda:not dialog.scanning)
+            assert dialog.import_button.isEnabled()
+            if accept:
+                dialog.accept()
+            else:
+                dialog.reject()
+            return dialog.result()
+        monkeypatch.setattr(ImportDialog,"exec",choose)
+        window.open_import()
+        wait_until(lambda:not window.busy)
+        QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+        app.processEvents()
+        assert not window.findChildren(ImportDialog)
+        if accept:
+            assert window.project is not old
+            old=window.project
+        else:
+            assert window.project is old
