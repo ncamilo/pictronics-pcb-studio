@@ -19,7 +19,10 @@ def synthetic(count=192,passes=3):
         for x,y in points:
             paths.append(((x,y),(x+1,y),(x+1,y+1),(x,y+1),(x,y)))
             groups.append(p)
-    return compare_methods(paths,groups)
+    closed=compare_methods(paths,groups)
+    # Treat open-path reversal as forbidden in every method.
+    mixed=[p if group%2==0 else p[:-1] for p,group in zip(paths,groups)]
+    return dict(closed=closed,mixed=compare_methods(mixed,groups))
 
 
 def compare_methods(paths,groups,*,trials=3):
@@ -36,6 +39,7 @@ def compare_methods(paths,groups,*,trials=3):
             assert result.candidate_rapid_mm<=result.original_rapid_mm
             assert method not in results or result==results[method]
             results[method]=result
+    assert results["hybrid"].candidate_rapid_mm<=min(results[m].candidate_rapid_mm for m in ("greedy","flatcam"))
     closed=sum(p[0]==p[-1] for p in paths)
     return dict(paths=len(paths),closed_paths=closed,open_paths=len(paths)-closed,
         comparison_note="FlatCAM candidate is used only for entirely closed pass groups; open/mixed groups retain original order. Identical pass and endpoint constraints for every method.",
