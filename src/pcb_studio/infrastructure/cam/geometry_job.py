@@ -8,7 +8,8 @@ from pcb_studio.infrastructure.cam.job_preview import plan_job_preview
 
 
 def plan_geometry_job(project, *, side, diameter, target, passes, overlap, cutter,
-                 stock_margin, tab_anchors=(), tab_width=2.0, isolation_mode="legacy", progress=None):
+                 stock_margin, tab_anchors=(), tab_width=2.0, isolation_mode="legacy", progress=None,
+                 residual_workers=1):
     """Choose one side without mirroring; model assumed rectangular stock."""
     if progress:
         progress('Checking CAM settings and stock')
@@ -19,7 +20,8 @@ def plan_geometry_job(project, *, side, diameter, target, passes, overlap, cutte
     tabs=tuple(Tab(tuple(xy),tab_width) for xy in tab_anchors)
     job=plan_job_preview(replace(project,copper=layers),stock,
                          isolation_tools=(ToolSpec(diameter,passes,overlap,isolation_mode),),
-                         target_width_mm=target,cutout_diameter_mm=cutter,tabs=tabs,progress=progress)
+                         target_width_mm=target,cutout_diameter_mm=cutter,tabs=tabs,progress=progress,
+                         residual_workers=residual_workers)
     if progress:
         progress('Preparing CAM preview data')
     return describe_geometry_job(project,job,side=side,diameter=diameter,target=target,
