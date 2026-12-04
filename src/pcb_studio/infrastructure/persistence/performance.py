@@ -19,9 +19,10 @@ PHASES={
     "CAM cache lookup":"cam_cache_s",
     "Project cache lookup":"project_cache_s",
 }
+FACE_COLUMNS=("top_isolation_s","bottom_isolation_s")
 COLUMNS=("utc","os","cpu","version","engine","operation","outcome",
          "cache_status","worker_s","view_update_s","total_s",
-         *PHASES.values(),"isolation_paths","stages")
+         *PHASES.values(),"isolation_paths","stages",*FACE_COLUMNS)
 
 
 def history_path():
@@ -55,6 +56,13 @@ def _connect(path):
                    ",".join(name+(" REAL" if name.endswith("_s") else
                    " INTEGER" if name in ("isolation_paths","stages") else " TEXT")
                    for name in COLUMNS)+")")
+        # Add only new timing columns to existing local histories. Older
+        # records stay NULL rather than presenting invented face timings.
+        with db:
+            existing={row[1] for row in db.execute("PRAGMA table_info(runs)")}
+            for name in FACE_COLUMNS:
+                if name not in existing:
+                    db.execute("ALTER TABLE runs ADD COLUMN "+name+" REAL")
         return db
     except Exception:
         db.close()
