@@ -541,3 +541,41 @@ def test_outline_repair_rejects_large_or_ambiguous_gaps(chains):
     from pcb_studio.infrastructure.cam.gerbonara_adapter import _repair_outline_endpoints
     with pytest.raises(ValueError):
         _repair_outline_endpoints([LineString(c) for c in chains])
+
+
+@pytest.mark.parametrize("generator",["","G04 Generic CAD*","G04 Altium export*","G04 KiCad export*"])
+def test_repairable_outline_independent_of_generator(tmp_path,generator):
+    from pcb_studio.ports.pcb_import import OpenOutlinePreview
+    p=tmp_path/"profile.gbr"
+    text=EASYEDA_OUTLINE.replace("G04 Layer: BoardOutlineLayer*","G04 Profile*").replace("G04 EasyEDA v6.5.61*",generator)
+    p.write_text(text,encoding="ascii")
+    with pytest.raises(OpenOutlinePreview) as error:
+        GerbonaraImporter().outline(p)
+    fixed=GerbonaraImporter(repair_outline=True).outline(p)
+    assert fixed.repair_gaps_mm==pytest.approx((.0003,.0005,.02))
+    assert error.value.gaps_mm==fixed.repair_gaps_mm
+    assert Polygon(fixed.exterior).is_valid
+    assert p.read_text(encoding="ascii")==text
+
+
+def test_repairable_outline_in_inches_is_measured_in_mm(tmp_path):
+    from pcb_studio.ports.pcb_import import OpenOutlinePreview
+    p=tmp_path/"profile.gbr"
+    text=EASYEDA_OUTLINE.replace("%MOMM*%","%MOIN*%").replace("Y-2000D02*","Y-50D02*")
+    p.write_text(text,encoding="ascii")
+    with pytest.raises(OpenOutlinePreview) as error:
+        GerbonaraImporter().outline(p)
+    fixed=GerbonaraImporter(repair_outline=True).outline(p)
+    assert fixed.repair_gaps_mm==pytest.approx((.0003*25.4,.0005*25.4,.0005*25.4))
+    assert fixed.repair_gaps_mm==error.value.gaps_mm
+
+
+def test_explicit_metric_drill_without_cad_identity(tmp_path):
+    p=tmp_path/"anonymous.drl"
+    original=tmp_path/"identified.drl"
+    original.write_text(EASYEDA_DRILL,encoding="ascii")
+    p.write_text("\n".join(line for line in EASYEDA_DRILL.splitlines()
+                            if not line.startswith(";EasyEDA"))+"\n",encoding="ascii")
+    a=GerbonaraImporter().drills(original)
+    b=GerbonaraImporter().drills(p)
+    assert a.drills==b.drills and a.slots==b.slots
