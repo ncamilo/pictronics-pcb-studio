@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 from random import Random
 from time import perf_counter
-from pcb_studio.infrastructure.cam.forward_order import plan_forward_order, analyze_isolation_order
+from statistics import median
+from pcb_studio.infrastructure.cam.forward_order import plan_forward_order
 
 
 def synthetic(count=192,passes=3):
@@ -18,9 +19,27 @@ def synthetic(count=192,passes=3):
         for x,y in points:
             paths.append(((x,y),(x+1,y),(x+1,y+1),(x,y+1),(x,y)))
             groups.append(p)
-    tick=perf_counter()
-    result=plan_forward_order(paths,groups)
-    return summarize(result,perf_counter()-tick,len(paths))
+    return compare_methods(paths,groups)
+
+
+def compare_methods(paths,groups,*,trials=3):
+    methods=("greedy","flatcam","hybrid")
+    times={m:[] for m in methods}
+    results={}
+    for trial in range(trials):
+        for method in (methods if trial%2==0 else tuple(reversed(methods))):
+            tick=perf_counter()
+            result=plan_forward_order(paths,groups,method=method)
+            times[method].append(perf_counter()-tick)
+            assert sorted(result.indices)==list(range(len(paths)))
+            assert tuple(groups[i] for i in result.indices)==tuple(groups)
+            assert result.candidate_rapid_mm<=result.original_rapid_mm
+            assert method not in results or result==results[method]
+            results[method]=result
+    closed=sum(p[0]==p[-1] for p in paths)
+    return dict(paths=len(paths),closed_paths=closed,open_paths=len(paths)-closed,
+        comparison_note="FlatCAM candidate is used only for entirely closed pass groups; open/mixed groups retain original order. Identical pass and endpoint constraints for every method.",
+        methods={m:summarize(results[m],median(times[m]),len(paths)) for m in methods})
 
 
 def summarize(result,seconds,count):
@@ -42,12 +61,11 @@ def real_board(path,side,diameter,passes,target,repair):
         raise ValueError("Exactly one selected copper layer and closed outline required")
     preview=plan_multi_tool_preview(geometry_from_copper(layers[0]),geometry_from_outline(project.outline),
         (ToolSpec(diameter,passes,.2,"fixed"),),target_width_mm=target,allow_edge_overlap=True)
-    tick=perf_counter()
-    reports=analyze_isolation_order(preview)
-    elapsed=perf_counter()-tick
-    return dict(archive=path.name,side=side,ordering_seconds=elapsed,manufacturing_ready=False,
+    return dict(archive=path.name,side=side,manufacturing_ready=False,
         residual_mm2=preview.residual_mm2,
-        stages=[summarize(r,elapsed,len(stage.rings)) for r,stage in zip(reports,preview.stages)])
+        stages=[compare_methods(tuple(r.coordinates for r in stage.rings),
+                               tuple(r.pass_index for r in stage.rings))
+                for stage in preview.stages])
 
 
 def main():
