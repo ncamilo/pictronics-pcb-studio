@@ -1,44 +1,75 @@
-"""Original neutral source-identification artwork, not third-party trademarks."""
-from PySide6.QtCore import Qt,QRectF,QPointF
-from PySide6.QtGui import QColor,QFont,QPainter,QPen,QPixmap
+"""Local, unmodified CAD logos; factual text when no image is available."""
+from pathlib import Path
+from PySide6.QtCore import Qt,QRectF,QSize,QStandardPaths
+from PySide6.QtGui import QImageReader,QPainter,QPixmap
+from PySide6.QtSvg import QSvgRenderer
 
-# Distinct Studio-local artwork. Names are descriptive identifiers only.
-_MARKS={
-    "EasyEDA":("#2765a2","EDA"),
-    "KiCad":("#365b97","Ki"),
-    "Altium Designer":("#795e35","AD"),
-    "EAGLE":("#89504e","E"),
-    "Proteus":("#246d69","P"),
-    "OrCAD":("#704c88","OC"),
-    "Cadence":("#675b55","C"),
-}
+LOGO_SIZE=QSize(154,52)
+_NAMES={"EasyEDA":"easyeda","KiCad":"kicad","Altium Designer":"altium",
+        "EAGLE":"eagle","Proteus":"proteus","OrCAD":"orcad","Cadence":"cadence"}
+_BUILTIN=Path(__file__).resolve().parents[1]/"resources"/"cad_logos"
 
-def cad_identity_pixmap(name):
-    """Create a DPI-independent-style circuit badge at 2x resolution."""
-    color,mark=_MARKS.get(name,("#606a75","?"))
-    image=QPixmap(152,96)
-    image.fill(Qt.GlobalColor.transparent)
-    painter=QPainter(image)
+
+def local_logo_directory():
+    return Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation))/"Pictronics"/"PCB Studio"/"cad_logos"
+
+
+def cad_logo_path(name,local_directory=None):
+    key=_NAMES.get(name)
+    if key is None:
+        return None
+    # KiCad official bundled mark is used unchanged as a link to its homepage.
+    if name=="KiCad":
+        path=_BUILTIN/"kicad.svg"
+        if path.is_file():
+            return path
+    root=Path(local_directory) if local_directory is not None else local_logo_directory()
+    for ext in (".png",".svg"):
+        path=root/(key+ext)
+        if path.is_file():
+            return path
+    return None
+
+
+def cad_identity_pixmap(name,local_directory=None):
+    """Fit unmodified logo on a white field, or return a null pixmap.
+    
+    No remote requests, archive content, invented logos or implicit vendor selection.
+    """
+    path=cad_logo_path(name,local_directory)
+    if path is None:
+        return QPixmap()
     try:
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(color))
-        painter.drawRoundedRect(QRectF(1,1,150,94),13,13)
-        painter.setPen(QPen(QColor("#ffffff"),2.5))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        # Original circuit traces, intentionally not mimicking vendor logos.
-        for x in (20,34,118,132):
-            painter.drawEllipse(QPointF(x,17),3,3)
-            painter.drawLine(QPointF(x,20),QPointF(x,30))
-            painter.drawEllipse(QPointF(x,79),3,3)
-            painter.drawLine(QPointF(x,76),QPointF(x,66))
-        painter.drawRoundedRect(QRectF(38,23,76,50),7,7)
-        font=QFont()
-        font.setBold(True)
-        font.setPixelSize(23)
-        painter.setFont(font)
-        painter.drawText(QRectF(38,23,76,50),Qt.AlignmentFlag.AlignCenter,mark)
-    finally:
-        painter.end()
-    image.setDevicePixelRatio(2.0)
-    return image
+        if path.stat().st_size>2*1024*1024:
+            return QPixmap()
+        image=QPixmap(LOGO_SIZE*2)
+        image.fill(Qt.GlobalColor.white)
+        painter=QPainter(image)
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            available=QSize(image.width()-20,image.height()-16)
+            if path.suffix.lower()==".svg":
+                renderer=QSvgRenderer(str(path))
+                if not renderer.isValid() or renderer.defaultSize().isEmpty():
+                    return QPixmap()
+                size=renderer.defaultSize().scaled(available,Qt.AspectRatioMode.KeepAspectRatio)
+                renderer.render(painter,QRectF((image.width()-size.width())/2,
+                    (image.height()-size.height())/2,size.width(),size.height()))
+            else:
+                reader=QImageReader(str(path))
+                size=reader.size()
+                if not size.isValid() or size.width()*size.height()>16_000_000:
+                    return QPixmap()
+                reader.setScaledSize(size.scaled(available,Qt.AspectRatioMode.KeepAspectRatio))
+                source=reader.read()
+                if source.isNull():
+                    return QPixmap()
+                painter.drawImage((image.width()-source.width())//2,
+                    (image.height()-source.height())//2,source)
+        finally:
+            painter.end()
+        image.setDevicePixelRatio(2)
+        return image
+    except (OSError,ValueError):
+        return QPixmap()
