@@ -232,3 +232,55 @@ def test_disjoint_shortcut_does_not_skip_touching_components():
     assert gain==0 and affected==[]
     residual.subtract(box(3,0,4,2),affected)
     assert residual.geometry().equals(target)
+
+
+@pytest.mark.parametrize("mode",["legacy","fixed","adaptive"])
+def test_buffer_memo_preserves_entire_plan(monkeypatch,mode):
+    from pcb_studio.infrastructure.cam import multi_tool_preview as module
+    copper=box(1,3,5,7).union(box(5.2,3,8,7)).union(
+        box(11,5,16,12).difference(box(12,7,15,10)))
+    board=box(0,0,20,20)
+    tools=(ToolSpec(.15,3,.2,mode),ToolSpec(.15,3,.2,mode))
+    cls=module._PlanBuffers
+    instances=[]
+    def memo(copper,board):
+        instance=cls(copper,board)
+        instances.append(instance)
+        return instance
+    monkeypatch.setattr(module,"_PlanBuffers",memo)
+    settings=dict(target_width_mm=.15,critical_points=((.9,5),))
+    fast=module.plan_multi_tool_preview(copper,board,tools,**settings)
+    assert instances[0].hits>=3
+    monkeypatch.setattr(module,"_PlanBuffers",
+                        lambda copper,board:cls(copper,board,max_entries=0))
+    reference=module.plan_multi_tool_preview(copper,board,tools,**settings)
+    assert fast==reference
+
+
+def test_buffer_memo_is_bounded_and_preserves_exact_distances():
+    from shapely import get_num_coordinates
+    from pcb_studio.infrastructure.cam.isolation_preview import _PlanBuffers
+    copper,board=box(3,3,5,5),BOARD
+    memo=_PlanBuffers(copper,board,max_entries=2,max_coordinates=550)
+    a=memo.buffer("copper",.15)
+    assert memo.buffer("copper",.15) is a
+    assert memo.buffer("copper",.15000000000001) is not a
+    memo.buffer("board",-.15)
+    assert len(memo.entries)<=2
+    assert memo.coordinates==sum(get_num_coordinates(g) for g,_ in memo.entries.values())
+    assert memo.coordinates<=550
+    assert memo.hits==1
+    tiny=_PlanBuffers(copper,board,max_coordinates=1)
+    a=tiny.buffer("copper",.15)
+    assert tiny.buffer("copper",.15).equals_exact(a,0)
+    assert not tiny.entries and tiny.hits==0
+    assert tiny.coordinates==0
+
+
+def test_buffer_memo_cannot_cross_source_geometries():
+    from pcb_studio.infrastructure.cam.isolation_preview import (
+        _PlanBuffers,generate_isolation_preview)
+    copper=box(3,3,5,5)
+    memo=_PlanBuffers(copper,BOARD)
+    with pytest.raises(ValueError,match="different source geometry"):
+        generate_isolation_preview(box(4,4,6,6),BOARD,.15,_buffers=memo)
