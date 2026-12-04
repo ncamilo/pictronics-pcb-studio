@@ -132,3 +132,19 @@ def test_hybrid_whole_route_is_no_worse_than_either_constrained_baseline():
         assert reports[2].candidate_rapid_mm<=min(r.candidate_rapid_mm for r in reports[:2])
         assert tuple(groups[i] for i in reports[2].indices)==tuple(groups)
         assert sorted(reports[2].indices)==list(range(len(paths)))
+
+
+def test_unrestricted_benchmark_counts_reversals_and_preserves_passes():
+    from pathlib import Path
+    from runpy import run_path
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_forward_order.py"
+    reference=run_path(str(script))["unrestricted_flatcam"]
+    paths=(((10.,0.),(1.,0.)),ring(12),ring(12))
+    groups=(0,1,1)
+    route,rapid,skipped=reference(paths,groups)
+    assert route[0]==(0,True)
+    assert sorted(i for i,_ in route)==[0,1,2]
+    assert tuple(groups[i] for i,_ in route)==groups
+    assert sum(reverse for _,reverse in route)==1
+    assert rapid==3. and skipped==0
+    assert paths[0]==((10.,0.),(1.,0.))
