@@ -7,7 +7,6 @@ import argparse
 import json
 import tempfile
 import traceback
-from zipfile import ZipFile
 from pathlib import Path
 from time import perf_counter
 from pcb_studio.infrastructure.cam.gerbonara_adapter import GerbonaraImporter
@@ -51,46 +50,27 @@ def inspect_sources(roles, *, repair_outline=False):
 
 
 def inspect_easyeda_zip(path, *, repair_outline=False):
-    """Diagnose an actual EasyEDA ZIP without publishing its contents.
+    """Diagnose ZIP layers and the same production import, locally.
 
-    Extract selected members into numbered temporary files only, never
-    archive paths. Reject ambiguous roles and oversized source data.
-    Test independent layers AND the production capture/import/cache path.
+    Historical function name retained for existing callers; role detection
+    is CAD-independent and uses the production archive reader.
     """
-    from pcb_studio.infrastructure.cam.project_file import MAX_FILE, MAX_PROJECT
-    from pcb_studio.presentation.offline_tasks import import_inputs
-    names={"gerber_toplayer.gtl":"top","gerber_bottomlayer.gbl":"bottom",
-           "gerber_boardoutlinelayer.gko":"outline"}
-    with ZipFile(path) as archive,tempfile.TemporaryDirectory(prefix="pcb-diag-") as tmp:
+    import base64
+    from pcb_studio.infrastructure.cam.project_file import capture_archive_sources, import_sources
+    progress=[]
+    sources=capture_archive_sources(path,progress=progress.append,repair_outline=repair_outline)
+    with tempfile.TemporaryDirectory(prefix="pcb-diag-") as tmp:
         roles=[]
-        seen=set()
-        total=0
-        for i,member in enumerate(archive.infolist()):
-            basename=member.filename.replace(chr(92),"/").rsplit("/",1)[-1]
-            lower=basename.lower()
-            role=names.get(lower,"drill" if lower.startswith("drill_") and lower.endswith(".drl") else None)
-            if member.is_dir() or role is None:
-                continue
-            if lower in seen or (role!="drill" and any(r==role for r,_ in roles)):
-                raise ValueError("Ambiguous EasyEDA ZIP member: "+basename)
-            seen.add(lower)
-            total+=member.file_size
-            if member.file_size>MAX_FILE or total>MAX_PROJECT//2 or len(roles)>=128:
-                raise ValueError("ZIP exceeds source budget")
-            # Use a numeric directory so capture_sources retains the actual basename.
-            dest=Path(tmp)/str(i)/basename
-            dest.parent.mkdir()
-            dest.write_bytes(archive.read(member))
-            roles.append((role,dest))
-        if not any(role in ("top","bottom") for role,_ in roles):
-            raise ValueError("No recognized EasyEDA copper layer in ZIP")
+        for i,source in enumerate(sources):
+            suffix=".drl" if source["role"]=="drill" else ".gbr"
+            dest=Path(tmp)/f"{i:03d}{suffix}"
+            dest.write_bytes(base64.b64decode(source["base64"],validate=True))
+            roles.append((source["role"],dest))
         report=inspect_sources(roles,repair_outline=repair_outline)
-        settings={role:str(p) for role,p in roles if role!="drill"}
-        settings["drills"]=tuple(str(p) for role,p in roles if role=="drill")
-        progress=[]
+        for row,source in zip(report["layers"],sources):
+            row["file"]=source["name"]
         try:
-            project,sources=import_inputs(progress.append,name=Path(path).stem,
-                                          repair_outline=repair_outline,**settings)
+            project=import_sources(Path(path).stem,sources,progress=progress.append)
             report["project"]=dict(status="ok",copper_layers=len(project.copper),
                 drills=sum(len(v.drills) for v in project.drills),
                 slots=sum(len(v.slots) for v in project.drills),
@@ -111,7 +91,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for role in ("top","bottom","outline","drill"):
         p.add_argument("--"+role,action="append",default=[],metavar="FILE")
-    p.add_argument("--zip",metavar="EASYEDA_ZIP",help="Diagnose original EasyEDA archive")
+    p.add_argument("--zip",metavar="PCB_ZIP",help="Diagnose original PCB archive")
     p.add_argument("--repair-outline",action="store_true",help="Explicitly approve bounded offline outline correction")
     p.add_argument("--output",default="gerber-diagnostic.json")
     args=p.parse_args()
