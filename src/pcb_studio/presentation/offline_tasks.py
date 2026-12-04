@@ -3,9 +3,14 @@ from pathlib import Path
 import json
 
 
-def import_inputs(progress, *, name, top="", bottom="", outline="", drills=(), repair_outline=False, archive=""):
+def import_inputs(progress, *, name, top="", bottom="", outline="", drills=(), repair_outline=False, archive="", reviewed=None):
     from pcb_studio.infrastructure.cam.project_file import capture_sources, capture_archive_sources, import_sources
-    if archive:
+    if reviewed is not None:
+        if not archive or top or bottom or outline or drills or repair_outline:
+            raise ValueError("Invalid reviewed archive selection")
+        # Import the exact bytes that were reviewed, not a changed ZIP on disk.
+        sources=reviewed
+    elif archive:
         if top or bottom or outline or drills:
             raise ValueError("Choose ZIP or individual files, not both")
         sources=capture_archive_sources(archive,progress=progress,repair_outline=repair_outline)
