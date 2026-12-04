@@ -7,7 +7,7 @@ from shapely.geometry import LineString, Point, MultiPolygon
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
 from pcb_studio.infrastructure.cam.isolation_preview import (
-    _polygonal, generate_isolation_preview, validate_copper_boundary,
+    _polygonal, generate_isolation_preview, validate_copper_boundary, _PlanBuffers,
 )
 
 XY = tuple[float, float]
@@ -153,8 +153,9 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
             or not 0 < clearance_mm < target_width_mm or min_gain_mm2 < 0
             or type(clockwise) is not bool):
         raise ValueError("Invalid plan settings")
-    target = copper.buffer(target_width_mm, quad_segs=64).difference(
-        copper.buffer(clearance_mm, quad_segs=64)).intersection(board)
+    buffers = _PlanBuffers(copper, board)
+    target = buffers.buffer("copper", target_width_mm).difference(
+        buffers.buffer("copper", clearance_mm)).intersection(board)
     if target.is_empty or not target.is_valid or not isfinite(target.area) or target.area <= 0:
         raise ValueError("Empty or invalid isolation target")
     probes = []
@@ -180,7 +181,7 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
                 copper, board, tool.diameter_mm, passes=tool.passes,
                 overlap=tool.overlap, clearance_mm=clearance_mm, clockwise=clockwise,
                 on_rejected_pass=reject,clip_boundary=tool.mode!="legacy",
-                allow_edge_overlap=allow_edge_overlap)
+                allow_edge_overlap=allow_edge_overlap,_buffers=buffers)
         except ValueError as exc:
             stages.append(ToolStage(tool, (), 0, 0.0, 0.0, 0.0, before, str(exc)))
             continue
