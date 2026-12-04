@@ -1,6 +1,7 @@
 """Direction-preserving ordering never mutates the canonical selected rings."""
 import pytest
 pytest.importorskip("numpy")
+pytest.importorskip("shapely")
 from pcb_studio.infrastructure.cam import forward_order as module
 
 
@@ -112,3 +113,22 @@ def test_directed_relocation_improves_without_reversal():
         assert after.candidate_rapid_mm==module._travel(entries,exits,after.indices,(0.,0.),(50.,50.))
         improved+=after.candidate_rapid_mm<before.candidate_rapid_mm
     assert improved>0
+
+
+def test_hybrid_whole_route_is_no_worse_than_either_constrained_baseline():
+    from random import Random
+    rng=Random(88)
+    for _ in range(5):
+        paths=[]
+        groups=[]
+        for p in range(3):
+            for i in range(18):
+                x,y=rng.uniform(0,50),rng.uniform(0,50)
+                paths.append(ring(x,y) if p!=1 else ((x,y),(x+3,y-1)))
+                groups.append(p)
+        settings=dict(start=(3.,2.),end=(50.,50.))
+        reports=[module.plan_forward_order(paths,groups,method=m,**settings)
+                 for m in ("greedy","flatcam","hybrid")]
+        assert reports[2].candidate_rapid_mm<=min(r.candidate_rapid_mm for r in reports[:2])
+        assert tuple(groups[i] for i in reports[2].indices)==tuple(groups)
+        assert sorted(reports[2].indices)==list(range(len(paths)))
