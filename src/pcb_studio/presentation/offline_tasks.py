@@ -10,6 +10,20 @@ def import_inputs(progress, *, name, top="", bottom="", outline="", drills=(), r
     return project,sources
 
 
+def repair_project_outline(progress, project, sources):
+    """Use original embedded bytes; approval affects only the derived outline."""
+    from pcb_studio.infrastructure.cam.project_file import import_sources
+    if project.outline is not None or not project.open_outline_paths or not project.outline_gaps_mm:
+        raise ValueError("No repairable open outline")
+    approved=[dict(s,repair_outline=True) if s["role"]=="outline" else dict(s) for s in sources]
+    fixed=import_sources(project.name,approved,progress=progress)
+    if (fixed.outline is None or fixed.open_outline_paths
+            or fixed.outline.repair_gaps_mm!=project.outline_gaps_mm
+            or fixed.copper!=project.copper or fixed.drills!=project.drills):
+        raise ValueError("Repaired project differs from the reviewed geometry")
+    return fixed,approved
+
+
 def write_geometry(path,data,frame):
     from pcb_studio.infrastructure.cam.work_geometry import work_geometry
     if not str(path).lower().endswith(".cam.json"):
