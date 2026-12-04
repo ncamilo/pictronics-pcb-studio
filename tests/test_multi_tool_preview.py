@@ -456,3 +456,52 @@ def test_parallel_residual_research_matches_complete_fixed_plan():
     assert not report["manufacturing_ready"]
     with pytest.raises(ValueError,match="Only fixed"):
         bench(copper,BOARD,ToolSpec(.15,1,.2,"adaptive"),trials=1,workers=(2,))
+
+
+@pytest.mark.parametrize("workers",[2,4])
+def test_opt_in_parallel_full_plan_preserves_all_fields(workers):
+    from pcb_studio.infrastructure.cam import multi_tool_preview as module
+    copper=box(.50,3,4,7).union(box(10,3,13,6))
+    tools=(ToolSpec(.15,5,.1,"fixed"),)
+    settings=dict(target_width_mm=.15)
+    serial=module.plan_multi_tool_preview(copper,BOARD,tools,**settings)
+    profile={}
+    parallel=module.plan_multi_tool_preview(copper,BOARD,tools,
+        residual_workers=workers,profile=profile,**settings)
+    assert parallel==serial
+    assert profile["residual.parallel_pass"]["calls"]==5
+    assert parallel.stages[0].pass_reports[-1].clipped_contours>0
+    assert parallel.stages[0].rejection is None
+
+
+def test_parallel_full_plan_is_explicit_fixed_single_tool_without_probes():
+    from pcb_studio.infrastructure.cam import multi_tool_preview as module
+    copper=box(3,3,7,7)
+    fixed=ToolSpec(.15,1,.2,"fixed")
+    for tools,settings in [
+            ((ToolSpec(.15),),{}),
+            ((ToolSpec(.15,1,.2,"adaptive"),),{}),
+            ((fixed,fixed),{}),
+            ((fixed,),{"critical_points":((2.9,5),)})]:
+        with pytest.raises(ValueError,match="one fixed tool and no critical probes"):
+            module.plan_multi_tool_preview(copper,BOARD,tools,target_width_mm=.15,
+                                           residual_workers=2,**settings)
+    for workers in (0,9,True,2.5):
+        with pytest.raises(ValueError,match="1-8 residual workers"):
+            module.plan_multi_tool_preview(copper,BOARD,(fixed,),target_width_mm=.15,
+                                           residual_workers=workers)
+
+
+def test_full_parallel_benchmark_compares_complete_plan():
+    from pathlib import Path
+    from runpy import run_path
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_residual_parallel.py"
+    bench=run_path(str(script))["benchmark_full"]
+    copper=box(.50,3,4,7).union(box(10,3,13,6))
+    report=bench(copper,BOARD,ToolSpec(.15,5,.1,"fixed"),
+                 target_width_mm=.15,trials=1,workers=(2,))
+    assert report["exact_plan_equal"]
+    assert report["benchmark_scope"]=="full_isolation_planner"
+    assert len(report["pass_reports"])==5
+    assert len(report["methods"]["2"]["samples_seconds"])==1
+    assert not report["manufacturing_ready"]
