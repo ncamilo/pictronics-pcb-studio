@@ -1,0 +1,193 @@
+"""Experimental XY isolation contours, not executable toolpaths.
+
+Inspired by FlatCAM Evo IsolationGen.py at c948622f6b906f9910990d7bafbfb3012be21350.
+Independent implementation using Shapely; no upstream source copied.
+"""
+from dataclasses import dataclass
+from math import isfinite, radians, tan
+
+from shapely import get_coordinates, prepare
+from shapely.geometry import LineString, Point, Polygon, MultiPolygon
+from shapely.geometry.polygon import orient
+
+
+@dataclass(frozen=True)
+class IsolationPass:
+    index: int
+    offset_mm: float
+    paths: tuple[tuple[tuple[float, float], ...], ...]
+    merged_components: bool
+    clipped_contours: int = 0
+    omitted_contours: int = 0
+
+
+def v_bit_diameter(tip_mm, angle_deg, depth_mm):
+    """Ideal conical tool geometry; depth is a nonnegative magnitude."""
+    if (not all(isfinite(v) for v in (tip_mm, angle_deg, depth_mm))
+            or tip_mm < 0 or depth_mm < 0 or not 0 < angle_deg < 180):
+        raise ValueError("Invalid V-bit geometry")
+    diameter = tip_mm + 2 * depth_mm * tan(radians(angle_deg / 2))
+    if not isfinite(diameter) or diameter <= 0:
+        raise ValueError("Invalid effective diameter")
+    return diameter
+
+
+def _polygonal(shape):
+    if (not isinstance(shape, (Polygon, MultiPolygon)) or shape.is_empty
+            or not shape.is_valid or shape.has_z
+            or not all(isfinite(v) for pt in get_coordinates(shape) for v in pt)
+            or not isfinite(shape.area)):
+        raise ValueError("Expected valid finite XY copper or board polygon")
+    return [shape] if isinstance(shape, Polygon) else list(shape.geoms)
+
+
+# Offline boundary-clipping policy, not a fabrication tolerance.
+MAX_EDGE_OVERLAP_MM = 0.25
+
+
+def validate_copper_boundary(copper, board, *, allow_edge_overlap=False):
+    """Keep source copper intact; accept only small, connected edge crossings.
+
+    Return the actual outside area for diagnostics. Reject detached copper,
+    interior cutout crossings and larger mismatches even in clipping mode.
+    """
+    parts = _polygonal(copper)
+    boards = _polygonal(board)
+    if type(allow_edge_overlap) is not bool:
+        raise ValueError("Invalid edge-overlap setting")
+    if board.covers(copper):
+        return 0.0
+    if not allow_edge_overlap:
+        raise ValueError("Copper outside board material")
+    exterior_material = MultiPolygon([Polygon(p.exterior) for p in boards]) if len(boards)>1 else Polygon(boards[0].exterior)
+    if not exterior_material.is_valid:
+        raise ValueError("Copper outside board material: unsupported exterior topology")
+    # Do not treat copper in internal cutouts as exterior overhang.
+    if copper.intersection(exterior_material.difference(board)).area > 0:
+        raise ValueError("Copper outside board material: internal cutout")
+    if any(part.intersection(board).area <= 0 for part in parts):
+        raise ValueError("Copper outside board material: detached component")
+    if not board.buffer(MAX_EDGE_OVERLAP_MM, quad_segs=64).covers(copper):
+        raise ValueError("Copper outside board material: exceeds 0.25 mm offline edge limit")
+    return copper.difference(board).area
+
+
+def _line_parts(shape):
+    if shape.is_empty:
+        return
+    if isinstance(shape, LineString):
+        if shape.length > 0:
+            yield shape
+    elif hasattr(shape, "geoms"):
+        for part in shape.geoms:
+            yield from _line_parts(part)
+
+
+def _directed_fragment(fragment, source):
+    """Preserve original ring direction, including across its seam."""
+    xy=tuple((float(x),float(y)) for x,y in fragment.coords)
+    a=source.project(Point(xy[0]))
+    for point in xy[1:]:
+        if point != xy[0]:
+            z=source.project(Point(point))
+            delta=(z-a+source.length/2)%source.length-source.length/2
+            return xy[::-1] if delta<0 else xy
+    return xy
+
+
+def generate_isolation_preview(copper, board, diameter_mm, *, passes=1,
+                               overlap=0.2, clearance_mm=0.002, clockwise=True,
+                               on_rejected_pass=None, clip_boundary=False, allow_edge_overlap=False):
+    """Generate closed contours with conservative extra copper clearance.
+
+    Optional clipping preserves safe open fragments and evaluates later passes.
+    No implicit mirroring, motion, tool ordering or G-code.
+    Reject a pass whose approximate swept disk leaves the board or touches copper.
+    By default rejection raises, preserving the strict public API. A caller
+    supplying on_rejected_pass(index, reason) receives the validated prefix;
+    the rejected pass and all subsequent passes are omitted.
+    Merged contours are explicitly flagged: they may leave unisolated gaps.
+    The caller must not interpret a result as complete isolation or safe machining.
+    """
+    original = _polygonal(copper)
+    _polygonal(board)
+    if (not all(isfinite(v) for v in (diameter_mm, overlap, clearance_mm))
+            or diameter_mm <= 0 or not 0 <= overlap < 1 or clearance_mm <= 0
+            or type(passes) is not int or not 1 <= passes <= 100
+            or type(clockwise) is not bool or type(clip_boundary) is not bool):
+        raise ValueError("Invalid isolation settings")
+    validate_copper_boundary(copper, board, allow_edge_overlap=allow_edge_overlap and clip_boundary)
+    radius = diameter_mm / 2
+    # Buffer polygons are approximations. Inflate the swept radius so its
+    # 64-segment-per-quadrant circular chords contain the ideal disk.
+    from math import cos, pi
+    swept_radius = radius / cos(pi / 256)
+    # A union is disjoint from copper and covered by the board iff every
+    # constituent sweep is. Prepared predicates avoid constructing a huge
+    # temporary union across all boards, without reducing buffer precision.
+    prepare(copper)
+    prepare(board)
+    center_area = None
+    if clip_boundary:
+        center_area = board.buffer(-(swept_radius+clearance_mm),quad_segs=64)
+        prepare(center_area)
+    results = []
+    for i in range(passes):
+        offset = radius + clearance_mm + i * diameter_mm * (1 - overlap)
+        envelope = copper.buffer(offset, quad_segs=64)
+        polygons = _polygonal(envelope)
+        paths = []
+        for poly in polygons:
+            ordered = orient(poly, sign=-1.0 if clockwise else 1.0)
+            for ring in (ordered.exterior, *ordered.interiors):
+                paths.append(tuple((float(x), float(y)) for x, y in ring.coords))
+        if clip_boundary:
+            accepted=[]
+            clipped=omitted=0
+            failure=None
+            for path in paths:
+                line=LineString(path)
+                swept=line.buffer(swept_radius,quad_segs=64)
+                if not copper.disjoint(swept):
+                    failure="Preview swept tool intersects copper"
+                    continue
+                if board.covers(swept):
+                    accepted.append(path)
+                    continue
+                fragments=list(_line_parts(line.intersection(center_area)))
+                if not fragments:
+                    omitted+=1
+                    continue
+                clipped+=1
+                for fragment in fragments:
+                    coords=_directed_fragment(fragment,line)
+                    check=LineString(coords).buffer(swept_radius,quad_segs=64)
+                    if not copper.disjoint(check) or not board.covers(check):
+                        failure="Clipped fragment failed swept tool validation"
+                        continue
+                    accepted.append(coords)
+            if failure is not None:
+                if on_rejected_pass is None:
+                    raise ValueError(failure)
+                on_rejected_pass(i,failure)
+            results.append(IsolationPass(i,offset,tuple(accepted),
+                                         len(polygons)<len(original),clipped,omitted))
+            continue
+        reason = None
+        outside = False
+        for path in paths:
+            swept = LineString(path).buffer(swept_radius, quad_segs=64)
+            if not copper.disjoint(swept):
+                reason = "Preview swept tool intersects copper"
+                break
+            if not outside and not board.covers(swept):
+                outside = True
+        if reason is None and outside:
+            reason = "Preview swept tool leaves board material"
+        if reason is not None:
+            if on_rejected_pass is None:
+                raise ValueError(reason)
+            on_rejected_pass(i, reason)
+            break
+        results.append(IsolationPass(i, offset, tuple(paths), len(polygons) < len(original)))
+    return tuple(results)

@@ -1,0 +1,61 @@
+name: Experimental OpenGL
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  mesa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      QT_QPA_PLATFORM: xcb
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install Qt XCB and Mesa runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth mesa-utils libegl1 libgl1 libglx-mesa0 libgl1-mesa-dri libxcb-cursor0 libxkbcommon0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 libxcb-xinerama0 libxcb-util1 libxcb-xkb1 libxcb-glx0 libxcb-randr0 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-render0 libxcb1 libx11-xcb1 libxrender1 libxi6 libsm6 libice6 libfontconfig1 libfreetype6 libdbus-1-3
+      - run: python -m pip install -e ".[dev,gpu,benchmark]"
+      - name: Diagnose native Qt platform plugin dependencies
+        run: |
+          plugin=$(python -c 'from PySide6.QtCore import QLibraryInfo; from pathlib import Path; print(Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / "platforms/libqxcb.so")')
+          ldd "$plugin" | tee /tmp/qt-xcb-ldd.txt
+          if grep -q 'not found' /tmp/qt-xcb-ldd.txt; then
+            echo "::error::Unresolved Qt XCB native libraries"
+            exit 1
+          fi
+      - name: Confirm Mesa and Qt context under Xvfb
+        env:
+          QT_DEBUG_PLUGINS: '1'
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" glxinfo -B
+          xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" python research/probe_qt_opengl.py
+      - run: python -m pytest tests/test_gpu_preview.py tests/test_gpu_board.py tests/test_gpu_lod.py tests/test_graphics_policy.py tests/test_gpu_cache.py -v
+      - name: Create one-million-vertex isolation snapshot
+        run: python -c "import sys; sys.path.insert(0,'research'); from benchmark_board_render import fixture; from pcb_studio.presentation.gpu_preview import write_snapshot; from pcb_studio.domain.work_frame import WorkFrame; _,c=fixture(1000000); write_snapshot('gpu.npz',c['stages'][0]['paths'],WorkFrame())"
+      - name: Render with actual Mesa OpenGL context
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" python -m pcb_studio.presentation.gpu_preview gpu.npz --smoke --frames 3
+
+      - name: Create layered million-vertex snapshot
+        run: python research/benchmark_gpu_board.py gpu-board.npz
+      - name: Render board, copper, drills, cutouts and tabs with Mesa
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" python -m pcb_studio.presentation.gpu_board gpu-board.npz --smoke
+      - name: Validate embedded OpenGL and CPU fallback in Studio
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" python -m pytest tests/test_gpu_embedded.py -v
+      - name: Compare full-resolution layered OpenGL
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" python -m pcb_studio.presentation.gpu_board gpu-board.npz --smoke --full-resolution
+      - name: Exercise standalone graphics capability probe
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" python -m pcb_studio.presentation.graphics_probe
+
+      - name: Compare isolated Studio engines and process memory
+        run: xvfb-run -a -s "-screen 0 1600x1000x24 +extension GLX" python research/benchmark_graphics.py --engine both --vertices 1000000 --frames 3 --gpu-cache-compare --output graphics-comparison.json --require-all
+      - name: Assert real native warm-cache hits
+        run: python -c "import json; r=json.load(open('graphics-comparison.json'))['engines']['gpu']['gpu_cache_repeat']; assert r['scene_hit'] and r['lod_hit'], r; print('GPU CACHE REOPEN', r['seconds'])"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: graphics-comparison-mesa
+          path: graphics-comparison.json
+          if-no-files-found: error
