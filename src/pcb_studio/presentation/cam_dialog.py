@@ -6,9 +6,10 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QFormLayout,QLabel,QComboBox,
 class CamDialog(QDialog):
     PLAN_BOTH = 2
 
-    def __init__(self,project,parent=None):
+    def __init__(self,project,parent=None,*,frame=None):
         super().__init__(parent)
         self.project=project
+        self.frame=frame
         self.setWindowTitle("Plan CAM geometry (offline)")
         layout=QVBoxLayout(self)
         info=QLabel("Select one copper side for a single-face preview, or plan both faces "
@@ -103,7 +104,7 @@ class CamDialog(QDialog):
         try:
             from pcb_studio.presentation.tab_dialog import TabDialog
             dialog=TabDialog(self.project,self.read_anchors(),self.width.value(),
-                             self.cutter.value(),self.margin.value(),self)
+                             self.cutter.value(),self.margin.value(),self,frame=self.frame)
         except (ValueError,ImportError) as exc:
             self.tab_status.setText(f"Tab editor unavailable: {exc}")
             return
