@@ -235,3 +235,55 @@ def test_adaptive_mixed_route_refines_once_and_retains_projected(monkeypatch):
     assert adaptive.candidate_rapid_mm==module._travel(
         tuple(p[0] for p in paths),tuple(p[-1] for p in paths),
         adaptive.indices,settings["start"],settings["end"])
+
+
+def test_benchmark_reports_pass_sizes_and_skipped_groups(monkeypatch):
+    from pathlib import Path
+    from runpy import run_path
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_forward_order.py"
+    compare=run_path(str(script))["compare_methods"]
+    paths=(ring(90),ring(1),ring(50),ring(2))
+    groups=(0,0,0,1)
+    # Set the same test budget for directed and unrestricted reference.
+    monkeypatch.setattr(module,"MAX_GROUP_PATHS",2)
+    monkeypatch.setitem(compare.__globals__,"MAX_GROUP_PATHS",2)
+    report=compare(paths,groups,trials=1)
+    assert report["group_limit"]==2 and report["trials"]==1
+    assert report["vertices"]==20
+    assert report["per_pass"]==[
+        dict(pass_index=0,paths=3,vertices=15,open_paths=0,exceeds_ordering_limit=True),
+        dict(pass_index=1,paths=1,vertices=5,open_paths=0,exceeds_ordering_limit=False)]
+    assert all(m["skipped_large_groups"]==1 for m in report["methods"].values())
+    assert report["flatcam_unrestricted_reference"]["skipped_large_groups"]==1
+    assert report["fastest_measured_among_shortest"] in report["shortest_directed_methods"]
+
+
+def test_benchmark_both_faces_imports_once(monkeypatch,tmp_path):
+    pytest.importorskip("gerbonara")
+    from pathlib import Path
+    from runpy import run_path
+    from pcb_studio.infrastructure.cam import project_file
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_forward_order.py"
+    benchmark=run_path(str(script))["real_board"]
+    calls=[]
+    project=object()
+    def capture(path,*,repair_outline):
+        calls.append(("capture",path,repair_outline))
+        return ["sources"]
+    def import_sources(name,sources):
+        calls.append(("import",name,sources))
+        return project
+    def face(p,side,diameter,passes,target,*,trials,progress):
+        assert p is project
+        calls.append(("face",side))
+        return {"side":side,"manufacturing_ready":False}
+    monkeypatch.setattr(project_file,"capture_archive_sources",capture)
+    monkeypatch.setattr(project_file,"import_sources",import_sources)
+    monkeypatch.setitem(benchmark.__globals__,"_analyze_face",face)
+    path=tmp_path/"board.zip"
+    report=benchmark(path,"both",.15,3,.15,True,trials=1)
+    assert calls==[("capture",path,True),("import","board",["sources"]),
+                   ("face","bottom"),("face","top")]
+    assert set(report["faces"])=={"bottom","top"}
+    assert report["settings"]["repair_outline"] and report["trials"]==1
+    assert report["inventory_seconds"]>=0 and report["import_seconds"]>=0
