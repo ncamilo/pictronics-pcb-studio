@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButto
                                QDialogButtonBox)
 from pcb_studio.presentation.board_widget import BoardWidget
 from pcb_studio.domain.pcb import outline_boards
-from pcb_studio.presentation.viewport import Viewport
+from pcb_studio.domain.work_frame import WorkFrame
 from pcb_studio.infrastructure.cam.geometry_job import assumed_stock
 from pcb_studio.infrastructure.cam.tab_layout import snap_exterior,preset_anchors,preview_tabs
 
@@ -53,7 +53,7 @@ class TabCanvas(BoardWidget):
 
 
 class TabDialog(QDialog):
-    def __init__(self,project,anchors,width,cutter,stock_margin,parent=None):
+    def __init__(self,project,anchors,width,cutter,stock_margin,parent=None,*,frame=None):
         super().__init__(parent)
         self.setWindowTitle("Place holding tabs — offline")
         self.resize(900,620)
@@ -72,7 +72,8 @@ class TabDialog(QDialog):
         self.canvas.set_project(project)
         stock=assumed_stock(self.outline,stock_margin)
         xs,ys=zip(*stock.exterior)
-        self.canvas.viewport=Viewport((min(xs),min(ys),max(xs),max(ys)))
+        self.canvas.source_bounds=(min(xs),min(ys),max(xs),max(ys))
+        self.canvas.set_work_frame(frame if frame is not None else WorkFrame())
         self.canvas.clicked.connect(self.edit_at)
         layout.addWidget(self.canvas,1)
         row=QHBoxLayout()
