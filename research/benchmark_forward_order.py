@@ -6,7 +6,9 @@ from pathlib import Path
 from random import Random
 from time import perf_counter
 from statistics import median
-from pcb_studio.infrastructure.cam.forward_order import plan_forward_order
+from math import dist, fsum
+from itertools import groupby
+from pcb_studio.infrastructure.cam.forward_order import plan_forward_order, MAX_GROUP_PATHS
 
 
 def synthetic(count=192,passes=3):
@@ -20,9 +22,52 @@ def synthetic(count=192,passes=3):
             paths.append(((x,y),(x+1,y),(x+1,y+1),(x,y+1),(x,y)))
             groups.append(p)
     closed=compare_methods(paths,groups)
-    # Treat open-path reversal as forbidden in every method.
+    # Direction-preserving methods are compared separately from the unrestricted reference.
     mixed=[p if group%2==0 else p[:-1] for p,group in zip(paths,groups)]
     return dict(closed=closed,mixed=compare_methods(mixed,groups))
+
+
+def unrestricted_flatcam(paths,groups,*,start=(0.,0.)):
+    """Reference only: original vendor order_paths, allowing open-path reversal.
+
+    Preserve pass boundaries and fixed seams of closed rings; no downstream
+    anchor during vendor optimization. Measure actual directed rapid links
+    across passes. Never apply this sequence to CAM or generate machine output.
+    """
+    from shapely.geometry import LineString
+    from pcb_studio.vendor.flatcam.path_order import order_paths
+    paths,groups=tuple(paths),tuple(groups)
+    if len(paths)!=len(groups):
+        raise ValueError("One pass index per path required")
+    current=start
+    route=[]
+    links=[]
+    skipped=0
+    for _,members in groupby(range(len(paths)),key=lambda i:groups[i]):
+        indices=tuple(members)
+        if len(indices)>MAX_GROUP_PATHS:
+            skipped+=1
+            visits=[(i,False) for i in indices]
+        else:
+            lines=[LineString(paths[i]) for i in indices]
+            lookup={id(line):i for i,line in zip(indices,lines)}
+            visits=[]
+            for entry,line in order_paths(lines,start=current):
+                i=lookup[id(line)]
+                a,b=paths[i][0],paths[i][-1]
+                entry=tuple(entry)
+                if entry not in (a,b):
+                    raise AssertionError("Unexpected vendor path entry")
+                visits.append((i,a!=b and entry==b))
+            if sorted(i for i,_ in visits)!=list(indices):
+                raise AssertionError("Vendor lost or repeated a path")
+        for i,reverse in visits:
+            a,b=paths[i][0],paths[i][-1]
+            entry,exit_point=(b,a) if reverse else (a,b)
+            links.append(dist(current,entry))
+            route.append((i,reverse))
+            current=exit_point
+    return tuple(route),fsum(links),skipped
 
 
 def compare_methods(paths,groups,*,trials=3):
@@ -40,10 +85,29 @@ def compare_methods(paths,groups,*,trials=3):
             assert method not in results or result==results[method]
             results[method]=result
     assert results["hybrid"].candidate_rapid_mm<=min(results[m].candidate_rapid_mm for m in ("greedy","flatcam"))
+    # A separate reference, not a candidate in the constrained optimizer.
+    reference=None
+    samples=[]
+    for _ in range(trials):
+        tick=perf_counter()
+        result=unrestricted_flatcam(paths,groups)
+        samples.append(perf_counter()-tick)
+        assert reference is None or result==reference
+        reference=result
+    route,rapid,skipped=reference
+    assert sorted(i for i,_ in route)==list(range(len(paths)))
+    assert tuple(groups[i] for i,_ in route)==tuple(groups)
+    original=results["greedy"].original_rapid_mm
     closed=sum(p[0]==p[-1] for p in paths)
     return dict(paths=len(paths),closed_paths=closed,open_paths=len(paths)-closed,
         comparison_note="FlatCAM candidate is used only for entirely closed pass groups; open/mixed groups retain original order. Identical pass and endpoint constraints for every method.",
-        methods={m:summarize(results[m],median(times[m]),len(paths)) for m in methods})
+        methods={m:summarize(results[m],median(times[m]),len(paths)) for m in methods},
+        flatcam_unrestricted_reference=dict(candidate_rapid_mm=rapid,
+            reduction_percent=100*(1-rapid/original) if original else 0.,
+            reversed_open_paths=sum(reverse for _,reverse in route),
+            ordering_seconds=median(samples),skipped_large_groups=skipped,
+            manufacturing_ready=False,
+            note="Original order_paths per pass; reversal allowed, no fixed downstream anchor. Diagnostic only, different constraints; not a candidate for directed CAM."))
 
 
 def summarize(result,seconds,count):
