@@ -443,7 +443,10 @@ def test_reviewed_plating_roles_survive_save_and_reject_conflicts(tmp_path,monke
     saved=tmp_path/"plating.pcbstudio.json"
     save_project(saved,project,sources,WorkFrame(),None,None)
     assert load_project(saved)[0]==project
-    wrong=reviewed_sources(rows,["bottom","drill_npth","drill_npth"])
+    with pytest.raises(ValueError,match="plating conflicts"):
+        reviewed_sources(rows,["bottom","drill_npth","drill_npth"])
+    # Tamper with a saved assignment directly: verification also guards cache hits.
+    wrong=[dict(s,role="drill_npth") if s["role"]=="drill_pth" else dict(s) for s in sources]
     assert cache_key("Plating",wrong,None)!=cache_key("Plating",sources,None)
     with pytest.raises(ValueError,match="plating conflicts"):
         import_sources("Plating",wrong)
@@ -574,3 +577,16 @@ def test_cad_identity_artwork_has_offline_fallback(app):
         assert image.devicePixelRatio()==2
     assert images[0].toImage()!=images[1].toImage()
     assert images[-1].toImage()==cad_identity_pixmap("Mixed / conflicting CAD metadata").toImage()
+
+
+def test_empty_drill_explicit_metadata_cannot_be_overridden(tmp_path):
+    from zipfile import ZipFile
+    from pcb_studio.infrastructure.cam.archive_inspector import inspect_archive,reviewed_sources
+    archive=tmp_path/"empty.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.writestr("empty.drl","M48\r\n;TYPE=NON_PLATED\r\nMETRIC\r\n%\r\nM30\r\n")
+    rows=inspect_archive(archive)
+    assert rows[1].role=="drill_npth"
+    with pytest.raises(ValueError,match="plating conflicts"):
+        reviewed_sources(rows,["bottom","drill_pth"])
