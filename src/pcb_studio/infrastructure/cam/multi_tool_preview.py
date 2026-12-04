@@ -1,5 +1,7 @@
 """Experimental residual-aware isolation planning. No executable machine commands."""
 from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from math import fsum, isclose, isfinite
 
 from shapely import prepare
@@ -157,7 +159,7 @@ class _ProbeIndex:
 def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
                             clearance_mm=0.002, min_gain_mm2=1e-5,
                             critical_points=(), clockwise=True, allow_edge_overlap=False,
-                            profile=None):
+                            profile=None,residual_workers=1):
     """Select validated paths by fixed passes or residual gain.
 
     Tools execute in supplied order. A geometrically rejected candidate is
@@ -166,12 +168,19 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
     Critical points are explicit diagnostics, not automatically inferred nets.
     Optional profile dict records inclusive wall time and call counts of
     individual phases. It is not part of the immutable result or cache key.
+    Experimental residual_workers > 1 is opt-in, single fixed tool only,
+    without critical probes. Serial remains the production default.
     """
     _timed(profile,"planner.inputs",_polygonal,copper)
     _timed(profile,"planner.inputs",_polygonal,board)
     tools = tuple(tools)
     if not tools or any(not isinstance(t, ToolSpec) for t in tools):
         raise ValueError("Expected one or more ToolSpec entries")
+    if type(residual_workers) is not int or not 1<=residual_workers<=8:
+        raise ValueError("Expected 1-8 residual workers")
+    critical_points=tuple(critical_points)
+    if residual_workers>1 and (len(tools)!=1 or tools[0].mode!="fixed" or critical_points):
+        raise ValueError("Parallel residual research requires one fixed tool and no critical probes")
     if type(allow_edge_overlap) is not bool:
         raise ValueError("Invalid edge-overlap setting")
     _timed(profile,"planner.boundary",validate_copper_boundary,copper,board,
@@ -226,24 +235,42 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
         candidate_count = 0
         candidate_length = selected_length = 0.0
         reports=[]
-        for p in previews:
-            selected_before=len(selected)
-            for path in p.paths:
-                line = _timed(profile,"coverage.line_construction",LineString,path)
-                candidate_count += 1
-                length=line.length
-                candidate_length += length
-                swept = _timed(profile,"coverage.swept_buffer",line.buffer,tool.diameter_mm / 2,quad_segs=64)
-                gain, affected = _timed(profile,"residual.measure",residual.measure,swept)
-                reached = _timed(profile,"probes.reached",probe_index.reached,swept,missing)
-                if tool.mode!="fixed" and gain <= min_gain_mm2 and not reached:
-                    continue
-                _timed(profile,"residual.subtract",residual.subtract,swept,affected)
-                selected.append(SelectedRing(p.index, path, gain, reached))
-                selected_length += length
-                missing.difference_update(reached)
-            reports.append(PassReport(p.index,len(p.paths),len(selected)-selected_before,
-                                      p.clipped_contours,p.omitted_contours))
+        executor_context=(ThreadPoolExecutor(max_workers=residual_workers)
+                          if residual_workers>1 else nullcontext(None))
+        with executor_context as executor:
+            for p in previews:
+                selected_before=len(selected)
+                if executor is not None:
+                    from pcb_studio.infrastructure.cam.residual_parallel import fixed_pass_results
+                    # Materialize only (length,gain) pairs; the helper retains
+                    # nominal swept geometry in bounded batches.
+                    def calculate():
+                        return tuple(fixed_pass_results(residual,p.paths,tool.diameter_mm/2,executor))
+                    measured=_timed(profile,"residual.parallel_pass",calculate)
+                    if len(measured)!=len(p.paths):
+                        raise AssertionError("Incomplete parallel residual results")
+                    for path,(length,gain) in zip(p.paths,measured):
+                        candidate_count+=1
+                        candidate_length+=length
+                        selected.append(SelectedRing(p.index,path,gain,()))
+                        selected_length+=length
+                else:
+                    for path in p.paths:
+                        line = _timed(profile,"coverage.line_construction",LineString,path)
+                        candidate_count += 1
+                        length=line.length
+                        candidate_length += length
+                        swept = _timed(profile,"coverage.swept_buffer",line.buffer,tool.diameter_mm / 2,quad_segs=64)
+                        gain, affected = _timed(profile,"residual.measure",residual.measure,swept)
+                        reached = _timed(profile,"probes.reached",probe_index.reached,swept,missing)
+                        if tool.mode!="fixed" and gain <= min_gain_mm2 and not reached:
+                            continue
+                        _timed(profile,"residual.subtract",residual.subtract,swept,affected)
+                        selected.append(SelectedRing(p.index, path, gain, reached))
+                        selected_length += length
+                        missing.difference_update(reached)
+                reports.append(PassReport(p.index,len(p.paths),len(selected)-selected_before,
+                                          p.clipped_contours,p.omitted_contours))
         stages.append(ToolStage(tool, tuple(selected), candidate_count,
                                 candidate_length, selected_length,
                                 max(0.0, before - residual.area), residual.area,
