@@ -72,6 +72,30 @@ def _flatcam_closed(entries,indices,start):
     return tuple(indices[i] for i in result)
 
 
+def _flatcam_projected(entries,exits,indices,start):
+    """Use the vendor endpoint optimizer as a permutation proposal only.
+
+    Its orientation bits are deliberately discarded. The caller evaluates
+    the resulting sequence using the original directed entry/exit pairs.
+    This avoids building Shapely lines or copying all interior vertices.
+    """
+    from pcb_studio.vendor.flatcam.path_order import walk_nearest,improve_order
+    endpoints=np.asarray([p for i in indices for p in (entries[i],exits[i])],
+                         dtype=np.float64)
+    try:
+        visits=walk_nearest(endpoints,start)
+        if sorted(e//2 for e in visits)!=list(range(len(indices))) or any(
+                e<0 or e>=2*len(indices) for e in visits):
+            return indices
+        visits=improve_order(endpoints,visits,start)
+    except (ValueError,OverflowError,IndexError,ZeroDivisionError,FloatingPointError):
+        return indices
+    if sorted(e//2 for e in visits)!=list(range(len(indices))) or any(
+            e<0 or e>=2*len(indices) for e in visits):
+        return indices
+    return tuple(indices[e//2] for e in visits)
+
+
 def _relocate(entries,exits,order,start,end):
     """Bounded single-path Or-opt without ever reversing an individual path.
 
@@ -118,11 +142,13 @@ def plan_forward_order(paths,pass_indices,*,start=(0.,0.),end=None,method="hybri
     in each acceptance decision. End is an optional fixed downstream anchor.
     Methods: greedy (previous prototype), flatcam (closed groups only),
     hybrid (best candidate plus fixed-direction relocation, with full-route
-    comparison across multiple passes). FlatCAM is
-    never applied to open groups. No motion/NC/cache integration;
+    comparison across multiple passes). Projected adds a mixed-group vendor
+    permutation proposal, discards all orientation bits, and compares exact
+    directed travel against greedy and closed-only candidates. The existing
+    hybrid and reference methods are unchanged. No motion/NC/cache integration;
     rapid XY distance only, no Z or timing.
     """
-    if method not in ("greedy","flatcam","hybrid"):
+    if method not in ("greedy","flatcam","hybrid","projected"):
         raise ValueError("Unknown forward ordering method")
     start=_xy(start)
     end=None if end is None else _xy(end)
@@ -161,10 +187,12 @@ def plan_forward_order(paths,pass_indices,*,start=(0.,0.),end=None,method="hybri
             elif len(baseline)>1:
                 choices=[baseline]
                 closed=all(entries[i]==exits[i] for i in baseline)
-                if strategy in ("greedy","hybrid"):
+                if strategy in ("greedy","hybrid","projected"):
                     choices.append(_greedy(entries,exits,baseline,current))
-                if closed and strategy in ("flatcam","hybrid"):
+                if closed and strategy in ("flatcam","hybrid","projected"):
                     choices.append(_flatcam_closed(entries,baseline,current))
+                elif not closed and strategy=="projected":
+                    choices.append(_flatcam_projected(entries,exits,baseline,current))
                 selected=min(choices,key=lambda order:_travel(entries,exits,order,current,anchor))
                 if strategy=="hybrid":
                     selected=_relocate(entries,exits,selected,current,anchor)
@@ -183,7 +211,7 @@ def plan_forward_order(paths,pass_indices,*,start=(0.,0.),end=None,method="hybri
     result=route(method)
     # Different pass endings can influence downstream costs. Compare full
     # routes, not just per-pass improvements, before choosing the hybrid.
-    if method=="hybrid" and len(set(passes))>1:
+    if method in ("hybrid","projected") and len(set(passes))>1:
         result=min((result,route("greedy"),route("flatcam")),
                    key=lambda report:report.candidate_rapid_mm)
     return result
