@@ -60,14 +60,69 @@ def _greedy(entries,exits,indices,start):
     return tuple(order)
 
 
-def plan_forward_order(paths,pass_indices,*,start=(0.,0.),end=None):
+def _flatcam_closed(entries,indices,start):
+    """Closed rings have identical endpoints, so FlatCAM cannot change the seam."""
+    from pcb_studio.vendor.flatcam.path_order import order_points
+    try:
+        result=order_points([entries[i] for i in indices],start=start)
+    except (ValueError,OverflowError,IndexError,ZeroDivisionError,FloatingPointError):
+        return indices
+    if sorted(result)!=list(range(len(indices))):
+        return indices
+    return tuple(indices[i] for i in result)
+
+
+def _relocate(entries,exits,order,start,end):
+    """Bounded single-path Or-opt without ever reversing an individual path.
+
+    Evaluate every insertion gap after removal using directed endpoint
+    distances. Accept only an improvement of the exact complete group cost.
+    Two deterministic sweeps, O(n^2) candidate work and O(n) scratch space.
+    """
+    if len(order)<3:
+        return order
+    order=list(order)
+    before=_travel(entries,exits,order,start,end)
+    for _ in range(2):
+        changed=False
+        for item in tuple(order):
+            i=order.index(item)
+            remaining=order[:i]+order[i+1:]
+            left=np.asarray([start]+[exits[j] for j in remaining],dtype=np.float64)
+            right=np.asarray([entries[j] for j in remaining]+[end if end is not None else exits[item]],dtype=np.float64)
+            def lengths(a,b):
+                return np.hypot(a[...,0]-b[...,0],a[...,1]-b[...,1])
+            with np.errstate(over="ignore",invalid="ignore"):
+                delta=lengths(left,np.asarray(entries[item]))+lengths(np.asarray(exits[item]),right)-lengths(left,right)
+                if end is None:
+                    delta[-1]=lengths(left[-1],np.asarray(entries[item]))
+            delta[~np.isfinite(delta)]=np.inf
+            j=int(np.argmin(delta))
+            if j==i or not isfinite(float(delta[j])):
+                continue
+            candidate=remaining[:j]+[item]+remaining[j:]
+            after=_travel(entries,exits,candidate,start,end)
+            if after+1e-9<before:
+                order,before=candidate,after
+                changed=True
+        if not changed:
+            break
+    return tuple(order)
+
+
+def plan_forward_order(paths,pass_indices,*,start=(0.,0.),end=None,method="hybrid"):
     """Propose index permutations within consecutive pass groups only.
 
     Never change path coordinates, ring seam, direction, pass order, tool
     order or selection metadata. Include the link to the next fixed group
     in each acceptance decision. End is an optional fixed downstream anchor.
-    No motion/NC/cache integration; rapid XY distance only, no Z or timing.
+    Methods: greedy (previous prototype), flatcam (closed groups only),
+    hybrid (best candidate plus fixed-direction relocation). FlatCAM is
+    never applied to open groups. No motion/NC/cache integration;
+    rapid XY distance only, no Z or timing.
     """
+    if method not in ("greedy","flatcam","hybrid"):
+        raise ValueError("Unknown forward ordering method")
     start=_xy(start)
     end=None if end is None else _xy(end)
     paths=tuple(paths)
@@ -102,9 +157,16 @@ def plan_forward_order(paths,pass_indices,*,start=(0.,0.),end=None):
         if len(baseline)>MAX_GROUP_PATHS:
             skipped+=1
         elif len(baseline)>1:
-            candidate=_greedy(entries,exits,baseline,current)
-            if _travel(entries,exits,candidate,current,anchor)<_travel(entries,exits,baseline,current,anchor):
-                selected=candidate
+            choices=[baseline]
+            closed=all(entries[i]==exits[i] for i in baseline)
+            if method in ("greedy","hybrid"):
+                choices.append(_greedy(entries,exits,baseline,current))
+            if closed and method in ("flatcam","hybrid"):
+                choices.append(_flatcam_closed(entries,baseline,current))
+            selected=min(choices,key=lambda order:_travel(entries,exits,order,current,anchor))
+            if method=="hybrid":
+                selected=_relocate(entries,exits,selected,current,anchor)
+            if selected!=baseline:
                 changed+=1
         ordered.extend(selected)
         current=exits[selected[-1]]
@@ -117,8 +179,8 @@ def plan_forward_order(paths,pass_indices,*,start=(0.,0.),end=None):
     return ForwardOrder(result,before,after,changed,skipped)
 
 
-def analyze_isolation_order(preview,*,start=(0.,0.)):
+def analyze_isolation_order(preview,*,start=(0.,0.),method="hybrid"):
     """One independent rapid-distance report per isolation tool stage."""
     return tuple(plan_forward_order(tuple(r.coordinates for r in stage.rings),
-                                   tuple(r.pass_index for r in stage.rings),start=start)
+                                   tuple(r.pass_index for r in stage.rings),start=start,method=method)
                  for stage in preview.stages)
