@@ -287,3 +287,45 @@ def test_benchmark_both_faces_imports_once(monkeypatch,tmp_path):
     assert set(report["faces"])=={"bottom","top"}
     assert report["settings"]["repair_outline"] and report["trials"]==1
     assert report["inventory_seconds"]>=0 and report["import_seconds"]>=0
+
+
+def test_benchmark_saved_project_preserves_embedded_sources(monkeypatch,tmp_path):
+    pytest.importorskip("gerbonara")
+    import sys
+    from types import SimpleNamespace
+    from pathlib import Path
+    from runpy import run_path
+    from pcb_studio.infrastructure.cam import project_file
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_forward_order.py"
+    benchmark=run_path(str(script))["real_board"]
+    path=tmp_path/"saved.zip"
+    sources=[{"role":"bottom"},{"role":"outline","repair_outline":True}]
+    calls=[]
+    project=object()
+
+    def read(p):
+        calls.append(("read",p))
+        return {"name":"Original panel","sources":sources}
+
+    def import_sources(name,embedded):
+        assert embedded is sources
+        calls.append(("import",name))
+        return project
+
+    def face(p,side,diameter,passes,target,*,trials,progress):
+        assert p is project
+        calls.append(("face",side,diameter,passes,target))
+        return {"side":side,"manufacturing_ready":False}
+
+    monkeypatch.setitem(sys.modules,"benchmark_project",SimpleNamespace(read_project=read))
+    monkeypatch.setattr(project_file,"import_sources",import_sources)
+    monkeypatch.setattr(project_file,"capture_archive_sources",
+                        lambda *a,**k:pytest.fail("Saved project must not be classified as raw Gerbers"))
+    monkeypatch.setitem(benchmark.__globals__,"_analyze_face",face)
+    report=benchmark(path,"bottom",.15,5,.15,False,trials=1,project_archive=True)
+    assert calls==[("read",path),("import","Original panel"),("face","bottom",.15,5,.15)]
+    assert report["input_kind"]=="saved_project"
+    assert report["settings"]["repair_outline"] and report["settings"]["passes"]==5
+    assert report["settings"]["isolation_mode"]=="fixed"
+    with pytest.raises(ValueError,match="embedded outline repair approval"):
+        benchmark(path,"bottom",.15,5,.15,True,project_archive=True)
