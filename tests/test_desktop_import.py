@@ -551,3 +551,26 @@ def test_cancelled_archive_inventory_does_not_return_partial_rows(tmp_path):
     with pytest.raises(InterruptedError):
         inspect_archive(archive,progress=messages.append,cancelled=lambda:bool(messages))
     assert len(messages)==1
+
+
+@pytest.mark.parametrize("header,name,expected",[
+    (";TYPE=PLATED","anonymous.drl","drill_pth"),
+    (";TYPE=NON_PLATED","anonymous.drl","drill_npth"),
+    (";TYPE=PLATED","board-NPTH.drl","unknown"),
+    (";TYPE=PLATED\n; #@! TF.FileFunction,NonPlated,1,2,NPTH","anonymous.drl","unknown"),
+])
+def test_explicit_excellon_type_is_detected_without_cad_identity(header,name,expected):
+    from pcb_studio.infrastructure.cam.archive_inspector import _classify
+    assert _classify(name,("M48\n"+header+"\nM30\n").encode("ascii"))[0]==expected
+
+
+def test_cad_identity_artwork_has_offline_fallback(app):
+    from pcb_studio.presentation.cad_identity import cad_identity_pixmap
+    images=[cad_identity_pixmap(name) for name in (
+        "EasyEDA","KiCad","Altium Designer","EAGLE","Proteus","OrCAD","Cadence","Unknown")]
+    for image in images:
+        assert not image.isNull()
+        assert image.width()==152 and image.height()==96
+        assert image.devicePixelRatio()==2
+    assert images[0].toImage()!=images[1].toImage()
+    assert images[-1].toImage()==cad_identity_pixmap("Mixed / conflicting CAD metadata").toImage()
