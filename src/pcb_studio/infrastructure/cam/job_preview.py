@@ -147,13 +147,22 @@ def plan_isolation_stages(copper, board, isolation_tools, *, target_width_mm,
     if progress:
         progress('Calculating isolation and residual coverage')
     tick=perf_counter()
+    from pcb_studio.infrastructure.cam.isolation_preview import validate_copper_boundary, MAX_EDGE_OVERLAP_MM
+    isolation_tools=tuple(isolation_tools)
+    allow_edge_overlap=bool(isolation_tools) and all(t.mode!="legacy" for t in isolation_tools)
+    outside_area=validate_copper_boundary(copper,board,allow_edge_overlap=allow_edge_overlap)
     isolation = plan_multi_tool_preview(
         copper, board, isolation_tools, target_width_mm=target_width_mm,
-        clearance_mm=clearance_mm, critical_points=critical_points)
+        clearance_mm=clearance_mm, critical_points=critical_points,
+        allow_edge_overlap=allow_edge_overlap)
     if progress:
         progress(f'Isolation and residual coverage: {perf_counter()-tick:.2f} s')
     stages = []
     diagnostics = []
+    if not board.covers(copper):
+        diagnostics.append(JobDiagnostic("copper_edge_overlap",
+            f"{outside_area:.12g} mm2 outside nominal outline; within {MAX_EDGE_OVERLAP_MM:g} mm offline edge limit. "
+            "Original copper retained; isolation clipped to board. Review cutout and electrical edge clearance before fabrication."))
     for i, s in enumerate(isolation.stages):
         if s.rejection is not None:
             code = "isolation_pass_rejected" if s.rings else "isolation_tool_rejected"
