@@ -351,3 +351,62 @@ def test_dialog_zip_selection_uses_standard_worker(window,tmp_path,monkeypatch):
     wait_until(lambda:not window.busy)
     assert window.project.name=="fixture" and window.project.outline is not None
     assert window.plan_cam.isEnabled()
+
+
+def test_zip_workspace_manual_review_and_original_snapshot(window,tmp_path,monkeypatch):
+    from zipfile import ZipFile
+    from PySide6.QtWidgets import QDialog
+    from test_desktop_tasks import wait_until
+    archive=tmp_path/"workspace.zip"
+    with ZipFile(archive,"w") as z:
+        z.writestr("nested/custom.gbr",b"G04 EasyEDA v6.5.61*\n"+(ROOT/"bottom.gbr").read_bytes())
+        z.write(ROOT/"outline.gbr","board.GKO")
+        z.writestr("README.txt","Notes")
+        z.writestr("board-F_Mask.gbr","Auxiliary")
+    def choose(dialog):
+        assert dialog.manual.isHidden()
+        dialog.advanced.setChecked(True)
+        assert not dialog.manual.isHidden()
+        dialog.advanced.setChecked(False)
+        dialog.load_archive(archive)
+        assert dialog.table.rowCount()==4
+        assert "EasyEDA" in dialog.generator.text()
+        assert not dialog.import_button.isEnabled()
+        custom=dialog.combos[0]
+        assert custom.currentData()=="unknown"
+        custom.setCurrentIndex(custom.findData("bottom"))
+        assert dialog.import_button.isEnabled()
+        dialog.auto_detect.click()
+        assert not dialog.import_button.isEnabled()
+        dialog.combos[0].setCurrentIndex(dialog.combos[0].findData("bottom"))
+        assert dialog.import_button.isEnabled()
+        dialog.accept()
+        assert dialog.result()==QDialog.DialogCode.Accepted
+        archive.unlink()
+        return dialog.result()
+    monkeypatch.setattr(ImportDialog,"exec",choose)
+    window.open_import()
+    wait_until(lambda:not window.busy)
+    assert window.project is not None,window.message.text()
+    assert window.project.name=="workspace"
+    assert window.project.copper[0].side=="bottom"
+    assert window.project.outline is not None
+    assert {s["name"] for s in window.project_sources}=={"custom.gbr","board.GKO"}
+    assert window.plan_cam.isEnabled()
+
+
+def test_zip_workspace_blocks_duplicate_roles_and_invalid_archive(app,tmp_path):
+    from zipfile import ZipFile
+    archive=tmp_path/"duplicate.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","first.GBL")
+        z.write(ROOT/"bottom.gbr","second.GBL")
+    dialog=ImportDialog()
+    dialog.load_archive(archive)
+    assert not dialog.import_button.isEnabled()
+    assert "Duplicate" in dialog.status.text()
+    dialog.combos[1].setCurrentIndex(dialog.combos[1].findData("ignore"))
+    assert dialog.import_button.isEnabled()
+    dialog.load_archive(tmp_path/"missing.zip")
+    assert not dialog.import_button.isEnabled() and dialog.table.rowCount()==0
+    dialog.close()
