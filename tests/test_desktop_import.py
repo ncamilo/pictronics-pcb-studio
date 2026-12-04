@@ -281,3 +281,73 @@ def test_repair_open_project_preserves_frame_and_sources(window,tmp_path,monkeyp
         (s["sha256"],s["base64"]) for s in window.project_sources]
     assert not any(s.get("repair_outline") for s in sources)
     assert import_sources(original.name,window.project_sources)==window.project
+
+
+@pytest.mark.parametrize("names",[
+    ("Gerber_TopLayer.GTL","Gerber_BottomLayer.GBL","Gerber_BoardOutlineLayer.GKO","Drill_PTH_Through.DRL"),
+    ("board-F_Cu.gbr","board-B_Cu.gbr","board-Edge_Cuts.gbr","board-PTH.drl"),
+    ("layer1.gbr","layer2.gbr","shape.gbr","holes.xln"),
+])
+def test_zip_import_uses_common_roles_or_x2_attributes(window,tmp_path,names):
+    from zipfile import ZipFile
+    archive=tmp_path/"board.zip"
+    copper=(ROOT/"bottom.gbr").read_bytes()
+    outline=(ROOT/"outline.gbr").read_bytes()
+    with ZipFile(archive,"w") as z:
+        top,bottom,edge=copper,copper,outline
+        if names[0]=="layer1.gbr":
+            top=b"%TF.FileFunction,Copper,L1,Top*%\n"+copper
+            bottom=b"%TF.FileFunction,Copper,L2,Bot*%\n"+copper
+            edge=b"%TF.FileFunction,Profile,NP*%\n"+outline
+        for name,data in zip(names,(top,bottom,edge,(ROOT/"drills.drl").read_bytes())):
+            z.writestr("nested/"+name,data)
+        z.writestr("README.txt","Documentation")
+        z.writestr("board-F_Mask.gbr","ignored auxiliary layer")
+    assert window.import_files(name="Archive PCB",archive=str(archive)),window.message.text()
+    assert {layer.side for layer in window.project.copper}=={"top","bottom"}
+    assert window.project.outline is not None and len(window.project.drills[0].drills)==2
+    assert len(window.project_sources)==4 and window.plan_cam.isEnabled()
+    archive.unlink()
+    target=tmp_path/"archive.pcbstudio.json"
+    window.write_project(target)
+    assert window.read_project(target),window.message.text()
+
+
+@pytest.mark.parametrize("extra,content",[
+    ("another.GBL",b"duplicate bottom"),
+    ("unknown.gbr",b"%FSLAX46Y46*%"),
+    ("conflicting.GTL",b"%TF.FileFunction,Copper,L2,Bot*%"),
+    ("inner.gbr",b"%TF.FileFunction,Copper,L2,Inr*%"),
+])
+def test_zip_import_does_not_guess_conflicting_or_unsupported_roles(window,tmp_path,extra,content):
+    from zipfile import ZipFile
+    assert load(window)
+    previous=window.project
+    archive=tmp_path/"ambiguous.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.writestr(extra,content)
+    assert not window.import_files(name="Ambiguous",archive=str(archive))
+    assert window.project is previous
+    assert "Import failed" in window.message.text()
+
+
+def test_dialog_zip_selection_uses_standard_worker(window,tmp_path,monkeypatch):
+    from zipfile import ZipFile
+    from PySide6.QtWidgets import QFileDialog,QDialog
+    from test_desktop_tasks import wait_until
+    archive=tmp_path/"fixture.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.write(ROOT/"outline.gbr","board.GKO")
+    monkeypatch.setattr(QFileDialog,"getOpenFileName",lambda *a:(str(archive),""))
+    def choose(dialog):
+        dialog._choose_archive()
+        assert dialog.selection()["archive"]==str(archive)
+        assert not dialog.selection()["bottom"]
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(ImportDialog,"exec",choose)
+    window.open_import()
+    wait_until(lambda:not window.busy)
+    assert window.project.name=="fixture" and window.project.outline is not None
+    assert window.plan_cam.isEnabled()
