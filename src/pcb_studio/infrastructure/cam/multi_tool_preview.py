@@ -132,6 +132,28 @@ class _Residual:
         return result
 
 
+class _ProbeIndex:
+    """Query immutable diagnostic points without scanning every missing probe.
+
+    Keep duplicates and return original indices in deterministic order.
+    The exact covers predicate includes boundary points. The small-list
+    path remains the reference and avoids a tree for ordinary CAM jobs.
+    """
+    def __init__(self, probes, *, indexed=True):
+        self.probes = tuple(probes)
+        self.tree = STRtree(self.probes) if indexed and len(self.probes)>=32 else None
+
+    def reached(self, swept, missing):
+        if not missing:
+            return ()
+        if self.tree is None:
+            return tuple(i for i in sorted(missing) if swept.covers(self.probes[i]))
+        # STRtree first filters by bounding boxes, then evaluates the exact
+        # GEOS predicate in query-geometry -> stored-point direction.
+        return tuple(sorted(int(i) for i in self.tree.query(swept,predicate="covers")
+                            if int(i) in missing))
+
+
 def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
                             clearance_mm=0.002, min_gain_mm2=1e-5,
                             critical_points=(), clockwise=True, allow_edge_overlap=False):
@@ -177,6 +199,7 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
 
     residual = _Residual(target)
     missing = set(range(len(probes)))
+    probe_index = _ProbeIndex(probes)
     stages = []
     for tool in tools:
         before = residual.area
@@ -205,7 +228,7 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
                 candidate_length += line.length
                 swept = line.buffer(tool.diameter_mm / 2, quad_segs=64)
                 gain, affected = residual.measure(swept)
-                reached = tuple(i for i in sorted(missing) if swept.covers(probes[i]))
+                reached = probe_index.reached(swept, missing)
                 if tool.mode!="fixed" and gain <= min_gain_mm2 and not reached:
                     continue
                 residual.subtract(swept, affected)
