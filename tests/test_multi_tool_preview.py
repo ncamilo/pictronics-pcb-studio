@@ -411,3 +411,48 @@ def test_difference_only_research_handles_threshold_and_touching():
     assert gain==0. and residual.stats["reference_fallbacks"]>=1
     residual.subtract(sweep,pending)
     assert residual.area==3.
+
+
+def test_parallel_residual_dependency_clusters_are_transitive():
+    from pathlib import Path
+    from runpy import run_path
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_residual_parallel.py"
+    cluster=run_path(str(script))["independent_clusters"]
+    sets=((1,2),(4,),(2,3),(3,4),(),(9,),(9,))
+    assert cluster(sets)==((0,1,2,3),(4,),(5,6))
+
+
+def test_parallel_residual_kernel_retains_exact_overlay_for_cross_component_paths():
+    from pathlib import Path
+    from runpy import run_path
+    from shapely.geometry import MultiPolygon
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_residual_parallel.py"
+    run=run_path(str(script))["run_kernel"]
+    target=MultiPolygon([box(0,0,2,2),box(3,0,5,2),box(8,0,10,2)])
+    paths=(((0.,1.),(4.,1.)),((8.,1.),(10.,1.)),((1.,1.),(4.,1.)),
+           ((0.,.4),(4.,.4)),((8.,.6),(10.,.6)),((20.,0.),(21.,0.)))
+    expected,_=run(target,paths,.2)
+    for workers in (2,4):
+        for size in (1,3,6):
+            actual,stats=run(target,paths,.2,workers=workers,batch_size=size)
+            assert actual==expected
+            assert stats["max_batch_paths"]<=size
+            if size==6:
+                assert stats["parallel_batches"]==1
+                assert stats["max_independent_clusters"]==3
+
+
+def test_parallel_residual_research_matches_complete_fixed_plan():
+    from pathlib import Path
+    from runpy import run_path
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_residual_parallel.py"
+    bench=run_path(str(script))["benchmark"]
+    copper=box(.50,3,4,7).union(box(10,3,13,6))
+    report=bench(copper,BOARD,ToolSpec(.15,5,.1,"fixed"),target_width_mm=.15,
+                 trials=1,workers=(2,),batch_size=4)
+    assert report["exact_residual_and_gains_equal"]
+    assert len(report["pass_reports"])==5
+    assert report["methods"]["2"]["parallel_batches"]>0
+    assert not report["manufacturing_ready"]
+    with pytest.raises(ValueError,match="Only fixed"):
+        bench(copper,BOARD,ToolSpec(.15,1,.2,"adaptive"),trials=1,workers=(2,))
