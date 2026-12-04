@@ -172,6 +172,12 @@ def test_parallel_cam_cli_saved_project_end_to_end(tmp_path,monkeypatch,archive_
     assert report["pass_reports"][-1]["selected_paths"]>0
     assert report["isolation_vertices"]>0
     assert set(report["methods"])=={"1","2","4"}
+    assert report["trial_orders"]==[[1,2,4]]
+    assert report["system"]["python"] and "logical_cpu_count" in report["system"]
+    assert report["import_seconds"]>=0
+    assert report["methods"]["1"]["reduction_percent"]==0
+    for method in report["methods"].values():
+        assert method["min_seconds"]==method["cam_seconds"]==method["max_seconds"]
     assert all(len(m["samples_seconds"])==1 and m["cam_seconds"]>0
                for m in report["methods"].values())
     assert sha256(path.read_bytes()).hexdigest()==digest
