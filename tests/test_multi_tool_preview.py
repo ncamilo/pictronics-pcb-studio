@@ -295,3 +295,39 @@ def test_unique_buffer_requests_are_not_retained():
         memo.buffer(role,distance)
     assert list(memo.entries)==[("copper",.2)]
     assert memo.hits==1 and memo.misses==3
+
+
+@pytest.mark.parametrize("count",[0,1,31,32,80])
+def test_probe_index_matches_exact_scan_with_boundary_and_duplicates(count):
+    from pcb_studio.infrastructure.cam.multi_tool_preview import _ProbeIndex
+    points=tuple((Point(0,0),Point(1,1),Point(2,1),Point(1,1))[i%4]
+                 for i in range(count))
+    indexed=_ProbeIndex(points)
+    reference=_ProbeIndex(points,indexed=False)
+    assert (indexed.tree is not None)==(count>=32)
+    missing=set(range(count))
+    for swept in (box(0,0,1,1),box(1,1,2,2),box(9,9,10,10)):
+        a=indexed.reached(swept,missing)
+        b=reference.reached(swept,missing)
+        assert a==b
+        missing.difference_update(a)
+    assert not missing
+    assert indexed.reached(box(0,0,3,3),set())==()
+
+
+@pytest.mark.parametrize("mode",["legacy","fixed","adaptive"])
+def test_indexed_probes_preserve_complete_isolation_plan(monkeypatch,mode):
+    from pcb_studio.infrastructure.cam import multi_tool_preview as module
+    copper=box(3,3,7,7).union(box(11,3,15,7))
+    probes=tuple((x,3+i*.1) for x in (2.9,10.9) for i in range(40))
+    probes+=(probes[0],)
+    settings=dict(target_width_mm=.4,critical_points=probes)
+    tools=(ToolSpec(.15,3,.2,mode),ToolSpec(.3,2,.2,mode))
+    fast=module.plan_multi_tool_preview(copper,BOARD,tools,**settings)
+    cls=module._ProbeIndex
+    monkeypatch.setattr(module,"_ProbeIndex",lambda points:cls(points,indexed=False))
+    reference=module.plan_multi_tool_preview(copper,BOARD,tools,**settings)
+    assert fast==reference
+    reached=[i for stage in fast.stages for ring in stage.rings for i in ring.newly_covered_probes]
+    assert len(reached)==len(set(reached))
+    assert set(reached).union(fast.uncovered_probe_indices)==set(range(len(probes)))
