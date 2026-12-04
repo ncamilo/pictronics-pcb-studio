@@ -410,3 +410,34 @@ def test_zip_workspace_blocks_duplicate_roles_and_invalid_archive(app,tmp_path):
     dialog.load_archive(tmp_path/"missing.zip")
     assert not dialog.import_button.isEnabled() and dialog.table.rowCount()==0
     dialog.close()
+
+
+def test_reviewed_plating_roles_survive_save_and_reject_conflicts(tmp_path,monkeypatch):
+    from zipfile import ZipFile
+    from test_gerbonara_adapter import EASYEDA_DRILL
+    from pcb_studio.infrastructure.cam.archive_inspector import inspect_archive,reviewed_sources
+    from pcb_studio.infrastructure.cam.project_file import import_sources,save_project,load_project
+    from pcb_studio.infrastructure.cam.project_cache import cache_key
+    from pcb_studio.domain.work_frame import WorkFrame
+    monkeypatch.setenv("PCB_STUDIO_CACHE_DIR",str(tmp_path/"cache"))
+    monkeypatch.delenv("PCB_STUDIO_DISABLE_CACHE",raising=False)
+    path=tmp_path/"plating.zip"
+    npth="M48\n; #@! TF.FileFunction,NonPlated,1,2,NPTH\nFMAT,2\nMETRIC\nT1C3.200\n%\nG90\nG05\nT1\nX4.1Y-3.5\nM30\n"
+    with ZipFile(path,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.writestr("Drill_PTH_Through.DRL",EASYEDA_DRILL)
+        z.writestr("mounting.drl",npth)
+    rows=inspect_archive(path)
+    assert [r.role for r in rows]==["bottom","drill_pth","drill_npth"]
+    sources=reviewed_sources(rows,[r.role for r in rows])
+    project=import_sources("Plating",sources)
+    layers={layer.source:layer for layer in project.drills}
+    assert all(d.plated is True for d in layers["Drill_PTH_Through.DRL"].drills)
+    assert all(d.plated is False for d in layers["mounting.drl"].drills)
+    saved=tmp_path/"plating.pcbstudio.json"
+    save_project(saved,project,sources,WorkFrame(),None,None)
+    assert load_project(saved)[0]==project
+    wrong=reviewed_sources(rows,["bottom","drill_npth","drill_npth"])
+    assert cache_key("Plating",wrong,None)!=cache_key("Plating",sources,None)
+    with pytest.raises(ValueError,match="plating conflicts"):
+        import_sources("Plating",wrong)
