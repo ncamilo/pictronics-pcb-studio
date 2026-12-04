@@ -3,10 +3,11 @@
 Inspired by FlatCAM Evo IsolationGen.py at c948622f6b906f9910990d7bafbfb3012be21350.
 Independent implementation using Shapely; no upstream source copied.
 """
+from collections import OrderedDict
 from dataclasses import dataclass
 from math import isfinite, radians, tan
 
-from shapely import get_coordinates, prepare
+from shapely import get_coordinates, get_num_coordinates, prepare
 from shapely.geometry import LineString, Point, Polygon, MultiPolygon
 from shapely.geometry.polygon import orient
 
@@ -95,9 +96,47 @@ def _directed_fragment(fragment, source):
     return xy
 
 
+class _PlanBuffers:
+    """Bounded, job-local memo of exact GEOS buffers; no rounded keys.
+
+    Coordinate count limits retained complexity, not total native memory.
+    The original source geometries are immutable and never cross jobs.
+    """
+    def __init__(self, copper, board, *, max_entries=8, max_coordinates=250_000):
+        self.copper, self.board = copper, board
+        self.max_entries = max_entries
+        self.max_coordinates = max_coordinates
+        self.entries = OrderedDict()
+        self.coordinates = 0
+        self.hits = self.misses = 0
+
+    def buffer(self, role, distance):
+        if role not in ("copper", "board"):
+            raise ValueError("Unknown buffer source")
+        key = (role, distance)
+        if key in self.entries:
+            self.hits += 1
+            self.entries.move_to_end(key)
+            return self.entries[key][0]
+        self.misses += 1
+        source = self.copper if role == "copper" else self.board
+        geometry = source.buffer(distance, quad_segs=64)
+        count = int(get_num_coordinates(geometry))
+        if self.max_entries <= 0 or count > self.max_coordinates:
+            return geometry
+        while self.entries and (len(self.entries) >= self.max_entries
+                                or self.coordinates + count > self.max_coordinates):
+            _, (_, removed) = self.entries.popitem(last=False)
+            self.coordinates -= removed
+        self.entries[key] = (geometry, count)
+        self.coordinates += count
+        return geometry
+
+
 def generate_isolation_preview(copper, board, diameter_mm, *, passes=1,
                                overlap=0.2, clearance_mm=0.002, clockwise=True,
-                               on_rejected_pass=None, clip_boundary=False, allow_edge_overlap=False):
+                               on_rejected_pass=None, clip_boundary=False, allow_edge_overlap=False,
+                               _buffers=None):
     """Generate closed contours with conservative extra copper clearance.
 
     Optional clipping preserves safe open fragments and evaluates later passes.
@@ -117,6 +156,8 @@ def generate_isolation_preview(copper, board, diameter_mm, *, passes=1,
             or type(clockwise) is not bool or type(clip_boundary) is not bool):
         raise ValueError("Invalid isolation settings")
     validate_copper_boundary(copper, board, allow_edge_overlap=allow_edge_overlap and clip_boundary)
+    if _buffers is not None and (_buffers.copper is not copper or _buffers.board is not board):
+        raise ValueError("Buffer memo belongs to different source geometry")
     radius = diameter_mm / 2
     # Buffer polygons are approximations. Inflate the swept radius so its
     # 64-segment-per-quadrant circular chords contain the ideal disk.
@@ -129,12 +170,15 @@ def generate_isolation_preview(copper, board, diameter_mm, *, passes=1,
     prepare(board)
     center_area = None
     if clip_boundary:
-        center_area = board.buffer(-(swept_radius+clearance_mm),quad_segs=64)
+        distance = -(swept_radius + clearance_mm)
+        center_area = (_buffers.buffer("board", distance) if _buffers is not None
+                       else board.buffer(distance, quad_segs=64))
         prepare(center_area)
     results = []
     for i in range(passes):
         offset = radius + clearance_mm + i * diameter_mm * (1 - overlap)
-        envelope = copper.buffer(offset, quad_segs=64)
+        envelope = (_buffers.buffer("copper", offset) if _buffers is not None
+                    else copper.buffer(offset, quad_segs=64))
         polygons = _polygonal(envelope)
         paths = []
         for poly in polygons:
