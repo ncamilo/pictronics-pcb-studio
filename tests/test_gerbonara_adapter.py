@@ -436,3 +436,146 @@ def test_region_cutins_reject_same_winding():
     with pytest.raises(PCBImportError,match="winding"):
         region_polygon([(0,0),(10,0),(10,10),(0,10),(0,5),(2,5),
                         (2,4),(4,4),(4,6),(2,6),(2,5),(0,5),(0,0)])
+
+
+EASYEDA_DRILL = ("M48\nMETRIC,LZ,000.000\n;FILE_FORMAT=3:3\n;TYPE=PLATED\n"
+                 ";Layer: PTH_Through\n;EasyEDA v6.5.61, 2026-12-02 12:49:48\n"
+                 ";Holesize 1 = 0.762 mm\nT01C0.762\n"
+                 ";Holesize 2 = 0.800 mm\nT02C0.800\n%\nG05\nG90\n"
+                 "T01\nX-053340Y-045720\nX003770Y018750\n"
+                 "T02\nX-052070Y-013970\nM30\n")
+
+
+def test_easyeda_metric_drill_with_redundant_tool_comments(tmp_path):
+    p=tmp_path/"Drill_PTH_Through.DRL"
+    p.write_text(EASYEDA_DRILL,encoding="ascii")
+    layer=GerbonaraImporter().drills(p)
+    assert layer.source==str(p)
+    assert [(d.center,d.diameter_mm,d.plated) for d in layer.drills]==[
+        ((-53.34,-45.72),.762,True),((3.77,18.75),.762,True),
+        ((-52.07,-13.97),.8,True)]
+    assert not layer.slots
+    assert p.read_text(encoding="ascii")==EASYEDA_DRILL
+
+
+def test_easyeda_empty_via_file(tmp_path):
+    p=tmp_path/"Drill_PTH_Through_Via.DRL"
+    p.write_text("M48\nMETRIC,LZ,000.000\n;FILE_FORMAT=3:3\n;TYPE=PLATED\n"
+                 ";Layer: PTH_Through_Via\n;EasyEDA v6.5.61\n"
+                 "T01C0.001\n%\nG05\nG90\nM30\n",encoding="ascii")
+    layer=GerbonaraImporter().drills(p)
+    assert layer.source==str(p) and not layer.drills and not layer.slots
+
+
+@pytest.mark.parametrize("old,new",[
+    (";Holesize 1 = 0.762 mm",";Holesize 1 = 0.700 mm"),
+    ("T02C0.800","T01C0.800"),
+    ("T02\nX-052070","T99\nX-052070"),
+])
+def test_easyeda_conflicting_drill_data_is_rejected(tmp_path,old,new):
+    from pcb_studio.ports.pcb_import import PCBImportError
+    p=tmp_path/"conflict.drl"
+    p.write_text(EASYEDA_DRILL.replace(old,new),encoding="ascii")
+    with pytest.raises(PCBImportError):
+        GerbonaraImporter().drills(p)
+
+
+@pytest.mark.parametrize("old,new",[
+    (";FILE_FORMAT=3:3",";FILE_FORMAT=2:4"),
+    ("G90","G91"),
+    ("M30\n",""),
+    ("X003770Y018750","X003770Y018750G85X004000"),
+])
+def test_easyeda_normalizer_does_not_guess_other_dialects(tmp_path,old,new):
+    from pcb_studio.infrastructure.cam.gerbonara_adapter import _easyeda_metric_drills
+    p=tmp_path/"other.drl"
+    p.write_text(EASYEDA_DRILL.replace(old,new),encoding="ascii")
+    assert _easyeda_metric_drills(p) is None
+
+
+def test_easyeda_g85_slots_and_coincident_endpoints(tmp_path):
+    p=tmp_path/"mixed.drl"
+    p.write_text(EASYEDA_DRILL.replace("X003770Y018750",
+        "X003770Y018750G85X004770Y018750\nX001000Y002000G85X001000Y002000"),encoding="ascii")
+    layer=GerbonaraImporter().drills(p)
+    assert [(d.center,d.diameter_mm,d.plated) for d in layer.drills]==[
+        ((-53.34,-45.72),.762,True),((1.,2.),.762,True),((-52.07,-13.97),.8,True)]
+    assert len(layer.slots)==1
+    assert layer.slots[0].start==(3.77,18.75)
+    assert layer.slots[0].end==(4.77,18.75)
+    assert layer.slots[0].diameter_mm==pytest.approx(.762)
+    assert layer.slots[0].plated is True
+
+
+# Synthetic contour with a small corner gap and a 20 um overshoot,
+# not customer PCB data.
+EASYEDA_OUTLINE = ("G04 Layer: BoardOutlineLayer*\nG04 EasyEDA v6.5.61*\n"
+    "%FSLAX45Y45*%\n%MOMM*%\n%ADD10C,0.2540*%\nD10*\n"
+    "X0Y0D02*\nG01*\nX1000000Y0D01*\n"
+    "X1000000Y-2000D02*\nG01*\nX1000000Y1000000D01*\n"
+    "X999950Y1000000D02*\nG01*\nX0Y1000000D01*\n"
+    "X0Y999970D02*\nG01*\nX0Y0D01*\nM02*\n")
+
+
+def test_easyeda_outline_requires_explicit_approval(tmp_path):
+    from pcb_studio.ports.pcb_import import OpenOutlinePreview
+    from shapely.geometry import Polygon
+    p=tmp_path/"outline.gko"
+    p.write_text(EASYEDA_OUTLINE,encoding="ascii")
+    with pytest.raises(OpenOutlinePreview) as error:
+        GerbonaraImporter().outline(p)
+    assert len(error.value.paths)==3
+    assert error.value.gaps_mm==pytest.approx((.0003,.0005,.02))
+    outline=GerbonaraImporter(repair_outline=True).outline(p)
+    assert outline.repair_gaps_mm==pytest.approx((.0003,.0005,.02))
+    assert Polygon(outline.exterior).is_valid
+    assert p.read_text(encoding="ascii")==EASYEDA_OUTLINE
+
+
+@pytest.mark.parametrize("chains",[
+    [[(0,0),(1,0)],[(1.1,0),(0,0.01)]],
+    [[(0,0),(1,0)],[(1.01,0),(1.02,0)],[(1.015,0.005),(0,.01)]],
+])
+def test_outline_repair_rejects_large_or_ambiguous_gaps(chains):
+    from shapely.geometry import LineString
+    from pcb_studio.infrastructure.cam.gerbonara_adapter import _repair_outline_endpoints
+    with pytest.raises(ValueError):
+        _repair_outline_endpoints([LineString(c) for c in chains])
+
+
+@pytest.mark.parametrize("generator",["","G04 Generic CAD*","G04 Altium export*","G04 KiCad export*"])
+def test_repairable_outline_independent_of_generator(tmp_path,generator):
+    from pcb_studio.ports.pcb_import import OpenOutlinePreview
+    p=tmp_path/"profile.gbr"
+    text=EASYEDA_OUTLINE.replace("G04 Layer: BoardOutlineLayer*","G04 Profile*").replace("G04 EasyEDA v6.5.61*",generator)
+    p.write_text(text,encoding="ascii")
+    with pytest.raises(OpenOutlinePreview) as error:
+        GerbonaraImporter().outline(p)
+    fixed=GerbonaraImporter(repair_outline=True).outline(p)
+    assert fixed.repair_gaps_mm==pytest.approx((.0003,.0005,.02))
+    assert error.value.gaps_mm==fixed.repair_gaps_mm
+    assert Polygon(fixed.exterior).is_valid
+    assert p.read_text(encoding="ascii")==text
+
+
+def test_repairable_outline_in_inches_is_measured_in_mm(tmp_path):
+    from pcb_studio.ports.pcb_import import OpenOutlinePreview
+    p=tmp_path/"profile.gbr"
+    text=EASYEDA_OUTLINE.replace("%MOMM*%","%MOIN*%").replace("Y-2000D02*","Y-50D02*")
+    p.write_text(text,encoding="ascii")
+    with pytest.raises(OpenOutlinePreview) as error:
+        GerbonaraImporter().outline(p)
+    fixed=GerbonaraImporter(repair_outline=True).outline(p)
+    assert fixed.repair_gaps_mm==pytest.approx((.0003*25.4,.0005*25.4,.0005*25.4))
+    assert fixed.repair_gaps_mm==error.value.gaps_mm
+
+
+def test_explicit_metric_drill_without_cad_identity(tmp_path):
+    p=tmp_path/"anonymous.drl"
+    original=tmp_path/"identified.drl"
+    original.write_text(EASYEDA_DRILL,encoding="ascii")
+    p.write_text("\n".join(line for line in EASYEDA_DRILL.splitlines()
+                            if not line.startswith(";EasyEDA"))+"\n",encoding="ascii")
+    a=GerbonaraImporter().drills(original)
+    b=GerbonaraImporter().drills(p)
+    assert a.drills==b.drills and a.slots==b.slots

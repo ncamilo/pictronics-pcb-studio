@@ -97,7 +97,7 @@ def engine_fingerprint():
 
 def cache_key(name,sources,settings):
     record = {"engine":engine_fingerprint(),"name":name,"cam":settings,
-              "sources":[[s["role"],s["name"],s["sha256"]] for s in sources]}
+              "sources":[[s["role"],s["name"],s["sha256"],s.get("repair_outline",False)] for s in sources]}
     return sha256(json.dumps(record,sort_keys=True,allow_nan=False,
                               separators=(",",":")).encode()).hexdigest()
 

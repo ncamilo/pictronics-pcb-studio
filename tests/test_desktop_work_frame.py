@@ -198,3 +198,46 @@ def test_double_side_dialog_saved_settings(app):
     dialog.accept()
     assert dialog.result()==1
     dialog.close()
+
+
+def test_open_outline_allows_provisional_zero_but_never_cam(window,app,tmp_path,monkeypatch):
+    from test_gerbonara_adapter import EASYEDA_OUTLINE
+    from PySide6.QtCore import Qt,QPoint
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog
+    from pcb_studio.infrastructure.cam.project_file import save_project,load_project
+    outline=tmp_path/"open.gko"
+    outline.write_text(EASYEDA_OUTLINE,encoding="ascii")
+    assert load(window,outline=str(outline)),window.message.text()
+    project=window.project
+    assert project.outline is None and project.open_outline_paths
+    assert window.pick_zero.isEnabled() and window.work_setup.isEnabled()
+    assert not window.plan_cam.isEnabled() and not window.double_side_setup.isEnabled()
+    app.processEvents()
+    a,b,c,d=window.inspection_bounds()
+    pixel=window.board.screen_at((c,d)).toPoint()+QPoint(-2,2)
+    assert window.board.snap_origin((c-.001,d-.001),.01)==(c,d)
+    window.pick_zero.click()
+    QTest.mouseClick(window.board,Qt.MouseButton.LeftButton,pos=pixel)
+    assert window.work_frame.origin==pytest.approx((c,d))
+    assert not window.pick_zero.isChecked()
+    assert "CAM blocked" in window.message.text()
+    assert window.project is project and project.outline is None
+    def accept_setup(dialog):
+        assert "provisional" in dialog.windowTitle()
+        dialog.preset.setCurrentIndex(dialog.preset.findData("board"))
+        dialog.mirror.setCurrentIndex(dialog.mirror.findData("x"))
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(WorkFrameDialog,"exec",accept_setup)
+    window.open_work_frame()
+    assert window.work_frame==WorkFrame((c,b),"x")
+    assert not window.plan_cam.isEnabled()
+    assert not window.save_nc.isEnabled() and not window.save_cam.isEnabled()
+    assert not window.export_double_nc.isEnabled()
+    archive=tmp_path/"open.pcbstudio.json"
+    save_project(archive,project,window.project_sources,window.work_frame,None,None)
+    restored=load_project(archive)
+    assert restored[0].outline is None and restored[2]==window.work_frame
+    assert load(window,outline=str(outline),repair_outline=True),window.message.text()
+    assert window.project.outline is not None
+    assert window.pick_zero.isEnabled() and window.plan_cam.isEnabled()

@@ -85,3 +85,52 @@ def test_picker_accept_cancel(window,monkeypatch):
     d.pick_tabs.click()
     assert d.anchors.text()==old
     d.close()
+
+
+@pytest.mark.parametrize("mirror",["none","x","y"])
+def test_main_work_frame_reaches_tab_editor(window,app,monkeypatch,mirror):
+    from pcb_studio.domain.work_frame import WorkFrame
+    from pcb_studio.infrastructure.cam.geometry_job import assumed_stock
+    assert load(window)
+    frame=WorkFrame((27.5,18.5),mirror)
+    window.set_work_frame(frame)
+    project=window.project
+    chosen=[]
+    def inspect_tabs(dialog):
+        canvas=dialog.canvas
+        assert canvas.work_frame==frame
+        stock=assumed_stock(project.outline,3)
+        xs,ys=zip(*stock.exterior)
+        assert canvas.source_bounds==(min(xs),min(ys),max(xs),max(ys))
+        assert canvas.work_at(canvas.screen_at(frame.origin))==pytest.approx((0,0),abs=1e-9)
+        assert canvas.world_at(canvas.screen_at((15,0)))==pytest.approx((15,0))
+        dialog.show()
+        app.processEvents()
+        pos=canvas.screen_at((15,0)).toPoint()
+        QTest.mouseClick(canvas,Qt.MouseButton.LeftButton,pos=pos)
+        assert len(dialog.anchors)==1
+        assert dialog.anchors[0]==pytest.approx((15,0),abs=.15)
+        QTest.mouseClick(canvas,Qt.MouseButton.RightButton,pos=pos)
+        assert not dialog.anchors
+        assert dialog.apply_preset("four"),dialog.status.text()
+        chosen.extend(dialog.anchors)
+        assert dialog.canvas.cutout.tab_gaps==preview_tabs(project.outline,
+            tuple(chosen),2,1,3).tab_gaps
+        dialog.close()
+        return dialog.DialogCode.Accepted
+    def inspect_cam(dialog):
+        assert dialog.frame==frame
+        dialog.pick_tabs.click()
+        assert dialog.read_anchors()==tuple(chosen)
+        return dialog.DialogCode.Accepted
+    settings=[]
+    monkeypatch.setattr(TabDialog,"exec",inspect_tabs)
+    monkeypatch.setattr(CamDialog,"exec",inspect_cam)
+    monkeypatch.setattr(window,"start_cam",lambda **kw:settings.append(kw))
+    window.open_cam()
+    assert len(settings)==1
+    assert settings[0]["tab_anchors"]==preset_anchors(project.outline,"four")
+    assert window.work_frame==frame and window.project is project
+    assert window.generate_cam(**settings[0]),window.message.text()
+    assert window.cam_job.cutout.tab_gaps==preview_tabs(project.outline,tuple(chosen),2,1,3).tab_gaps
+    assert window.work_frame==frame

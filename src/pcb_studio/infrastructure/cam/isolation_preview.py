@@ -41,6 +41,37 @@ def _polygonal(shape):
     return [shape] if isinstance(shape, Polygon) else list(shape.geoms)
 
 
+# Offline boundary-clipping policy, not a fabrication tolerance.
+MAX_EDGE_OVERLAP_MM = 0.25
+
+
+def validate_copper_boundary(copper, board, *, allow_edge_overlap=False):
+    """Keep source copper intact; accept only small, connected edge crossings.
+
+    Return the actual outside area for diagnostics. Reject detached copper,
+    interior cutout crossings and larger mismatches even in clipping mode.
+    """
+    parts = _polygonal(copper)
+    boards = _polygonal(board)
+    if type(allow_edge_overlap) is not bool:
+        raise ValueError("Invalid edge-overlap setting")
+    if board.covers(copper):
+        return 0.0
+    if not allow_edge_overlap:
+        raise ValueError("Copper outside board material")
+    exterior_material = MultiPolygon([Polygon(p.exterior) for p in boards]) if len(boards)>1 else Polygon(boards[0].exterior)
+    if not exterior_material.is_valid:
+        raise ValueError("Copper outside board material: unsupported exterior topology")
+    # Do not treat copper in internal cutouts as exterior overhang.
+    if copper.intersection(exterior_material.difference(board)).area > 0:
+        raise ValueError("Copper outside board material: internal cutout")
+    if any(part.intersection(board).area <= 0 for part in parts):
+        raise ValueError("Copper outside board material: detached component")
+    if not board.buffer(MAX_EDGE_OVERLAP_MM, quad_segs=64).covers(copper):
+        raise ValueError("Copper outside board material: exceeds 0.25 mm offline edge limit")
+    return copper.difference(board).area
+
+
 def _line_parts(shape):
     if shape.is_empty:
         return
@@ -66,7 +97,7 @@ def _directed_fragment(fragment, source):
 
 def generate_isolation_preview(copper, board, diameter_mm, *, passes=1,
                                overlap=0.2, clearance_mm=0.002, clockwise=True,
-                               on_rejected_pass=None, clip_boundary=False):
+                               on_rejected_pass=None, clip_boundary=False, allow_edge_overlap=False):
     """Generate closed contours with conservative extra copper clearance.
 
     Optional clipping preserves safe open fragments and evaluates later passes.
@@ -85,8 +116,7 @@ def generate_isolation_preview(copper, board, diameter_mm, *, passes=1,
             or type(passes) is not int or not 1 <= passes <= 100
             or type(clockwise) is not bool or type(clip_boundary) is not bool):
         raise ValueError("Invalid isolation settings")
-    if not board.covers(copper):
-        raise ValueError("Copper outside board material")
+    validate_copper_boundary(copper, board, allow_edge_overlap=allow_edge_overlap and clip_boundary)
     radius = diameter_mm / 2
     # Buffer polygons are approximations. Inflate the swept radius so its
     # 64-segment-per-quadrant circular chords contain the ideal disk.

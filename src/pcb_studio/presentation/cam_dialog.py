@@ -4,13 +4,16 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QFormLayout,QLabel,QComboBox,
 
 
 class CamDialog(QDialog):
-    def __init__(self,project,parent=None):
+    PLAN_BOTH = 2
+
+    def __init__(self,project,parent=None,*,frame=None):
         super().__init__(parent)
         self.project=project
+        self.frame=frame
         self.setWindowTitle("Plan CAM geometry (offline)")
         layout=QVBoxLayout(self)
-        info=QLabel("Illustrative geometry defaults only. Select one side. "
-                    "Original XY is preserved; no mirroring, Z, feeds or machine commands.")
+        info=QLabel("Select one copper side for a single-face preview, or plan both faces "
+                    "using the double-sided fixture workflow. These are offline geometry settings only.")
         info.setWordWrap(True)
         layout.addWidget(info)
         form=QFormLayout()
@@ -57,10 +60,41 @@ class CamDialog(QDialog):
         self.tab_status.setWordWrap(True)
         layout.addWidget(self.tab_status)
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Generate preview")
+        self.generate_button=buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.generate_button.setText("Generate preview")
+        self.both_button=buttons.addButton("Plan both faces...",QDialogButtonBox.ButtonRole.ActionRole)
+        self.both_button.setAutoDefault(False)
+        self.both_button.setVisible({layer.side for layer in project.copper}=={"top","bottom"})
+        self.both_button.setEnabled(project.outline is not None)
+        self.both_button.clicked.connect(self.plan_both)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self.side_status=QLabel()
+        self.side_status.setWordWrap(True)
+        layout.addWidget(self.side_status)
+        self.side.currentIndexChanged.connect(self.update_side_state)
+        self.update_side_state()
+
+    def update_side_state(self,*_):
+        valid=self.side.currentData() in {layer.side for layer in self.project.copper}
+        valid=valid and self.project.outline is not None
+        self.generate_button.setEnabled(valid)
+        if self.project.outline is None:
+            self.side_status.setText("Board outline required.")
+        elif not valid:
+            self.side_status.setText("Choose Top or Bottom, or use Plan both faces... for a complete two-sided preview.")
+        else:
+            self.side_status.setText("Single-face preview in original XY. No automatic mirroring.")
+
+    def accept(self):
+        if self.generate_button.isEnabled():
+            super().accept()
+
+    def plan_both(self):
+        if (self.project.outline is not None
+                and {layer.side for layer in self.project.copper}=={"top","bottom"}):
+            self.done(self.PLAN_BOTH)
 
     def read_anchors(self):
         return tuple(tuple(float(v.strip()) for v in part.split(","))
@@ -70,7 +104,7 @@ class CamDialog(QDialog):
         try:
             from pcb_studio.presentation.tab_dialog import TabDialog
             dialog=TabDialog(self.project,self.read_anchors(),self.width.value(),
-                             self.cutter.value(),self.margin.value(),self)
+                             self.cutter.value(),self.margin.value(),self,frame=self.frame)
         except (ValueError,ImportError) as exc:
             self.tab_status.setText(f"Tab editor unavailable: {exc}")
             return

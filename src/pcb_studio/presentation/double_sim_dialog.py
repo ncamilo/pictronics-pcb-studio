@@ -4,13 +4,22 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
     QSlider,QSpinBox,QDoubleSpinBox,QWidget,QCheckBox)
 from pcb_studio.domain.pcb import outline_boards
+from pcb_studio.presentation.board_widget import BoardWidget
+from pcb_studio.presentation.viewport import Viewport
 
 
 class SimulationCanvas(QWidget):
     def __init__(self,project,job):
         super().__init__()
         self.project,self.job=project,job
-        self.setMinimumSize(480,320)
+        self.setMinimumSize(360,250)
+        self.show_copper=True
+        self.show_rapid=True
+        self.viewport=None
+        self._drag=None
+        self._outline=tuple(BoardWidget._polygon_path((b.exterior,*b.holes)) for b in outline_boards(project.outline))
+        self._copper={layer.side:tuple(BoardWidget._polygon_path((p.exterior,*p.holes)) for p in layer.polygons)
+                      for layer in project.copper}
         self.phase=None
         self.stage=None
         self.position=None
@@ -18,6 +27,9 @@ class SimulationCanvas(QWidget):
         self.cut=QPainterPath()
 
     def set_stage(self,phase,stage):
+        if self.phase is None or self.phase.frame!=phase.frame:
+            xs,ys=zip(*(phase.frame.to_work(xy) for xy in self.job.stock.exterior))
+            self.viewport=Viewport((min(xs),min(ys),max(xs),max(ys)))
         self.phase,self.stage=phase,stage
         self.position=stage.initial if stage else None
         self.rapid,self.cut=QPainterPath(),QPainterPath()
@@ -35,6 +47,37 @@ class SimulationCanvas(QWidget):
             path.lineTo(*b[:2])
         self.position=b
 
+    def plot_rect(self):
+        return (24,24,max(1,self.width()-48),max(1,self.height()-48))
+
+    def fit_view(self):
+        if self.viewport:
+            self.viewport.fit()
+            self.update()
+
+    def wheelEvent(self,event):
+        if self.viewport and event.angleDelta().y():
+            p=event.position()
+            self.viewport.zoom_at((p.x(),p.y()),1.2**(event.angleDelta().y()/120),self.plot_rect())
+            self.update()
+            event.accept()
+
+    def mousePressEvent(self,event):
+        if event.button()==Qt.MouseButton.MiddleButton:
+            self._drag=event.position()
+            event.accept()
+
+    def mouseMoveEvent(self,event):
+        if self._drag is not None and self.viewport:
+            delta=event.position()-self._drag
+            self._drag=event.position()
+            self.viewport.translate(delta.x(),delta.y())
+            self.update()
+
+    def mouseReleaseEvent(self,event):
+        if event.button()==Qt.MouseButton.MiddleButton:
+            self._drag=None
+
     def paintEvent(self,event):
         p=QPainter(self)
         p.fillRect(self.rect(),QColor("#182638"))
@@ -42,11 +85,24 @@ class SimulationCanvas(QWidget):
             return
         f=self.phase.frame
         stock=tuple(f.to_work(xy) for xy in self.job.stock.exterior)
-        w=max(x for x,y in stock)
-        h=max(y for x,y in stock)
-        scale=min((self.width()-48)/w,(self.height()-48)/h)
-        left,bottom=(self.width()-w*scale)/2,(self.height()+h*scale)/2
+        scale=self.viewport.scale(self.plot_rect())
+        left,bottom=self.viewport.screen((0,0),self.plot_rect())
         p.setTransform(QTransform(scale,0,0,-scale,left,bottom))
+        sx,sy=f.signs
+        canonical=QTransform(sx,0,0,sy,-sx*f.origin[0],-sy*f.origin[1])
+        for path in self._outline:
+            p.fillPath(canonical.map(path),QColor("#304c43"))
+        if self.show_copper:
+            color=QColor("#df895c" if self.phase.face=="top" else "#dfb85d")
+            color.setAlpha(145)
+            for path in self._copper.get(self.phase.face,()):
+                p.fillPath(canonical.map(path),color)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#182638"))
+        for layer in self.project.drills:
+            for drill in layer.drills:
+                p.drawEllipse(QPointF(*f.to_work(drill.center)),drill.diameter_mm/2,drill.diameter_mm/2)
+        p.setBrush(Qt.BrushStyle.NoBrush)
         def line(coords,color):
             path=QPainterPath()
             path.moveTo(*coords[0])
@@ -67,6 +123,8 @@ class SimulationCanvas(QWidget):
             p.drawEllipse(QPointF(*xy),radius,radius)
         p.setBrush(Qt.BrushStyle.NoBrush)
         for path,color in ((self.rapid,"#718096"),(self.cut,"#56e0b2")):
+            if path is self.rapid and not self.show_rapid:
+                continue
             pen=QPen(QColor(color),1)
             pen.setCosmetic(True)
             p.setPen(pen)
@@ -80,7 +138,8 @@ class DoubleSimulationDialog(QDialog):
     def __init__(self,project,job,simulation,parent=None):
         super().__init__(parent)
         self.setWindowTitle("Double-sided NC simulation — OFFLINE ONLY")
-        self.resize(850,650)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint,True)
+        self.resize(1050,730)
         self.job,self.simulation=job,simulation
         self.steps=[]
         for phase in job.phases:
@@ -90,8 +149,21 @@ class DoubleSimulationDialog(QDialog):
         self.cursor=0
         layout=QVBoxLayout(self)
         self.heading=QLabel()
-        layout.addWidget(self.heading)
+        tools=QHBoxLayout()
+        tools.addWidget(self.heading,1)
         self.canvas=SimulationCanvas(project,job)
+        self.fit=QPushButton("Fit")
+        self.fit.clicked.connect(self.canvas.fit_view)
+        tools.addWidget(self.fit)
+        self.copper=QCheckBox("Copper")
+        self.copper.setChecked(True)
+        self.copper.toggled.connect(self.set_copper)
+        tools.addWidget(self.copper)
+        self.rapid=QCheckBox("Rapid")
+        self.rapid.setChecked(True)
+        self.rapid.toggled.connect(self.set_rapid)
+        tools.addWidget(self.rapid)
+        layout.addLayout(tools)
         layout.addWidget(self.canvas,1)
         self.status=QLabel()
         self.status.setWordWrap(True)
@@ -132,6 +204,14 @@ class DoubleSimulationDialog(QDialog):
         self.timer.setInterval(33)
         self.timer.timeout.connect(lambda:self.advance(self.speed.value()))
         self.show_stage()
+
+    def set_copper(self,checked):
+        self.canvas.show_copper=checked
+        self.canvas.update()
+
+    def set_rapid(self,checked):
+        self.canvas.show_rapid=checked
+        self.canvas.update()
 
     def show_stage(self):
         self.timer.stop()

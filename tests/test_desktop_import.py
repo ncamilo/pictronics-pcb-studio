@@ -154,11 +154,33 @@ def test_sidebar_scroll_and_footer_after_import(app,tmp_path,width,height):
             app.processEvents()
             top=w.graphics_status.mapTo(viewport,QPoint(0,0))
             assert 0<=top.y() and top.y()+w.graphics_status.height()<=viewport.height()
-            # Footer stays visible independently of the sidebar scrollbar.
-            for widget in (w.previous,w.slider,w.task_status,w.task_progress,w.cache_manager):
+            # Task footer must always fit. Playback is intentionally visible
+            # only when a motion preview is installed in the main workspace.
+            assert w.playback_controls.isVisible()==(w.data is not None)
+            footer=(w.task_status,w.task_progress,w.cache_manager)
+            if w.data is not None:
+                footer+=(w.previous,w.slider,w.next,w.stage,w.rapid)
+            else:
+                assert not w.previous.isVisible() and not w.slider.isVisible()
+            for widget in footer:
                 assert widget.isVisible()
                 top=widget.mapTo(w,QPoint(0,0))
                 assert 0<=top.y() and top.y()+widget.height()<=w.height(),widget
+            # Dual-face commands must be reachable without sidebar scrolling.
+            dual=w.project is not None and {c.side for c in w.project.copper}=={"top","bottom"}
+            assert w.double_toolbar.isVisible()==dual
+            if dual:
+                assert w.double_side_setup.isVisible() and w.plan_double_cam.isVisible()
+                for widget in (w.double_toolbar,w.toolbar_scroll):
+                    top=widget.mapTo(w,QPoint(0,0))
+                    assert 0<=top.y() and top.y()+widget.height()<=w.height()
+                hscroll=w.double_toolbar.horizontalScrollBar()
+                hscroll.setValue(hscroll.maximum())
+                app.processEvents()
+                viewport_dual=w.double_toolbar.viewport()
+                pos=w.play_double_sim.mapTo(viewport_dual,QPoint(0,0))
+                assert 0<=pos.x() and pos.x()+w.play_double_sim.width()<=viewport_dual.width()
+                hscroll.setValue(0)
             scroll.setValue(0)
             app.processEvents()
             top=w.coords.mapTo(viewport,QPoint(0,0))
@@ -178,3 +200,154 @@ def test_sidebar_scroll_and_footer_after_import(app,tmp_path,width,height):
         assert_layout()
     finally:
         w.close()
+
+
+def test_easyeda_open_outline_preview_approval_and_cache(window,tmp_path,monkeypatch,app):
+    from test_gerbonara_adapter import EASYEDA_OUTLINE,EASYEDA_DRILL
+    from pcb_studio.infrastructure.cam.project_file import import_sources,save_project,load_project
+    from pcb_studio.infrastructure.cam.project_cache import cache_key
+    from pcb_studio.domain.work_frame import WorkFrame
+    monkeypatch.delenv("PCB_STUDIO_DISABLE_CACHE",raising=False)
+    monkeypatch.setenv("PCB_STUDIO_CACHE_DIR",str(tmp_path/"cache"))
+    outline=tmp_path/"outline.gko"
+    outline.write_text(EASYEDA_OUTLINE,encoding="ascii")
+    drill=tmp_path/"mixed.drl"
+    drill.write_text(EASYEDA_DRILL.replace("X003770Y018750",
+        "X003770Y018750G85X004770Y018750"),encoding="ascii")
+    settings=dict(outline=str(outline),drills=(str(drill),))
+    assert load(window,**settings),window.message.text()
+    raw=window.project
+    raw_sources=window.project_sources
+    assert raw.outline is None and len(raw.open_outline_paths)==3
+    assert raw.outline_gaps_mm==pytest.approx((.0003,.0005,.02))
+    assert len(raw.drills[0].drills)==2 and len(raw.drills[0].slots)==1
+    assert not window.plan_cam.isEnabled() and not window.plan_double_cam.isEnabled()
+    assert "CAM blocked" in window.diagnostics.text()
+    assert window.board.viewport is not None
+    app.processEvents()
+    assert not window.board.grab().isNull()
+    assert import_sources(raw.name,raw_sources)==raw
+    archive=tmp_path/"open.pcbstudio.json"
+    save_project(archive,raw,raw_sources,WorkFrame(),None,None)
+    assert load_project(archive)[0]==raw
+    assert load(window,repair_outline=True,**settings),window.message.text()
+    fixed=window.project
+    fixed_sources=window.project_sources
+    assert fixed.outline is not None and not fixed.open_outline_paths
+    assert fixed.outline.repair_gaps_mm==pytest.approx(raw.outline_gaps_mm)
+    assert window.plan_cam.isEnabled()
+    assert "Approved endpoint corrections" in window.diagnostics.text()
+    assert cache_key(raw.name,raw_sources,None)!=cache_key(fixed.name,fixed_sources,None)
+    assert import_sources(fixed.name,fixed_sources)==fixed
+    archive=tmp_path/"approved.pcbstudio.json"
+    save_project(archive,fixed,fixed_sources,WorkFrame(),None,None)
+    assert load_project(archive)[0]==fixed
+    assert outline.read_text(encoding="ascii")==EASYEDA_OUTLINE
+    dialog=ImportDialog()
+    assert not dialog.selection()["repair_outline"]
+    assert not hasattr(dialog,"repair_outline")
+    dialog.close()
+
+
+def test_repair_open_project_preserves_frame_and_sources(window,tmp_path,monkeypatch):
+    from test_gerbonara_adapter import EASYEDA_OUTLINE
+    from test_desktop_tasks import wait_until
+    from PySide6.QtWidgets import QMessageBox
+    from pcb_studio.domain.work_frame import WorkFrame
+    from pcb_studio.infrastructure.cam.project_file import import_sources
+    outline=tmp_path/"unknown-cad.gbr"
+    outline.write_text(EASYEDA_OUTLINE.replace("G04 EasyEDA v6.5.61*","G04 Other CAD*"),encoding="ascii")
+    assert load(window,outline=str(outline)),window.message.text()
+    original=window.project
+    sources=window.project_sources
+    frame=WorkFrame((2.5,4.5),"x")
+    window.set_work_frame(frame)
+    window.tree.topLevelItem(0).child(0).setCheckState(0,Qt.CheckState.Unchecked)
+    hidden=frozenset(window.board.hidden_layers)
+    assert window.repair_outline_button.isEnabled()
+    assert not window.plan_cam.isEnabled()
+    monkeypatch.setattr(QMessageBox,"question",lambda *a:QMessageBox.StandardButton.No)
+    window.repair_outline_button.click()
+    assert window.project is original and not window.busy
+    outline.unlink()  # repair uses embedded source bytes, not the disk file
+    monkeypatch.setattr(QMessageBox,"question",lambda *a:QMessageBox.StandardButton.Yes)
+    window.repair_outline_button.click()
+    wait_until(lambda:not window.busy)
+    assert window.project.outline is not None,window.message.text()
+    assert window.work_frame==frame and frozenset(window.board.hidden_layers)==hidden
+    assert window.project.copper==original.copper and window.project.drills==original.drills
+    assert window.plan_cam.isEnabled() and window.repair_outline_button.isHidden()
+    assert [(s["sha256"],s["base64"]) for s in sources]==[
+        (s["sha256"],s["base64"]) for s in window.project_sources]
+    assert not any(s.get("repair_outline") for s in sources)
+    assert import_sources(original.name,window.project_sources)==window.project
+
+
+@pytest.mark.parametrize("names",[
+    ("Gerber_TopLayer.GTL","Gerber_BottomLayer.GBL","Gerber_BoardOutlineLayer.GKO","Drill_PTH_Through.DRL"),
+    ("board-F_Cu.gbr","board-B_Cu.gbr","board-Edge_Cuts.gbr","board-PTH.drl"),
+    ("layer1.gbr","layer2.gbr","shape.gbr","holes.xln"),
+])
+def test_zip_import_uses_common_roles_or_x2_attributes(window,tmp_path,names):
+    from zipfile import ZipFile
+    archive=tmp_path/"board.zip"
+    copper=(ROOT/"bottom.gbr").read_bytes()
+    outline=(ROOT/"outline.gbr").read_bytes()
+    with ZipFile(archive,"w") as z:
+        top,bottom,edge=copper,copper,outline
+        if names[0]=="layer1.gbr":
+            top=b"%TF.FileFunction,Copper,L1,Top*%\n"+copper
+            bottom=b"%TF.FileFunction,Copper,L2,Bot*%\n"+copper
+            edge=b"%TF.FileFunction,Profile,NP*%\n"+outline
+        for name,data in zip(names,(top,bottom,edge,(ROOT/"drills.drl").read_bytes())):
+            z.writestr("nested/"+name,data)
+        z.writestr("README.txt","Documentation")
+        z.writestr("board-F_Mask.gbr","ignored auxiliary layer")
+    assert window.import_files(name="Archive PCB",archive=str(archive)),window.message.text()
+    assert {layer.side for layer in window.project.copper}=={"top","bottom"}
+    assert window.project.outline is not None and len(window.project.drills[0].drills)==2
+    assert len(window.project_sources)==4 and window.plan_cam.isEnabled()
+    archive.unlink()
+    target=tmp_path/"archive.pcbstudio.json"
+    window.write_project(target)
+    assert window.read_project(target),window.message.text()
+
+
+@pytest.mark.parametrize("extra,content",[
+    ("another.GBL",b"duplicate bottom"),
+    ("unknown.gbr",b"%FSLAX46Y46*%"),
+    ("conflicting.GTL",b"%TF.FileFunction,Copper,L2,Bot*%"),
+    ("inner.gbr",b"%TF.FileFunction,Copper,L2,Inr*%"),
+])
+def test_zip_import_does_not_guess_conflicting_or_unsupported_roles(window,tmp_path,extra,content):
+    from zipfile import ZipFile
+    assert load(window)
+    previous=window.project
+    archive=tmp_path/"ambiguous.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.writestr(extra,content)
+    assert not window.import_files(name="Ambiguous",archive=str(archive))
+    assert window.project is previous
+    assert "Import failed" in window.message.text()
+
+
+def test_dialog_zip_selection_uses_standard_worker(window,tmp_path,monkeypatch):
+    from zipfile import ZipFile
+    from PySide6.QtWidgets import QFileDialog,QDialog
+    from test_desktop_tasks import wait_until
+    archive=tmp_path/"fixture.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.write(ROOT/"outline.gbr","board.GKO")
+    monkeypatch.setattr(QFileDialog,"getOpenFileName",lambda *a:(str(archive),""))
+    def choose(dialog):
+        dialog._choose_archive()
+        assert dialog.selection()["archive"]==str(archive)
+        assert not dialog.selection()["bottom"]
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(ImportDialog,"exec",choose)
+    window.open_import()
+    wait_until(lambda:not window.busy)
+    assert window.project.name=="fixture" and window.project.outline is not None
+    assert window.plan_cam.isEnabled()

@@ -3,7 +3,8 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPainterPath
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
     QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit, QDialogButtonBox, QGroupBox,
-    QPlainTextEdit, QWidget)
+    QPlainTextEdit, QWidget, QStackedWidget, QPushButton, QCheckBox)
+from pcb_studio.presentation.board_widget import BoardWidget
 from pcb_studio.domain.pcb import outline_boards
 from pcb_studio.infrastructure.cam.multi_tool_preview import ToolSpec
 from pcb_studio.infrastructure.cam.cutout_preview import Tab
@@ -191,46 +192,154 @@ class PhaseCanvas(QWidget):
         p.drawText(point((0,0))+QPointF(4,15),"X0 Y0")
 
 
-class DoubleCamPreview(QDialog):
+def phase_display_data(job,phase):
+    """Read-only canonical paths for BoardWidget; never an exportable CAM job."""
+    stages=[]
+    for stage in phase.stages:
+        op=stage.operation
+        if op=="isolation":
+            iso=job.top_isolation if phase.face=="top" else job.bottom_job.isolation
+            paths=tuple(r.coordinates for r in iso.stages[stage.source_index].rings)
+        elif op in ("drill","mill_slot"):
+            refs=job.bottom_job.drilling.stages[stage.source_index].features
+            paths=tuple((r.feature.center,) if op=="drill" else
+                        (r.feature.start,r.feature.end) for r in refs)
+        elif op=="cutout_internal":
+            paths=job.bottom_job.cutout.internal_paths
+        elif op=="cutout_external":
+            paths=job.bottom_job.cutout.exterior_paths
+        else:
+            raise ValueError("Unsupported preview operation")
+        stages.append(dict(operation=op,paths=paths,diameter_mm=stage.diameter_mm,
+                           feature_count=stage.feature_count))
+    xs,ys=zip(*job.stock.exterior)
+    return dict(stages=stages,stock_bounds=(min(xs),min(ys),max(xs),max(ys)),
+                tab_gaps=job.bottom_job.cutout.tab_gaps if phase.name=="cutout" else (),
+                manufacturing_ready=False)
+
+
+class RegisteredBoardWidget(BoardWidget):
+    """Use the standard renderer in each fixture work frame."""
+    def __init__(self,job):
+        super().__init__()
+        self.job=job
+        self.isolation_raster_mode="thin_noaa"
+
+    def paintEvent(self,event):
+        super().paintEvent(event)
+        if not self.viewport:
+            return
+        p=QPainter(self)
+        from PySide6.QtCore import QRectF
+        p.setClipRect(QRectF(*self.plot_rect()))
+        p.setPen(QPen(QColor("#b79861"),1.2))
+        path=QPainterPath()
+        path.moveTo(self.screen_at(self.job.stock.exterior[0]))
+        for xy in self.job.stock.exterior[1:]:
+            path.lineTo(self.screen_at(xy))
+        p.drawPath(path)
+        p.setPen(QPen(QColor("#69b9ff"),1.2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        radius=self.job.registration.pin_diameter_mm*self.viewport.scale(self.plot_rect())/2
+        for xy in self.job.registration_centers_work:
+            p.drawEllipse(self.screen_at(self.work_frame.to_board(xy)),radius,radius)
+        p.end()
+
+
+class DoubleCamPanel(QWidget):
+    """Read-only phase inspection, reusable in the main workspace."""
     def __init__(self,project,job,parent=None):
         super().__init__(parent)
         self.job=job
-        self.setWindowTitle("Double-Sided CAM phases (offline)")
-        self.resize(850,650)
+        self.project=project
         layout=QVBoxLayout(self)
+        layout.setContentsMargins(0,0,0,0)
+        layout.setSpacing(4)
+        controls=QHBoxLayout()
         self.phase=QComboBox()
         for i,phase in enumerate(job.phases,1):
             self.phase.addItem(f"{i:02d} — {phase.name.replace('_',' ').title()}",phase.name)
-        layout.addWidget(self.phase)
+        controls.addWidget(self.phase,1)
+        self.fit=QPushButton("Fit")
+        self.fit.clicked.connect(lambda:self.board.fit_view())
+        controls.addWidget(self.fit)
+        self.grid=QCheckBox("Grid")
+        self.grid.setChecked(True)
+        controls.addWidget(self.grid)
+        self.show_diagnostics=QCheckBox("Diagnostics")
+        controls.addWidget(self.show_diagnostics)
+        layout.addLayout(controls)
+        self.stack=QStackedWidget()
         self.canvas=PhaseCanvas(project,job)
-        layout.addWidget(self.canvas,1)
+        self.board=RegisteredBoardWidget(job)
+        self.board.set_project(project)
+        self.grid.toggled.connect(self.board.set_grid)
+        self.stack.addWidget(self.canvas)
+        self.stack.addWidget(self.board)
+        layout.addWidget(self.stack,1)
         self.summary=QLabel()
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
         self.diagnostics=QPlainTextEdit()
         self.diagnostics.setReadOnly(True)
-        self.diagnostics.setMaximumHeight(130)
+        self.diagnostics.setMaximumHeight(120)
         self.diagnostics.setPlainText("\n".join(f"{side}: {d.code} — {d.detail}"
                                                 for side,d in job.diagnostics) or "No geometry diagnostics reported")
         layout.addWidget(self.diagnostics)
-        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self.diagnostics.hide()
+        self.show_diagnostics.toggled.connect(self.diagnostics.setVisible)
         self.phase.currentIndexChanged.connect(self.refresh)
-        self.refresh()
+        # Show actual isolation first; registration remains selectable.
+        index=self.phase.findData("top_isolation")
+        self.phase.setCurrentIndex(max(0,index))
+        if index==0:
+            self.refresh()
 
     def refresh(self,*_):
         phase=self.job.phases[self.phase.currentIndex()]
-        self.canvas.set_phase(phase)
+        machining=phase.name not in ("registration","manual_flip")
+        if machining:
+            self.board.set_work_frame(phase.frame)
+            self.board.hidden_layers={("copper",i) for i,layer in enumerate(self.project.copper)
+                                      if layer.side!=phase.face}
+            self.board.set_cam(phase_display_data(self.job,phase))
+            self.stack.setCurrentWidget(self.board)
+        else:
+            self.canvas.set_phase(phase)
+            self.stack.setCurrentWidget(self.canvas)
+        self.fit.setEnabled(machining)
+        self.grid.setEnabled(machining)
         rows=[f"{phase.face.upper()} | Mirror: {phase.frame.mirror} | OFFLINE ONLY"]
         if phase.name=="registration":
             rows.append("Nominal pin locations only; no registration drilling instructions.")
         elif phase.name=="manual_flip":
             rows.append("Manual intervention: verify XY registration and reset Z for the new surface.")
-        for s in phase.stages:
-            rows.append(f"{s.operation}: {s.feature_count} features | tool {s.diameter_mm:g} mm")
-        if self.canvas.omitted:
-            rows.append("Path display omitted: phase exceeds preview vertex budget. Geometry retained.")
+        for stage in phase.stages:
+            rows.append(f"{stage.operation}: {stage.feature_count} features | tool {stage.diameter_mm:g} mm")
+        if machining and not phase.stages:
+            rows.append("No paths in this phase; review diagnostics.")
         rows.append("Isolation checks: "+("no rejected stages" if self.job.isolation_complete else "incomplete / rejected"))
-        rows.append("Not manufacturing-ready. No NC export from this window.")
-        self.summary.setText("\n".join(rows))
+        rows.append(f"{len(self.job.diagnostics)} diagnostics — offline only, not manufacturing-ready")
+        self.summary.setText(" | ".join(rows))
+
+
+class DoubleCamPreview(QDialog):
+    def __init__(self,project,job,parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Double-Sided CAM phases (offline)")
+        self.resize(850,650)
+        layout=QVBoxLayout(self)
+        self.panel=DoubleCamPanel(project,job,self)
+        layout.addWidget(self.panel,1)
+        # Preserve the previous dialog's inspection attributes.
+        self.job=job
+        self.phase=self.panel.phase
+        self.canvas=self.panel.canvas
+        self.summary=self.panel.summary
+        self.diagnostics=self.panel.diagnostics
+        buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def refresh(self,*_):
+        self.panel.refresh()

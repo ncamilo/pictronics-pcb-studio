@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Literal
 
 from pcb_studio.domain.pcb import PCBProject
-from pcb_studio.ports.pcb_import import PCBImporter, PCBImportError
+from pcb_studio.ports.pcb_import import PCBImporter, PCBImportError, OpenOutlinePreview
 
 
 def import_project(importer: PCBImporter, name: str, *,
@@ -29,6 +29,8 @@ def import_project(importer: PCBImporter, name: str, *,
         report(path,role)
         try:
             return operation()
+        except OpenOutlinePreview:
+            raise
         except PCBImportError as exc:
             raise PCBImportError(f"{role} [{source_label(path)}]: {exc}") from exc
 
@@ -39,9 +41,13 @@ def import_project(importer: PCBImporter, name: str, *,
     for path in drill_files:
         drills.append(load(path,"drill",lambda:importer.drills(path)))
     outline=None
+    open_paths,gaps=(),()
     if outline_file is not None:
-        outline=load(outline_file,"outline",lambda:importer.outline(outline_file))
+        try:
+            outline=load(outline_file,"outline",lambda:importer.outline(outline_file))
+        except OpenOutlinePreview as exc:
+            open_paths,gaps=exc.paths,exc.gaps_mm
     if progress:
         progress(f"Imported {done}/{total} layers; validating project")
     copper,drills=tuple(copper),tuple(drills)
-    return PCBProject(name, copper, drills, outline)
+    return PCBProject(name, copper, drills, outline, open_paths, gaps)

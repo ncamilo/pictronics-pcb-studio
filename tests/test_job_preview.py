@@ -328,3 +328,43 @@ def test_double_side_nc_export_and_atomic_failure(tmp_path,monkeypatch,mirror):
     with pytest.raises(ValueError,match="bottom readback failure"):
         export_double_side_nc(tmp_path,job,setup,top_params,setup,bottom_params)
     assert set(tmp_path.iterdir())==before
+
+
+@pytest.mark.parametrize("mode",["fixed","adaptive"])
+def test_small_exterior_copper_overlap_retains_safe_paths_and_diagnostic(mode):
+    from math import cos,pi
+    from shapely.geometry import LineString
+    from pcb_studio.infrastructure.cam.geometry_comparison import geometry_from_copper,geometry_from_outline
+    copper=CopperLayer("top","top",(CopperPolygon(rect(-.11,3,4,4)),))
+    project=replace(PROJECT,copper=(copper,))
+    result=plan(project,isolation_tools=(ToolSpec(.15,2,.2,mode),),target_width_mm=.3)
+    assert any(s.operation=="isolation" for s in result.stages)
+    diagnostics={d.code:d.detail for d in result.diagnostics}
+    assert "copper_edge_overlap" in diagnostics
+    assert "0.44 mm2" in diagnostics["copper_edge_overlap"]
+    assert not result.manufacturing_ready
+    original=geometry_from_copper(copper)
+    board=geometry_from_outline(project.outline)
+    assert not board.covers(original)
+    for stage in result.isolation.stages:
+        for ring in stage.rings:
+            swept=LineString(ring.coordinates).buffer(.075/cos(pi/256),quad_segs=64)
+            assert board.covers(swept) and original.disjoint(swept)
+
+
+@pytest.mark.parametrize("polygons",[
+    (CopperPolygon(rect(-.30,3,4,4)),),
+    (CopperPolygon(rect(4,4,4,4)),CopperPolygon(rect(-.20,2,.1,.1))),
+    (CopperPolygon(rect(10,9,2.1,1)),),
+])
+def test_exterior_overlap_does_not_allow_large_detached_or_internal_copper(polygons):
+    project=replace(PROJECT,copper=(CopperLayer("top","top",polygons),))
+    with pytest.raises(ValueError,match="Copper outside board material"):
+        plan(project,isolation_tools=(ToolSpec(.15,1,.2,"fixed"),))
+
+
+def test_legacy_still_rejects_small_exterior_overlap():
+    project=replace(PROJECT,copper=(CopperLayer("top","top",
+        (CopperPolygon(rect(-.11,3,4,4)),)),))
+    with pytest.raises(ValueError,match="Copper outside board material"):
+        plan(project)

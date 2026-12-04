@@ -120,6 +120,11 @@ class BoardWidget(QWidget):
         if boards:
             xs,ys=zip(*(xy for board in boards for xy in board.exterior))
             candidates.extend(reference_points((min(xs),min(ys),max(xs),max(ys))))
+        if self.project.open_outline_paths:
+            # Snap to provisional outline bounds, not copper or drill extents.
+            # A reference point is not a repaired manufacturing boundary.
+            xs,ys=zip(*(p for chain in self.project.open_outline_paths for p in chain))
+            candidates.extend(reference_points((min(xs),min(ys),max(xs),max(ys))))
         if self.cam:
             candidates.extend(reference_points(self.cam["stock_bounds"]))
         # Object references have priority, as in FlatCAM; free click otherwise.
@@ -218,6 +223,7 @@ class BoardWidget(QWidget):
         points = [xy for layer in project.copper for poly in layer.polygons for xy in poly.exterior]
         for board in outline_boards(project.outline):
             points.extend(board.exterior)
+        points.extend(xy for chain in project.open_outline_paths for xy in chain)
         for layer in project.drills:
             for feature in (*layer.drills, *layer.slots):
                 r = feature.diameter_mm / 2
@@ -417,6 +423,15 @@ class BoardWidget(QWidget):
                 p.fillPath(outline,QColor("#304c43"))
                 p.setPen(QPen(QColor("#9ab7a5"),1.5))
                 p.drawPath(outline)
+        if project.open_outline_paths and ('outline',0) not in self.hidden_layers:
+            p.setPen(QPen(QColor('#ef9262'),1.5))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for chain in project.open_outline_paths:
+                path=QPainterPath()
+                path.moveTo(*chain[0])
+                for xy in chain[1:]:
+                    path.lineTo(*xy)
+                p.drawPath(transform.map(path))
         mark('outline')
         # Draw bottom first, top last; retain original indices for visibility/cache.
         for i,layer in sorted(enumerate(project.copper),key=lambda item:item[1].side=="top"):
