@@ -6,7 +6,7 @@ from shapely.geometry import LineString, Point, MultiPolygon
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
 from pcb_studio.infrastructure.cam.isolation_preview import (
-    _polygonal, generate_isolation_preview,
+    _polygonal, generate_isolation_preview, validate_copper_boundary,
 )
 
 XY = tuple[float, float]
@@ -118,7 +118,7 @@ class _Residual:
 
 def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
                             clearance_mm=0.002, min_gain_mm2=1e-5,
-                            critical_points=(), clockwise=True):
+                            critical_points=(), clockwise=True, allow_edge_overlap=False):
     """Select validated paths by fixed passes or residual gain.
 
     Tools execute in supplied order. A geometrically rejected candidate is
@@ -131,8 +131,9 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
     tools = tuple(tools)
     if not tools or any(not isinstance(t, ToolSpec) for t in tools):
         raise ValueError("Expected one or more ToolSpec entries")
-    if not board.covers(copper):
-        raise ValueError("Copper outside board material")
+    if type(allow_edge_overlap) is not bool:
+        raise ValueError("Invalid edge-overlap setting")
+    validate_copper_boundary(copper,board,allow_edge_overlap=allow_edge_overlap and all(t.mode!="legacy" for t in tools))
     if (not all(isfinite(v) for v in (target_width_mm, clearance_mm, min_gain_mm2))
             or not 0 < clearance_mm < target_width_mm or min_gain_mm2 < 0
             or type(clockwise) is not bool):
@@ -163,7 +164,8 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
             previews = generate_isolation_preview(
                 copper, board, tool.diameter_mm, passes=tool.passes,
                 overlap=tool.overlap, clearance_mm=clearance_mm, clockwise=clockwise,
-                on_rejected_pass=reject,clip_boundary=tool.mode!="legacy")
+                on_rejected_pass=reject,clip_boundary=tool.mode!="legacy",
+                allow_edge_overlap=allow_edge_overlap)
         except ValueError as exc:
             stages.append(ToolStage(tool, (), 0, 0.0, 0.0, 0.0, before, str(exc)))
             continue
