@@ -129,3 +129,52 @@ def test_schema_two_benchmark_archive(tmp_path):
     path.write_text(json.dumps(record))
     with pytest.raises(ValueError,match="registration"):
         bp.read_project(path)
+
+
+@pytest.mark.parametrize("archive_input",[False,True])
+def test_parallel_cam_cli_saved_project_end_to_end(tmp_path,monkeypatch,archive_input):
+    import subprocess
+    from hashlib import sha256
+    monkeypatch.setenv("PCB_STUDIO_DISABLE_CACHE","1")
+    header="%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.05*%\nD10*\n"
+    points=[(col*14000000,row*10000000) for row in range(2) for col in range(6)]
+    outline=tmp_path/"outline.gbr"
+    copper=tmp_path/"bottom.gbr"
+    outline.write_text(header+"\n".join(rect(x,y) for x,y in points)+"\nM02*\n")
+    copper.write_text(header+"\n".join(f"X{x+225000}Y{y+3000000}D03*" for x,y in points)+"\nM02*\n")
+    record=dict(format="pictronics-pcb-studio",schema_version=1,manufacturing_ready=False,
+                name="synthetic panel",sources=capture_sources(bottom=str(copper),outline=str(outline)),
+                cam=dict(side="bottom",diameter=.4,target=.3,passes=1,overlap=.1,
+                         cutter=1,stock_margin=3,tab_anchors=[],tab_width=2))
+    if archive_input:
+        path=tmp_path/"panel.zip"
+        with ZipFile(path,"w") as archive:
+            archive.writestr("panel.pcbstudio.json",json.dumps(record))
+    else:
+        path=tmp_path/"panel.pcbstudio.json"
+        path.write_text(json.dumps(record))
+    digest=sha256(path.read_bytes()).hexdigest()
+    output=tmp_path/"report.json"
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_cam_parallel.py"
+    command=[sys.executable,str(script),str(path),"--side","bottom","--passes","5",
+             "--workers","2","4","--trials","1","--overlap","0.1","--output",str(output)]
+    completed=subprocess.run(command,capture_output=True,text=True,encoding="utf-8",
+                             errors="replace",timeout=120)
+    assert completed.returncode==0,completed.stderr
+    report=json.loads(output.read_text(encoding="utf-8"))
+    assert report==json.loads(completed.stdout)
+    assert report["exact_job_equal"] and report["exact_cam_exchange_equal"]
+    assert report["experimental_only"] and not report["manufacturing_ready"]
+    assert report["side"]=="bottom" and report["settings"]["passes"]==5
+    assert report["settings"]["cutout_diameter_mm"]==1
+    assert report["settings"]["stock_margin_mm"]==3
+    assert len(report["pass_reports"])==5
+    assert report["pass_reports"][-1]["selected_paths"]>0
+    assert report["isolation_vertices"]>0
+    assert set(report["methods"])=={"1","2","4"}
+    assert all(len(m["samples_seconds"])==1 and m["cam_seconds"]>0
+               for m in report["methods"].values())
+    assert sha256(path.read_bytes()).hexdigest()==digest
+    previous=output.read_bytes()
+    duplicate=subprocess.run(command,capture_output=True,text=True,timeout=30)
+    assert duplicate.returncode!=0 and output.read_bytes()==previous
