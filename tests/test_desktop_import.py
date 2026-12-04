@@ -524,3 +524,30 @@ def test_import_workspace_footer_and_advanced_scroll(app,width,height):
         dialog.close()
         dialog.deleteLater()
         app.processEvents()
+
+
+@pytest.mark.parametrize("header,expected",[
+    (b"%TF.GenerationSoftware,KiCad,Pcbnew,10.0.5*%",("KiCad","10.0.5")),
+    (b"G04 EasyEDA v6.5.61, 2026-12-02*",("EasyEDA","6.5.61")),
+    (b";EasyEDA v6.5.61",("EasyEDA","6.5.61")),
+    (b"%TF.GenerationSoftware,Cadence,OrCAD,23.1*%",("OrCAD","23.1")),
+    (b"README: see EasyEDA", (None,None)),
+    (b"%TF.GenerationSoftware,KiCad,Pcbnew,10.0.5*%\nG04 EasyEDA v6.5.61*",("Mixed / conflicting CAD metadata",None)),
+    (b"G04 KiCad v9.0.1*\nG04 KiCad v10.0.5*",("KiCad",None)),
+])
+def test_generator_detection_from_metadata(header,expected):
+    from pcb_studio.infrastructure.cam.archive_inspector import _generator
+    assert _generator(header)==expected
+
+
+def test_cancelled_archive_inventory_does_not_return_partial_rows(tmp_path):
+    from zipfile import ZipFile
+    from pcb_studio.infrastructure.cam.archive_inspector import inspect_archive
+    archive=tmp_path/"cancel.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.write(ROOT/"outline.gbr","board.GKO")
+    messages=[]
+    with pytest.raises(InterruptedError):
+        inspect_archive(archive,progress=messages.append,cancelled=lambda:bool(messages))
+    assert len(messages)==1
