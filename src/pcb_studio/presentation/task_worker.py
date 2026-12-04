@@ -14,13 +14,25 @@ class TaskWorker(QThread):
         self.error = None
         self.seconds = 0.0
         self.metrics = {}
+        self._isolation_face = None
         self.cache_status = None
 
     def report(self,message):
+        if message=="Planning top isolation":
+            self._isolation_face="top"
+        elif message=="Planning bottom isolation and shared drilling/cutout":
+            self._isolation_face="bottom"
         label,sep,value=message.partition(": ")
         if sep and label in PHASES and value.endswith(" s"):
             try:
-                self.metrics[PHASES[label]]=float(value[:-2])
+                key=PHASES[label]
+                seconds=float(value[:-2])
+                if key=="isolation_s" and self._isolation_face is not None:
+                    self.metrics[self._isolation_face+"_isolation_s"]=seconds
+                    self.metrics[key]=sum(self.metrics.get(face+"_isolation_s",0.0)
+                                          for face in ("top","bottom"))
+                else:
+                    self.metrics[key]=seconds
             except ValueError:
                 pass
         if message.startswith(("Local cache hit","Cache miss","Project cache unavailable")):
