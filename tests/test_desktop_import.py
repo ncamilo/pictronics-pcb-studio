@@ -245,6 +245,39 @@ def test_easyeda_open_outline_preview_approval_and_cache(window,tmp_path,monkeyp
     assert outline.read_text(encoding="ascii")==EASYEDA_OUTLINE
     dialog=ImportDialog()
     assert not dialog.selection()["repair_outline"]
-    dialog.repair_outline.setChecked(True)
-    assert dialog.selection()["repair_outline"]
+    assert not hasattr(dialog,"repair_outline")
     dialog.close()
+
+
+def test_repair_open_project_preserves_frame_and_sources(window,tmp_path,monkeypatch):
+    from test_gerbonara_adapter import EASYEDA_OUTLINE
+    from test_desktop_tasks import wait_until
+    from PySide6.QtWidgets import QMessageBox
+    from pcb_studio.domain.work_frame import WorkFrame
+    from pcb_studio.infrastructure.cam.project_file import import_sources
+    outline=tmp_path/"unknown-cad.gbr"
+    outline.write_text(EASYEDA_OUTLINE.replace("G04 EasyEDA v6.5.61*","G04 Other CAD*"),encoding="ascii")
+    assert load(window,outline=str(outline)),window.message.text()
+    original=window.project
+    sources=window.project_sources
+    frame=WorkFrame((2.5,4.5),"x")
+    window.set_work_frame(frame)
+    window.tree.topLevelItem(0).child(0).setCheckState(0,Qt.CheckState.Unchecked)
+    hidden=frozenset(window.board.hidden_layers)
+    assert window.repair_outline_button.isEnabled()
+    assert not window.plan_cam.isEnabled()
+    monkeypatch.setattr(QMessageBox,"question",lambda *a:QMessageBox.StandardButton.No)
+    window.repair_outline_button.click()
+    assert window.project is original and not window.busy
+    outline.unlink()  # repair uses embedded source bytes, not the disk file
+    monkeypatch.setattr(QMessageBox,"question",lambda *a:QMessageBox.StandardButton.Yes)
+    window.repair_outline_button.click()
+    wait_until(lambda:not window.busy)
+    assert window.project.outline is not None,window.message.text()
+    assert window.work_frame==frame and frozenset(window.board.hidden_layers)==hidden
+    assert window.project.copper==original.copper and window.project.drills==original.drills
+    assert window.plan_cam.isEnabled() and window.repair_outline_button.isHidden()
+    assert [(s["sha256"],s["base64"]) for s in sources]==[
+        (s["sha256"],s["base64"]) for s in window.project_sources]
+    assert not any(s.get("repair_outline") for s in sources)
+    assert import_sources(original.name,window.project_sources)==window.project
