@@ -81,7 +81,14 @@ class ImportDialog(QDialog):
         self.generator=QLabel("CAD generator: Unknown")
         self.generator.setTextFormat(Qt.TextFormat.PlainText)
         self.generator.setWordWrap(True)
-        layout.addWidget(self.generator)
+        cad_row=QHBoxLayout()
+        self.generator_badge=QLabel("CAD")
+        self.generator_badge.setFixedSize(56,40)
+        self.generator_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.generator_badge.setStyleSheet("QLabel {border: 1px solid palette(mid); border-radius: 6px; font-weight: bold;}")
+        cad_row.addWidget(self.generator_badge)
+        cad_row.addWidget(self.generator,1)
+        layout.addLayout(cad_row)
         self.status=QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -135,6 +142,7 @@ class ImportDialog(QDialog):
         self.table.setRowCount(0)
         self.auto_detect.setEnabled(False)
         self.generator.setText("CAD generator: Unknown")
+        self.generator_badge.setText("CAD")
 
     def _populate(self):
         self.combos=[]
@@ -155,9 +163,14 @@ class ImportDialog(QDialog):
             self.table.setItem(i,2,QTableWidgetItem(row.detail))
             combo.currentIndexChanged.connect(self._refresh)
         generators={r.generator for r in self.rows if r.generator}
-        self.generator.setText("CAD generator: "+(
-            next(iter(generators)) if len(generators)==1 else
-            "Mixed / conflicting CAD metadata" if generators else "Unknown"))
+        detected=(next(iter(generators)) if len(generators)==1 else
+                  "Mixed / conflicting CAD metadata" if generators else "Unknown")
+        self.generator.setText("CAD generator: "+detected)
+        # Neutral local marks, not official logos; replace only after asset review.
+        marks={"EasyEDA":"EDA","KiCad":"Ki","Altium Designer":"AD","EAGLE":"E",
+               "Proteus":"P","OrCAD":"OC","Cadence":"C"}
+        self.generator_badge.setText(marks.get(detected,"CAD"))
+        self.generator_badge.setToolTip(detected)
         self.auto_detect.setEnabled(bool(self.rows))
         self._refresh()
 
@@ -167,7 +180,9 @@ class ImportDialog(QDialog):
         self.reviewed=None
         issue=""
         if self.archive.text():
-            if self.scan_error:
+            if any(e.text().strip() for e in (self.top,self.bottom,self.outline)) or self.drills.count():
+                issue="Choose ZIP or individual files, not both"
+            elif self.scan_error:
                 issue=self.scan_error
             elif not self.rows:
                 issue="No files found in archive"
