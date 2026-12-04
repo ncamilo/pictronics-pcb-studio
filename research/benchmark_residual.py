@@ -31,5 +31,35 @@ def main():
           f"global={t1:.3f}s; indexed={t2:.3f}s; speedup={t1/t2:.2f}x; residual delta={delta:.9g} mm2")
 
 
+def compare_disjoint():
+    """Compare the same indexed planner with/without the exact shortcut."""
+    from statistics import median
+    board=box(0,0,40,28)
+    copper=unary_union([box(2+3*x,2+3*y,3+3*x,3+3*y)
+                        for x in range(12) for y in range(8)])
+    tools=[planner.ToolSpec(.15,5,.2,"fixed")]
+    original=planner._Residual
+    timings={False:[],True:[]}
+    results={}
+    for _ in range(3):
+        for shortcut in (False,True):
+            with patch.object(planner,"_Residual",lambda target:original(
+                    target,skip_disjoint=shortcut)):
+                start=perf_counter()
+                result=planner.plan_multi_tool_preview(copper,board,tools,target_width_mm=.15)
+                timings[shortcut].append(perf_counter()-start)
+                results[shortcut]=result
+    slow,fast=results[False],results[True]
+    assert [(r.pass_index,r.coordinates) for s in fast.stages for r in s.rings]==[
+            (r.pass_index,r.coordinates) for s in slow.stages for r in s.rings]
+    assert [s.pass_reports for s in fast.stages]==[s.pass_reports for s in slow.stages]
+    delta=from_wkb(fast.residual_wkb_hex).symmetric_difference(from_wkb(slow.residual_wkb_hex)).area
+    assert delta<1e-8
+    a,b=median(timings[False]),median(timings[True])
+    print(f"Disjoint shortcut (full planner): reference={a:.3f}s; optimized={b:.3f}s; "
+          f"speedup={a/b:.2f}x; residual delta={delta:.9g} mm2")
+
+
 if __name__=="__main__":
     main()
+    compare_disjoint()
