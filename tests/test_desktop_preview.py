@@ -7,14 +7,28 @@ pytest.importorskip("shapely")
 pytest.importorskip("numpy")
 pytest.importorskip("gerbonara")
 from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QCoreApplication,QEvent
 from pcb_studio.application.machine_service import MachineService
 from pcb_studio.infrastructure.cnc.simulator import SimulatedMachine
 from pcb_studio.presentation.window import create_window
 
 
-@pytest.fixture(scope="module")
+def drain_deletions(app):
+    QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+    app.processEvents()
+
+
+@pytest.fixture(scope="session")
 def app():
-    return QApplication.instance() or QApplication([])
+    # Keep the QApplication alive across modules, and release top-level
+    # test widgets while the Qt event dispatcher still exists.
+    application=QApplication.instance() or QApplication([])
+    yield application
+    for widget in application.topLevelWidgets():
+        if widget.parentWidget() is None:
+            if widget.close():
+                widget.deleteLater()
+    drain_deletions(application)
 
 
 @pytest.fixture
@@ -25,8 +39,13 @@ def window(app,monkeypatch,tmp_path):
     w.load.click()
     app.processEvents()
     assert w.data is not None, w.message.text()
-    yield w
-    w.close()
+    try:
+        yield w
+    finally:
+        # Explicit ownership cleanup instead of relying on interpreter shutdown.
+        assert w.close(), "Window refused close: unfinished worker"
+        w.deleteLater()
+        drain_deletions(app)
 
 
 def test_loaded_actual_demo(window):
