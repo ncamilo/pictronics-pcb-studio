@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from math import fsum, isclose, isfinite
 
+from shapely import prepare
 from shapely.geometry import LineString, Point, MultiPolygon
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
@@ -83,7 +84,8 @@ class _Residual:
     a conservative query envelope for the entire plan. Non-MultiPolygon
     targets use the original global overlay path.
     """
-    def __init__(self, target, *, indexed=True):
+    def __init__(self, target, *, indexed=True, skip_disjoint=True):
+        self.skip_disjoint = skip_disjoint
         self.parts = list(target.geoms) if indexed and isinstance(target, MultiPolygon) else [target]
         self.tree = STRtree(self.parts) if len(self.parts)>1 else None
 
@@ -93,8 +95,21 @@ class _Residual:
 
     def measure(self, swept):
         indices = sorted(map(int,self.tree.query(swept))) if self.tree is not None else [0]
-        gains = [(i,self.parts[i].intersection(swept).area)
-                 for i in indices if not self.parts[i].is_empty]
+        gains = []
+        if self.skip_disjoint and indices:
+            prepare(swept)
+        for i in indices:
+            part = self.parts[i]
+            if part.is_empty:
+                continue
+            # The static index uses original target bounds; a sweep may
+            # overlap those bounds but miss the remaining target entirely.
+            # Exact GEOS disjointness permits skipping BOTH overlay calls.
+            # Touching or intersecting shapes retain the original calculation,
+            # including zero-area contacts and the partition check.
+            if self.skip_disjoint and swept.disjoint(part):
+                continue
+            gains.append((i,part.intersection(swept).area))
         return fsum(gain for _,gain in gains), gains
 
     def subtract(self, swept, gains):
