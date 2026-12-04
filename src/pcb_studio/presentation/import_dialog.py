@@ -1,6 +1,7 @@
 """ZIP-first import workspace with editable layer review and manual fallback."""
 from pathlib import Path
-from PySide6.QtCore import Qt,QThread,Slot
+from PySide6.QtCore import Qt,QThread,Slot,QUrl
+from PySide6.QtGui import QIcon,QDesktopServices
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QFormLayout,QLineEdit,
     QPushButton,QHBoxLayout,QFileDialog,QLabel,QDialogButtonBox,QListWidget,
     QWidget,QTableWidget,QTableWidgetItem,QComboBox,QHeaderView,QScrollArea,QProgressBar)
@@ -10,7 +11,7 @@ from pcb_studio.infrastructure.cam.archive_inspector import (
 )
 
 from pcb_studio.presentation.task_worker import TaskWorker
-from pcb_studio.presentation.cad_identity import cad_identity_pixmap
+from pcb_studio.presentation.cad_identity import cad_identity_pixmap,LOGO_SIZE
 
 
 class ImportDialog(QDialog):
@@ -94,11 +95,16 @@ class ImportDialog(QDialog):
         self.generator.setTextFormat(Qt.TextFormat.PlainText)
         self.generator.setWordWrap(True)
         cad_row=QHBoxLayout()
-        self.generator_badge=QLabel()
-        self.generator_badge.setFixedSize(80,50)
-        self.generator_badge.setPixmap(cad_identity_pixmap("Unknown"))
-        self.generator_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.generator_badge.setAccessibleName("CAD source identification")
+        self.generator_badge=QPushButton()
+        self.generator_badge.setFlat(True)
+        self.generator_badge.setFixedSize(LOGO_SIZE)
+        self.generator_badge.setIconSize(LOGO_SIZE)
+        self.generator_badge.setAccessibleName("CAD source website")
+        self.generator_badge.setAutoDefault(False)
+        self.generator_badge.setDefault(False)
+        self.generator_badge.clicked.connect(self._open_cad_website)
+        self._cad_name="Unknown"
+        self.generator_badge.hide()
         cad_row.addWidget(self.generator_badge)
         cad_row.addWidget(self.generator,1)
         layout.addLayout(cad_row)
@@ -225,8 +231,7 @@ class ImportDialog(QDialog):
         self.table.setRowCount(0)
         self.auto_detect.setEnabled(False)
         self.generator.setText("CAD generator: Unknown")
-        self.generator_badge.setPixmap(cad_identity_pixmap("Unknown"))
-        self.generator_badge.setToolTip("Unknown CAD generator")
+        self._set_cad_logo("Unknown")
 
     def _populate(self):
         self.combos=[]
@@ -248,10 +253,26 @@ class ImportDialog(QDialog):
             combo.currentIndexChanged.connect(self._refresh)
         detected,version=summarize_generator(self.rows)
         self.generator.setText("CAD generator: "+detected+("  |  Version "+version if version else ""))
-        self.generator_badge.setPixmap(cad_identity_pixmap(detected))
-        self.generator_badge.setToolTip(detected+" — Studio identification artwork")
+        self._set_cad_logo(detected)
         self.auto_detect.setEnabled(bool(self.rows))
         self._refresh()
+
+    def _set_cad_logo(self,name):
+        self._cad_name=name
+        logo=cad_identity_pixmap(name)
+        self.generator_badge.setIcon(QIcon(logo) if not logo.isNull() else QIcon())
+        self.generator_badge.setVisible(not logo.isNull())
+        self.generator_badge.setToolTip("Visit "+name+" project website")
+
+    def _open_cad_website(self):
+        # Fixed official destinations, never URLs supplied by Gerber metadata.
+        urls={"KiCad":"https://www.kicad.org/","EasyEDA":"https://easyeda.com/",
+              "Altium Designer":"https://www.altium.com/","EAGLE":"https://www.autodesk.com/",
+              "Proteus":"https://www.labcenter.com/","OrCAD":"https://www.cadence.com/",
+              "Cadence":"https://www.cadence.com/"}
+        url=urls.get(self._cad_name)
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
 
     def _refresh(self,*args):
         if not hasattr(self,"import_button"):
