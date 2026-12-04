@@ -1,31 +1,72 @@
-"""ZIP role detection or explicit file roles, without coordinate transforms."""
+"""ZIP-first import workspace with editable layer review and manual fallback."""
 from pathlib import Path
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QFormLayout,QLineEdit,
-    QPushButton,QHBoxLayout,QFileDialog,QLabel,QDialogButtonBox,QListWidget)
+    QPushButton,QHBoxLayout,QFileDialog,QLabel,QDialogButtonBox,QListWidget,
+    QWidget,QTableWidget,QTableWidgetItem,QComboBox,QHeaderView)
+
+from pcb_studio.infrastructure.cam.archive_inspector import (
+    inspect_archive,reviewed_sources,ROLES,ACTIVE,
+)
 
 
 class ImportDialog(QDialog):
     def __init__(self,parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Import PCB files")
-        self.resize(650,410)
+        self.setWindowTitle("Import PCB Project")
+        self.resize(820,500)
+        self.setAcceptDrops(True)
+        self.rows=()
+        self.combos=[]
+        self.reviewed=None
+        self.scan_error=""
         layout=QVBoxLayout(self)
-        layout.addWidget(QLabel("Select a ZIP archive or assign Gerber and Excellon files manually."))
+        heading=QLabel("Import PCB Project")
+        font=heading.font()
+        font.setBold(True)
+        font.setPointSize(font.pointSize()+4)
+        heading.setFont(font)
+        layout.addWidget(heading)
         form=QFormLayout()
         self.name=QLineEdit("Imported PCB")
         form.addRow("Project name",self.name)
         self.archive=QLineEdit()
+        self.archive.setReadOnly(True)
+        self.archive.setPlaceholderText("Choose or drop a Gerber ZIP")
         browse_zip=QPushButton("Browse ZIP")
         browse_zip.clicked.connect(self._choose_archive)
         zip_row=QHBoxLayout()
         zip_row.addWidget(self.archive)
         zip_row.addWidget(browse_zip)
         form.addRow("PCB archive",zip_row)
-        self.top=self._file_row(form,"Top copper")
-        self.bottom=self._file_row(form,"Bottom copper")
-        self.outline=self._file_row(form,"Board outline")
+        layout.addLayout(form)
+        self.table=QTableWidget(0,3)
+        self.table.setHorizontalHeaderLabels(["File","Layer / function","Recognition"])
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.verticalHeader().hide()
+        self.table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(1,QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2,QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table,1)
+        row=QHBoxLayout()
+        self.auto_detect=QPushButton("Auto Detect")
+        self.auto_detect.clicked.connect(self._populate)
+        self.auto_detect.setEnabled(False)
+        row.addWidget(self.auto_detect)
+        row.addStretch()
+        self.advanced=QPushButton("Advanced import - Individual files")
+        self.advanced.setCheckable(True)
+        row.addWidget(self.advanced)
+        layout.addLayout(row)
+        self.manual=QWidget()
+        manual_form=QFormLayout(self.manual)
+        self.top=self._file_row(manual_form,"Top copper")
+        self.bottom=self._file_row(manual_form,"Bottom copper")
+        self.outline=self._file_row(manual_form,"Board outline")
         self.drills=QListWidget()
-        form.addRow("Drill files",self.drills)
+        self.drills.setMaximumHeight(75)
+        manual_form.addRow("Drill files",self.drills)
         row=QHBoxLayout()
         add=QPushButton("Add drill files")
         clear=QPushButton("Clear drills")
@@ -33,22 +74,127 @@ class ImportDialog(QDialog):
         clear.clicked.connect(self.drills.clear)
         row.addWidget(add)
         row.addWidget(clear)
-        form.addRow(row)
-        layout.addLayout(form)
+        manual_form.addRow(row)
+        layout.addWidget(self.manual)
+        self.manual.hide()
+        self.advanced.toggled.connect(self._toggle_manual)
+        self.generator=QLabel("CAD generator: Unknown")
+        self.generator.setTextFormat(Qt.TextFormat.PlainText)
+        self.generator.setWordWrap(True)
+        layout.addWidget(self.generator)
+        self.status=QLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
+        self.import_button=buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.import_button.setText("Import Project")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self.name.textChanged.connect(self._refresh)
+        for edit in (self.top,self.bottom,self.outline):
+            edit.textChanged.connect(self._refresh)
+        self.drills.model().rowsInserted.connect(self._refresh)
+        self.drills.model().rowsRemoved.connect(self._refresh)
+        self._refresh()
+
+    def _toggle_manual(self,visible):
+        self.manual.setVisible(visible)
+        self.advanced.setText("Hide advanced import" if visible else "Advanced import - Individual files")
+        if visible:
+            self.resize(self.width(),max(self.height(),650))
 
     def _choose_archive(self):
         path,_=QFileDialog.getOpenFileName(self,"PCB archive","","ZIP archives (*.zip)")
         if path:
-            self.archive.setText(path)
-            if self.name.text().strip()=="Imported PCB":
-                self.name.setText(Path(path).stem)
-            for edit in (self.top,self.bottom,self.outline):
-                edit.clear()
-            self.drills.clear()
+            self.load_archive(path)
+
+    def load_archive(self,path):
+        self._clear_archive()
+        self.archive.setText(str(path))
+        for edit in (self.top,self.bottom,self.outline):
+            edit.clear()
+        self.drills.clear()
+        self.advanced.setChecked(False)
+        self.name.setText(Path(path).stem)
+        try:
+            self.rows=inspect_archive(path)
+        except (OSError,ValueError,RuntimeError) as exc:
+            self.scan_error=str(exc)
+        except Exception as exc:
+            self.scan_error=str(exc) or type(exc).__name__
+        self._populate()
+
+    def _clear_archive(self):
+        self.archive.clear()
+        self.rows=()
+        self.combos=[]
+        self.reviewed=None
+        self.scan_error=""
+        self.table.setRowCount(0)
+        self.auto_detect.setEnabled(False)
+        self.generator.setText("CAD generator: Unknown")
+
+    def _populate(self):
+        self.combos=[]
+        self.table.setRowCount(0)
+        self.table.setRowCount(len(self.rows))
+        for i,row in enumerate(self.rows):
+            item=QTableWidgetItem(row.name)
+            item.setToolTip(row.name)
+            self.table.setItem(i,0,item)
+            combo=QComboBox()
+            for role,label in ROLES:
+                combo.addItem(label,role)
+                if row.data is None and role in ACTIVE:
+                    combo.model().item(combo.count()-1).setEnabled(False)
+            combo.setCurrentIndex(combo.findData(row.role))
+            self.table.setCellWidget(i,1,combo)
+            self.combos.append(combo)
+            self.table.setItem(i,2,QTableWidgetItem(row.detail))
+            combo.currentIndexChanged.connect(self._refresh)
+        generators={r.generator for r in self.rows if r.generator}
+        self.generator.setText("CAD generator: "+(
+            next(iter(generators)) if len(generators)==1 else
+            "Mixed / conflicting CAD metadata" if generators else "Unknown"))
+        self.auto_detect.setEnabled(bool(self.rows))
+        self._refresh()
+
+    def _refresh(self,*args):
+        if not hasattr(self,"import_button"):
+            return
+        self.reviewed=None
+        issue=""
+        if self.archive.text():
+            if self.scan_error:
+                issue=self.scan_error
+            elif not self.rows:
+                issue="No files found in archive"
+            else:
+                roles=[c.currentData() for c in self.combos]
+                for i,(row,role) in enumerate(zip(self.rows,roles)):
+                    self.table.item(i,2).setText(row.detail if role==row.role else
+                        "Manual assignment; original: "+row.detail)
+                if "unknown" in roles:
+                    issue=f"{roles.count('unknown')} file(s) need classification"
+                elif any(roles.count(r)>1 for r in ("top","bottom","outline")):
+                    issue="Duplicate main layer assignment"
+                elif not any(r in ("top","bottom") for r in roles):
+                    issue="Select at least one copper layer"
+                elif any(r in ACTIVE and row.data is None for row,r in zip(self.rows,roles)):
+                    issue="Non-CAD attachment cannot be imported"
+                else:
+                    labels=[row.label.lower() for row,r in zip(self.rows,roles) if r in ACTIVE]
+                    if len(labels)!=len(set(labels)):
+                        issue="Duplicate selected filename"
+                    elif len(labels)>128:
+                        issue="Too many selected source files"
+            self.status.setText(issue or f"{len(self.rows)} files reviewed. Auxiliary layers are excluded from CAM.")
+        else:
+            issue="" if self.top.text().strip() or self.bottom.text().strip() else "Choose a ZIP or individual copper file"
+            self.status.setText(issue or "Manual file assignment")
+        self.import_button.setEnabled(not issue and bool(self.name.text().strip()))
 
     def _file_row(self,form,label):
         edit=QLineEdit()
@@ -56,7 +202,7 @@ class ImportDialog(QDialog):
         def choose():
             path,_=QFileDialog.getOpenFileName(self,label,"","Gerber (*.gbr *.ger *.gtl *.gbl *.gko);;All files (*)")
             if path:
-                self.archive.clear()
+                self._clear_archive()
                 edit.setText(path)
         browse.clicked.connect(choose)
         row=QHBoxLayout()
@@ -68,15 +214,46 @@ class ImportDialog(QDialog):
     def _add_drills(self):
         paths,_=QFileDialog.getOpenFileNames(self,"Excellon drill files","","Drill files (*.drl *.xln *.exc);;All files (*)")
         if paths:
-            self.archive.clear()
+            self._clear_archive()
         existing={self.drills.item(i).text() for i in range(self.drills.count())}
         for path in paths:
             if path not in existing:
                 self.drills.addItem(path)
                 existing.add(path)
 
+    def dragEnterEvent(self,event):
+        urls=event.mimeData().urls()
+        if len(urls)==1 and urls[0].isLocalFile() and Path(urls[0].toLocalFile()).suffix.lower()==".zip":
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self,event):
+        urls=event.mimeData().urls()
+        if len(urls)==1 and urls[0].isLocalFile() and Path(urls[0].toLocalFile()).suffix.lower()==".zip":
+            self.load_archive(urls[0].toLocalFile())
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def accept(self):
+        if not self.import_button.isEnabled():
+            return
+        if self.archive.text():
+            try:
+                self.reviewed=reviewed_sources(self.rows,[c.currentData() for c in self.combos])
+            except (ValueError,TypeError) as exc:
+                self.status.setText(str(exc))
+                return
+        super().accept()
+
     def selection(self):
+        archive=self.archive.text().strip()
+        # selection() is also used by callers that do not enter the modal loop.
+        snapshot=self.reviewed
+        if archive and snapshot is None:
+            snapshot=reviewed_sources(self.rows,[c.currentData() for c in self.combos])
         return dict(name=self.name.text().strip(),top=self.top.text().strip(),
                     bottom=self.bottom.text().strip(),outline=self.outline.text().strip(),
                     drills=tuple(self.drills.item(i).text() for i in range(self.drills.count())),
-                    repair_outline=False,archive=self.archive.text().strip())
+                    repair_outline=False,archive=archive,reviewed=snapshot)
