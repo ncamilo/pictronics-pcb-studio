@@ -1,13 +1,15 @@
 """ZIP-first import workspace with editable layer review and manual fallback."""
 from pathlib import Path
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt,QThread,Slot
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QFormLayout,QLineEdit,
     QPushButton,QHBoxLayout,QFileDialog,QLabel,QDialogButtonBox,QListWidget,
-    QWidget,QTableWidget,QTableWidgetItem,QComboBox,QHeaderView)
+    QWidget,QTableWidget,QTableWidgetItem,QComboBox,QHeaderView,QScrollArea,QProgressBar)
 
 from pcb_studio.infrastructure.cam.archive_inspector import (
-    inspect_archive,reviewed_sources,ROLES,ACTIVE,
+    inspect_archive,reviewed_sources,summarize_generator,ROLES,ACTIVE,
 )
+
+from pcb_studio.presentation.task_worker import TaskWorker
 
 
 class ImportDialog(QDialog):
@@ -20,6 +22,9 @@ class ImportDialog(QDialog):
         self.combos=[]
         self.reviewed=None
         self.scan_error=""
+        self._scan_worker=None
+        self._close_after_scan=False
+        self._cancel_scan=False
         layout=QVBoxLayout(self)
         heading=QLabel("Import PCB Project")
         font=heading.font()
@@ -33,7 +38,7 @@ class ImportDialog(QDialog):
         self.archive=QLineEdit()
         self.archive.setReadOnly(True)
         self.archive.setPlaceholderText("Choose or drop a Gerber ZIP")
-        browse_zip=QPushButton("Browse ZIP")
+        browse_zip=self.browse_zip=QPushButton("Browse ZIP")
         browse_zip.clicked.connect(self._choose_archive)
         zip_row=QHBoxLayout()
         zip_row.addWidget(self.archive)
@@ -75,8 +80,14 @@ class ImportDialog(QDialog):
         row.addWidget(add)
         row.addWidget(clear)
         manual_form.addRow(row)
-        layout.addWidget(self.manual)
+        self.manual_scroll=QScrollArea()
+        self.manual_scroll.setWidgetResizable(True)
+        self.manual_scroll.setWidget(self.manual)
+        self.manual_scroll.setMaximumHeight(170)
+        self.manual_scroll.setMinimumHeight(110)
+        layout.addWidget(self.manual_scroll)
         self.manual.hide()
+        self.manual_scroll.hide()
         self.advanced.toggled.connect(self._toggle_manual)
         self.generator=QLabel("CAD generator: Unknown")
         self.generator.setTextFormat(Qt.TextFormat.PlainText)
@@ -93,6 +104,16 @@ class ImportDialog(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        scan_row=QHBoxLayout()
+        self.scan_progress=QProgressBar()
+        self.scan_progress.setRange(0,0)
+        self.stop_scan=QPushButton("Cancel scan")
+        self.stop_scan.clicked.connect(self.cancel_inspection)
+        scan_row.addWidget(self.scan_progress,1)
+        scan_row.addWidget(self.stop_scan)
+        layout.addLayout(scan_row)
+        self.scan_progress.hide()
+        self.stop_scan.hide()
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
         self.import_button=buttons.button(QDialogButtonBox.StandardButton.Ok)
         self.import_button.setText("Import Project")
@@ -108,16 +129,24 @@ class ImportDialog(QDialog):
 
     def _toggle_manual(self,visible):
         self.manual.setVisible(visible)
+        self.manual_scroll.setVisible(visible)
         self.advanced.setText("Hide advanced import" if visible else "Advanced import - Individual files")
         if visible:
-            self.resize(self.width(),max(self.height(),650))
+            available=self.screen().availableGeometry().height() if self.screen() else 650
+            self.resize(self.width(),min(max(self.height(),570),max(400,available-64)))
 
     def _choose_archive(self):
         path,_=QFileDialog.getOpenFileName(self,"PCB archive","","ZIP archives (*.zip)")
         if path:
             self.load_archive(path)
 
+    @property
+    def scanning(self):
+        return self._scan_worker is not None
+
     def load_archive(self,path):
+        if self.scanning:
+            return False
         self._clear_archive()
         self.archive.setText(str(path))
         for edit in (self.top,self.bottom,self.outline):
@@ -125,13 +154,65 @@ class ImportDialog(QDialog):
         self.drills.clear()
         self.advanced.setChecked(False)
         self.name.setText(Path(path).stem)
-        try:
-            self.rows=inspect_archive(path)
-        except (OSError,ValueError,RuntimeError) as exc:
-            self.scan_error=str(exc)
-        except Exception as exc:
-            self.scan_error=str(exc) or type(exc).__name__
-        self._populate()
+        self._cancel_scan=False
+        self._close_after_scan=False
+        def inspect(report):
+            return inspect_archive(path,progress=report,
+                cancelled=QThread.currentThread().isInterruptionRequested)
+        worker=TaskWorker(inspect,self)
+        self._scan_worker=worker
+        worker.progress.connect(self._scan_message,Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(self._scan_finished,Qt.ConnectionType.QueuedConnection)
+        self._refresh()
+        worker.start()
+        return True
+
+    @Slot(str)
+    def _scan_message(self,message):
+        if self.scanning and not self._cancel_scan:
+            self.status.setText(message)
+
+    @Slot()
+    def cancel_inspection(self):
+        if self.scanning:
+            self._cancel_scan=True
+            self._scan_worker.requestInterruption()
+            self.stop_scan.setEnabled(False)
+            self.status.setText("Cancelling archive inspection...")
+
+    @Slot()
+    def _scan_finished(self):
+        worker=self._scan_worker
+        if worker is None:
+            return
+        # QThread.finished may precede thread-local cleanup.
+        worker.wait()
+        self._scan_worker=None
+        cancelled=self._cancel_scan
+        close=self._close_after_scan
+        self._cancel_scan=self._close_after_scan=False
+        self.rows=() if cancelled or worker.error else worker.result
+        self.scan_error="Archive inspection cancelled" if cancelled else (worker.error or "")
+        worker.deleteLater()
+        if close:
+            self._refresh()
+            super().reject()
+        else:
+            self._populate()
+
+    def reject(self):
+        if self.scanning:
+            self._close_after_scan=True
+            self.cancel_inspection()
+            return
+        super().reject()
+
+    def closeEvent(self,event):
+        if self.scanning:
+            self.reject()
+            event.ignore()
+        else:
+            super().closeEvent(event)
 
     def _clear_archive(self):
         self.archive.clear()
@@ -162,10 +243,8 @@ class ImportDialog(QDialog):
             self.combos.append(combo)
             self.table.setItem(i,2,QTableWidgetItem(row.detail))
             combo.currentIndexChanged.connect(self._refresh)
-        generators={r.generator for r in self.rows if r.generator}
-        detected=(next(iter(generators)) if len(generators)==1 else
-                  "Mixed / conflicting CAD metadata" if generators else "Unknown")
-        self.generator.setText("CAD generator: "+detected)
+        detected,version=summarize_generator(self.rows)
+        self.generator.setText("CAD generator: "+detected+("  |  Version "+version if version else ""))
         # Neutral local marks, not official logos; replace only after asset review.
         marks={"EasyEDA":"EDA","KiCad":"Ki","Altium Designer":"AD","EAGLE":"E",
                "Proteus":"P","OrCAD":"OC","Cadence":"C"}
@@ -178,6 +257,19 @@ class ImportDialog(QDialog):
         if not hasattr(self,"import_button"):
             return
         self.reviewed=None
+        scanning=self.scanning
+        self.browse_zip.setEnabled(not scanning)
+        self.advanced.setEnabled(not scanning)
+        self.manual.setEnabled(not scanning)
+        self.table.setEnabled(not scanning)
+        self.auto_detect.setEnabled(not scanning and bool(self.rows))
+        self.scan_progress.setVisible(scanning)
+        self.stop_scan.setVisible(scanning)
+        self.stop_scan.setEnabled(scanning and not self._cancel_scan)
+        if scanning:
+            self.import_button.setEnabled(False)
+            self.status.setText("Inspecting archive..." if not self._cancel_scan else "Cancelling archive inspection...")
+            return
         issue=""
         if self.archive.text():
             if any(e.text().strip() for e in (self.top,self.bottom,self.outline)) or self.drills.count():
@@ -238,14 +330,14 @@ class ImportDialog(QDialog):
 
     def dragEnterEvent(self,event):
         urls=event.mimeData().urls()
-        if len(urls)==1 and urls[0].isLocalFile() and Path(urls[0].toLocalFile()).suffix.lower()==".zip":
+        if not self.scanning and len(urls)==1 and urls[0].isLocalFile() and Path(urls[0].toLocalFile()).suffix.lower()==".zip":
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dropEvent(self,event):
         urls=event.mimeData().urls()
-        if len(urls)==1 and urls[0].isLocalFile() and Path(urls[0].toLocalFile()).suffix.lower()==".zip":
+        if not self.scanning and len(urls)==1 and urls[0].isLocalFile() and Path(urls[0].toLocalFile()).suffix.lower()==".zip":
             self.load_archive(urls[0].toLocalFile())
             event.acceptProposedAction()
         else:
