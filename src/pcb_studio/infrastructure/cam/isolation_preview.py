@@ -3,9 +3,9 @@
 Inspired by FlatCAM Evo IsolationGen.py at c948622f6b906f9910990d7bafbfb3012be21350.
 Independent implementation using Shapely; no upstream source copied.
 """
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
-from math import isfinite, radians, tan
+from math import cos, isfinite, pi, radians, tan
 
 from shapely import get_coordinates, get_num_coordinates, prepare
 from shapely.geometry import LineString, Point, Polygon, MultiPolygon
@@ -96,6 +96,14 @@ def _directed_fragment(fragment, source):
     return xy
 
 
+def _pass_offset(diameter_mm, clearance_mm, overlap, index):
+    return diameter_mm / 2 + clearance_mm + index * diameter_mm * (1 - overlap)
+
+
+def _center_distance(diameter_mm, clearance_mm):
+    return -(diameter_mm / 2 / cos(pi / 256) + clearance_mm)
+
+
 class _PlanBuffers:
     """Bounded, job-local memo of exact GEOS buffers; no rounded keys.
 
@@ -107,8 +115,14 @@ class _PlanBuffers:
         self.max_entries = max_entries
         self.max_coordinates = max_coordinates
         self.entries = OrderedDict()
+        self.retain_keys = None
         self.coordinates = 0
         self.hits = self.misses = 0
+
+    def restrict_to_repeated(self, requests):
+        if self.entries:
+            raise ValueError("Buffer policy must be set before planning")
+        self.retain_keys = {key for key, count in Counter(requests).items() if count > 1}
 
     def buffer(self, role, distance):
         if role not in ("copper", "board"):
@@ -121,8 +135,10 @@ class _PlanBuffers:
         self.misses += 1
         source = self.copper if role == "copper" else self.board
         geometry = source.buffer(distance, quad_segs=64)
+        if self.max_entries <= 0 or (self.retain_keys is not None and key not in self.retain_keys):
+            return geometry
         count = int(get_num_coordinates(geometry))
-        if self.max_entries <= 0 or count > self.max_coordinates:
+        if count > self.max_coordinates:
             return geometry
         while self.entries and (len(self.entries) >= self.max_entries
                                 or self.coordinates + count > self.max_coordinates):
@@ -161,7 +177,6 @@ def generate_isolation_preview(copper, board, diameter_mm, *, passes=1,
     radius = diameter_mm / 2
     # Buffer polygons are approximations. Inflate the swept radius so its
     # 64-segment-per-quadrant circular chords contain the ideal disk.
-    from math import cos, pi
     swept_radius = radius / cos(pi / 256)
     # A union is disjoint from copper and covered by the board iff every
     # constituent sweep is. Prepared predicates avoid constructing a huge
@@ -170,13 +185,13 @@ def generate_isolation_preview(copper, board, diameter_mm, *, passes=1,
     prepare(board)
     center_area = None
     if clip_boundary:
-        distance = -(swept_radius + clearance_mm)
+        distance = _center_distance(diameter_mm, clearance_mm)
         center_area = (_buffers.buffer("board", distance) if _buffers is not None
                        else board.buffer(distance, quad_segs=64))
         prepare(center_area)
     results = []
     for i in range(passes):
-        offset = radius + clearance_mm + i * diameter_mm * (1 - overlap)
+        offset = _pass_offset(diameter_mm, clearance_mm, overlap, i)
         envelope = (_buffers.buffer("copper", offset) if _buffers is not None
                     else copper.buffer(offset, quad_segs=64))
         polygons = _polygonal(envelope)
