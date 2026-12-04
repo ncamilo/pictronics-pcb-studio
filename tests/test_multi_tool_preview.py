@@ -331,3 +331,46 @@ def test_indexed_probes_preserve_complete_isolation_plan(monkeypatch,mode):
     reached=[i for stage in fast.stages for ring in stage.rings for i in ring.newly_covered_probes]
     assert len(reached)==len(set(reached))
     assert set(reached).union(fast.uncovered_probe_indices)==set(range(len(probes)))
+
+
+@pytest.mark.parametrize("mode",["legacy","fixed","adaptive"])
+def test_optional_phase_profile_preserves_exact_plan(mode):
+    from pcb_studio.infrastructure.cam import multi_tool_preview as module
+    # Include clipped paths in fixed/adaptive mode and rejected later pass
+    # in legacy mode, plus residual overlap and critical points.
+    copper=box(.50,3,4,7).union(box(10,3,13,6))
+    tools=(ToolSpec(.15,5,.1,mode),)
+    settings=dict(target_width_mm=.15,critical_points=((.4,5),))
+    original=module.plan_multi_tool_preview(copper,BOARD,tools,**settings)
+    profile={}
+    actual=module.plan_multi_tool_preview(copper,BOARD,tools,profile=profile,**settings)
+    assert original==actual
+    assert profile["target.buffer"]["calls"]==2
+    assert profile["contours.total"]["calls"]==1
+    assert profile["validation.swept_buffer"]["calls"]>0
+    assert profile["coverage.swept_buffer"]["calls"]==actual.stages[0].candidate_rings
+    assert profile["residual.measure"]["calls"]==actual.stages[0].candidate_rings
+    assert profile["residual.subtract"]["calls"]==len(actual.stages[0].rings)
+    assert all(row["seconds"]>=0 and row["calls"]>0 for row in profile.values())
+    assert sum(row["seconds"] for name,row in profile.items()
+               if name.startswith("validation."))<=profile["contours.total"]["seconds"]
+    if mode=="legacy":
+        assert actual.stages[0].rejection
+    else:
+        assert not actual.stages[0].rejection
+        assert profile["validation.clip_intersection"]["calls"]>0
+
+
+def test_offline_profiler_reports_nonoverlapping_phase_totals():
+    from pathlib import Path
+    from runpy import run_path
+    script=Path(__file__).resolve().parents[1]/"research"/"profile_isolation.py"
+    profile_plan=run_path(str(script))["profile_plan"]
+    report=profile_plan(box(5,5,10,10),BOARD,ToolSpec(.15,1,.2,"fixed"),
+                        target_width_mm=.15)
+    assert report["exact_plan_equal"] and not report["manufacturing_ready"]
+    assert report["tools"][0]["paths"]==1
+    assert "contours.total" in report["phases"]
+    assert "validation.swept_buffer" in report["contour_breakdown"]
+    assert not set(report["phases"]).intersection(report["contour_breakdown"])
+    assert report["unaccounted_seconds"]>=0
