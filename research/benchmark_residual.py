@@ -60,6 +60,41 @@ def compare_disjoint():
           f"speedup={a/b:.2f}x; residual delta={delta:.9g} mm2")
 
 
+def compare_buffers():
+    """Measure exact buffer reuse, separately from residual optimization."""
+    from statistics import median
+    board=box(0,0,40,28)
+    copper=unary_union([box(2+3*x,2+3*y,3+3*x,3+3*y)
+                        for x in range(12) for y in range(8)])
+    cls=planner._PlanBuffers
+    for stages in (1,2):
+        tools=[planner.ToolSpec(.15,5,.2,"fixed")]*stages
+        timings={False:[],True:[]}
+        results={}
+        stats={}
+        for trial in range(3):
+            for enabled in ((False,True) if trial%2==0 else (True,False)):
+                instances=[]
+                def factory(copper,board):
+                    memo=cls(copper,board,max_entries=8 if enabled else 0)
+                    instances.append(memo)
+                    return memo
+                with patch.object(planner,"_PlanBuffers",factory):
+                    start=perf_counter()
+                    results[enabled]=planner.plan_multi_tool_preview(
+                        copper,board,tools,target_width_mm=.15)
+                    timings[enabled].append(perf_counter()-start)
+                stats[enabled]=(instances[0].hits,instances[0].misses,
+                                instances[0].coordinates)
+            assert results[True]==results[False]
+        a,b=median(timings[False]),median(timings[True])
+        hits,misses,coords=stats[True]
+        print(f"Exact buffers (full planner, {stages} tool stages): reference={a:.3f}s; "
+              f"optimized={b:.3f}s; speedup={a/b:.2f}x; "
+              f"hits={hits}; misses={misses}; retained coordinates={coords}; exact plan equal")
+
+
 if __name__=="__main__":
     main()
     compare_disjoint()
+    compare_buffers()
