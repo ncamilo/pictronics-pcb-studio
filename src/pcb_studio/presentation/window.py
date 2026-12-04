@@ -406,6 +406,9 @@ class StudioWindow(QWidget):
         worker=self._worker
         if worker is None:
             return
+        # finished can be emitted before native thread-local cleanup ends.
+        # Join before publishing results or allowing another task/window close.
+        worker.wait()
         error=worker.error
         view_started=monotonic()
         try:
