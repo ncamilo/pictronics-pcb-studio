@@ -374,3 +374,40 @@ def test_offline_profiler_reports_nonoverlapping_phase_totals():
     assert "validation.swept_buffer" in report["contour_breakdown"]
     assert not set(report["phases"]).intersection(report["contour_breakdown"])
     assert report["unaccounted_seconds"]>=0
+
+
+@pytest.mark.parametrize("mode",["legacy","fixed","adaptive"])
+def test_difference_only_research_requires_exact_geometry_and_selection(mode):
+    from pathlib import Path
+    from runpy import run_path
+    from pcb_studio.infrastructure.cam import multi_tool_preview as module
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_residual_difference.py"
+    research=run_path(str(script))
+    original=module._Residual
+    copper=box(.50,3,4,7).union(box(10,3,13,6))
+    report=research["benchmark"](copper,BOARD,(ToolSpec(.15,5,.1,mode),),
+        target_width_mm=.15,trials=1,critical_points=((.4,5),))
+    assert report["exact_geometry_and_selection_equal"]
+    assert report["experimental_only"] and not report["manufacturing_ready"]
+    assert report["maximum_gain_error_mm2"]<=1e-7
+    assert report["counters"]["differences"]>0
+    assert module._Residual is original
+
+
+def test_difference_only_research_handles_threshold_and_touching():
+    from pathlib import Path
+    from runpy import run_path
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_residual_difference.py"
+    cls=run_path(str(script))["DifferenceResidual"]
+    residual=cls(box(0,0,2,2),min_gain_mm2=1.)
+    sweep=box(1.5,0,3,2)
+    gain,pending=residual.measure(sweep)
+    assert gain==1. and residual.stats["near_threshold_fallbacks"]==1
+    assert residual.area==4. # measurement is not committed yet
+    residual.subtract(sweep,pending)
+    assert residual.area==3.
+    sweep=box(1.5,0,2,2)
+    gain,pending=residual.measure(sweep)
+    assert gain==0. and residual.stats["reference_fallbacks"]>=1
+    residual.subtract(sweep,pending)
+    assert residual.area==3.
