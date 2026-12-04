@@ -187,3 +187,51 @@ def test_projected_mixed_groups_compete_without_reversing_paths():
     for method in ("greedy","flatcam"):
         reference=module.plan_forward_order(paths,groups,method=method,**settings)
         assert result.candidate_rapid_mm<=reference.candidate_rapid_mm
+
+
+def test_adaptive_closed_matches_projected_and_reuses_candidates(monkeypatch):
+    from collections import Counter
+    counts=Counter()
+    original=module._flatcam_closed
+    def tracked(entries,indices,start):
+        counts[(indices,start)]+=1
+        return original(entries,indices,start)
+    monkeypatch.setattr(module,"_flatcam_closed",tracked)
+    paths=(ring(90),ring(1),ring(50),ring(90,5),ring(2,5),ring(52,5))
+    groups=(0,0,0,1,1,1)
+    projected=module.plan_forward_order(paths,groups,method="projected")
+    counts.clear()
+    def forbidden(*args,**kwargs):
+        pytest.fail("Adaptive should not refine entirely closed groups")
+    monkeypatch.setattr(module,"_relocate",forbidden)
+    adaptive=module.plan_forward_order(paths,groups,method="adaptive")
+    assert adaptive==projected
+    assert counts and max(counts.values())==1
+
+
+def test_adaptive_mixed_route_refines_once_and_retains_projected(monkeypatch):
+    from random import Random
+    rng=Random(20261204)
+    paths=[]
+    groups=[]
+    for p in range(3):
+        for i in range(20):
+            x,y=rng.uniform(0,50),rng.uniform(0,50)
+            paths.append(((x,y),(x+2,y-1)) if p==1 and i<3 else ring(x,y))
+            groups.append(p)
+    calls=[]
+    original=module._relocate
+    def tracked(*args,**kwargs):
+        calls.append(kwargs["sweeps"])
+        return original(*args,**kwargs)
+    monkeypatch.setattr(module,"_relocate",tracked)
+    settings=dict(start=(1.,2.),end=(50.,50.))
+    adaptive=module.plan_forward_order(paths,groups,method="adaptive",**settings)
+    projected=module.plan_forward_order(paths,groups,method="projected",**settings)
+    assert calls==[1]
+    assert adaptive.candidate_rapid_mm<=projected.candidate_rapid_mm
+    assert sorted(adaptive.indices)==list(range(len(paths)))
+    assert tuple(groups[i] for i in adaptive.indices)==tuple(groups)
+    assert adaptive.candidate_rapid_mm==module._travel(
+        tuple(p[0] for p in paths),tuple(p[-1] for p in paths),
+        adaptive.indices,settings["start"],settings["end"])
