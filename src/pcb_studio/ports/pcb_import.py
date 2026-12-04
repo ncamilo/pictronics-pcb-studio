@@ -11,7 +11,7 @@ class PCBImportError(ValueError):
 class OpenOutlinePreview(PCBImportError):
     """Repairable open profile; preserve raw paths without authorizing CAM."""
     def __init__(self,paths,gaps_mm):
-        super().__init__("Open EasyEDA outline; approve endpoint correction to plan CAM")
+        super().__init__("Open board outline; approve endpoint correction to plan CAM")
         self.paths=paths
         self.gaps_mm=gaps_mm
 
