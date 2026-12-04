@@ -7,7 +7,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSlider,
     QComboBox, QCheckBox, QTreeWidget, QTreeWidgetItem, QSplitter, QFrame, QStackedWidget, QDialog, QFileDialog, QProgressBar,
-    QScrollArea, QSizePolicy, QLayout,
+    QScrollArea, QSizePolicy, QLayout, QMessageBox,
 )
 from pcb_studio.application.machine_service import MachineService
 from pcb_studio.presentation.toolpath_widget import ToolpathWidget
@@ -21,7 +21,7 @@ from pcb_studio.presentation.work_frame_dialog import WorkFrameDialog
 from pcb_studio.presentation.double_side_dialog import DoubleSideDialog
 from pcb_studio.presentation.double_cam_dialog import DoubleCamDialog, DoubleCamPanel
 from pcb_studio.presentation.task_worker import TaskWorker
-from pcb_studio.presentation.offline_tasks import import_inputs, write_geometry, write_double_geometry
+from pcb_studio.presentation.offline_tasks import import_inputs, write_geometry, write_double_geometry, repair_project_outline
 
 
 def _scroll_row(row,parent):
@@ -111,6 +111,10 @@ class StudioWindow(QWidget):
         self.save_project_button=QPushButton("Save project")
         self.save_project_button.clicked.connect(self.save_project_dialog)
         bar.addWidget(self.save_project_button)
+        self.repair_outline_button=QPushButton("Repair board outline")
+        self.repair_outline_button.clicked.connect(self.open_outline_repair)
+        self.repair_outline_button.hide()
+        bar.addWidget(self.repair_outline_button)
         self.plan_cam=QPushButton("Plan CAM preview")
         self.plan_cam.clicked.connect(self.open_cam)
         bar.addWidget(self.plan_cam)
@@ -685,6 +689,45 @@ class StudioWindow(QWidget):
         self.project_sources=sources
         self.refresh()
 
+    def can_repair_outline(self):
+        return (not self.busy and self.project is not None and self.project.outline is None
+                and bool(self.project.open_outline_paths) and bool(self.project.outline_gaps_mm)
+                and any(s["role"]=="outline" for s in self.project_sources))
+
+    def open_outline_repair(self):
+        if not self.can_repair_outline():
+            return
+        gaps=self.project.outline_gaps_mm
+        answer=QMessageBox.question(self,"Repair board outline",
+            f"{len(gaps)} unambiguous gaps detected. Largest: {max(gaps):.6f} mm.\n"
+            "Join matching endpoints at their midpoint (maximum gap 0.025 mm). "
+            "Original files and work XY will be preserved. Review the derived contour before fabrication.",
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer==QMessageBox.StandardButton.Yes:
+            self.start_outline_repair()
+
+    def start_outline_repair(self):
+        if not self.can_repair_outline():
+            return False
+        project,sources,frame=self.project,self.project_sources,self.work_frame
+        hidden=frozenset(self.board.hidden_layers)
+        def apply(result):
+            self.apply_import(result)
+            self.set_work_frame(frame)
+            self.board.hidden_layers=set(hidden)
+            self.tree.blockSignals(True)
+            root=self.tree.topLevelItem(0)
+            for i in range(root.childCount()):
+                item=root.child(i)
+                key=item.data(0,Qt.ItemDataRole.UserRole)
+                item.setCheckState(0,Qt.CheckState.Unchecked if key in hidden else Qt.CheckState.Checked)
+            self.tree.blockSignals(False)
+            self.sync_copper_view()
+            self.board.update()
+            self.message.setText("Board outline repaired | Work XY preserved | Review before offline CAM")
+        return self.start_task("Outline repair",lambda report:repair_project_outline(report,project,sources),apply)
+
     def import_files(self, *, name, top="", bottom="", outline="", drills=(), repair_outline=False):
         try:
             result=import_inputs(None,name=name,top=top,bottom=bottom,outline=outline,drills=drills,repair_outline=repair_outline)
@@ -747,7 +790,7 @@ class StudioWindow(QWidget):
             self.message.setText("Import complete | No toolpaths generated | Not manufacturing-ready")
         if project.open_outline_paths:
             gaps=", ".join(f"{g:.6f}" for g in project.outline_gaps_mm)
-            self.diagnostics.setText(f"Open outline gaps (mm): {gaps}. CAM blocked. Reimport and approve endpoint correction to plan offline.")
+            self.diagnostics.setText(f"Open outline gaps (mm): {gaps}. CAM blocked. Use Repair board outline to plan offline.")
             self.message.setText("PCB imported with open outline | CAM blocked | Review diagnostics")
         elif getattr(project.outline,"repair_gaps_mm",()):
             gaps=", ".join(f"{g:.6f}" for g in project.outline.repair_gaps_mm)
@@ -1443,6 +1486,10 @@ class StudioWindow(QWidget):
         for button in (self.load,self.import_button,self.open_project_button,self.cache_manager):
             button.setEnabled(not self.busy)
         self.save_project_button.setEnabled(not self.busy and bool(self.project_sources))
+        repairable=(self.project is not None and bool(self.project.open_outline_paths)
+                    and bool(self.project.outline_gaps_mm))
+        self.repair_outline_button.setVisible(repairable)
+        self.repair_outline_button.setEnabled(self.can_repair_outline())
         can_origin=self.can_set_inspection_origin()
         self.work_setup.setEnabled(can_origin)
         self.plan_cam.setEnabled(not self.busy and self.project is not None and self.project.outline is not None)
