@@ -105,6 +105,9 @@ def _classify(label,data):
         text=data.decode("utf-8-sig",errors="replace")
         headers=set(re.findall(r"TF\.FileFunction,(NonPlated|Plated)(?=,|\*)",text,re.I))
         explicit={"drill_npth" if h.lower()=="nonplated" else "drill_pth" for h in headers}
+        # Also recognize explicit Excellon TYPE comments, independent of CAD.
+        types=re.findall(r"(?im)^\s*;\s*TYPE\s*=\s*(PLATED|NON[_ -]?PLATED|NPTH|PTH)\s*$",text)
+        explicit.update("drill_pth" if t.upper() in ("PLATED","PTH") else "drill_npth" for t in types)
         named=("drill_npth" if re.search(r"(?:^|[-_])NPTH(?:[-_.]|$)",label,re.I) else
                "drill_pth" if re.search(r"(?:^|[-_])PTH(?:[-_.]|$)",label,re.I) else None)
         if len(explicit)>1 or (explicit and named and named not in explicit):
