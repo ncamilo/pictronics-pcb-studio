@@ -78,7 +78,9 @@ def _empty_kicad_npth(path):
 
 
 def _easyeda_metric_drills(path):
-    """Normalize the explicit EasyEDA 3:3 plated, absolute, round-hole and G85 slot dialect.
+    """Normalize explicit metric 3:3 plated absolute drills and G85 slots.
+
+    Detect by grammar, not the generating CAD's name.
 
     Only recognize a fully validated grammar; never suppress other parser
     warnings or infer units, relative coordinates or unknown tools.
@@ -90,8 +92,6 @@ def _easyeda_metric_drills(path):
         lines=[line.strip() for line in Path(path).read_text(encoding="utf-8-sig").splitlines()
                if line.strip()]
     except (OSError, UnicodeError):
-        return None
-    if not any(re.match(r";EasyEDA v[0-9]",line) for line in lines):
         return None
     if lines.count(";FILE_FORMAT=3:3")!=1 or lines.count(";TYPE=PLATED")!=1:
         return None
@@ -381,15 +381,14 @@ class GerbonaraImporter:
             else:
                 raise PCBImportError("Unsupported merged outline")
             if not loops or any(not loop.is_ring for loop in loops):
-                # Only the explicit EasyEDA straight-line dialect is eligible
-                # for this bounded, operator-authorized endpoint correction.
-                raw=Path(path).read_text(encoding="utf-8-sig")
-                if (not loops or not raw.startswith("G04 Layer: BoardOutlineLayer*")
-                        or "G04 EasyEDA v" not in raw
-                        or "%MOMM*%" not in raw or "%FSLAX45Y45*%" not in raw
-                        or any(_name(obj)!="Line" for obj in layer.objects)):
+                # Parsed endpoints are already in mm. Do not depend on CAD
+                # identification, coordinate precision or original units.
+                if not loops or any(_name(obj)!="Line" for obj in layer.objects):
                     raise PCBImportError("All outline loops must be closed and simple")
-                repaired,gaps=_repair_outline_endpoints(loops)
+                try:
+                    repaired,gaps=_repair_outline_endpoints(loops)
+                except PCBImportError as exc:
+                    raise PCBImportError(f"All outline loops must be closed and simple: {exc}") from exc
                 polygons=[Polygon(loop.coords) for loop in repaired]
                 profile=_classify_outlines(polygons,str(path),allow_panel=self.allow_panel)
                 if not isinstance(profile,BoardOutline):
