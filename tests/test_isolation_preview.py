@@ -157,3 +157,28 @@ def test_clipping_preserves_hole_and_panel_boundaries():
     for p in result:
         for path in p.paths:
             assert board.covers(LineString(path).buffer(0.075/math.cos(math.pi/256),quad_segs=64))
+
+
+def test_vectorized_coordinate_validation_preserves_polygon_acceptance():
+    from shapely.geometry import MultiPolygon,Point
+    from shapely import get_coordinates
+    from pcb_studio.infrastructure.cam.isolation_preview import _polygonal
+    from pcb_studio.infrastructure.cam.geometry_comparison import _check
+    shapes=[box(0,0,20,20),MultiPolygon([box(0,0,1,1),box(2,2,3,3)]),
+            Polygon(box(0,0,20,20).exterior.coords,[box(2,2,4,4).exterior.coords]),
+            Polygon(),Point(1,2),LineString([(0,0),(1,1)]),
+            Polygon([(0,0),(2,2),(0,2),(2,0),(0,0)]),
+            Polygon([(0,0,1),(1,0,1),(0,1,1),(0,0,1)])]
+    for shape in shapes:
+        expected=(isinstance(shape,(Polygon,MultiPolygon)) and not shape.is_empty
+                  and shape.is_valid and not shape.has_z
+                  and all(math.isfinite(v) for xy in get_coordinates(shape) for v in xy)
+                  and math.isfinite(shape.area))
+        if expected:
+            assert _polygonal(shape)
+            _check(shape)
+        else:
+            with pytest.raises(ValueError):
+                _polygonal(shape)
+            with pytest.raises(ValueError):
+                _check(shape)
