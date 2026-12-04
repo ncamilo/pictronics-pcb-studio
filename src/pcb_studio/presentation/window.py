@@ -728,9 +728,9 @@ class StudioWindow(QWidget):
             self.message.setText("Board outline repaired | Work XY preserved | Review before offline CAM")
         return self.start_task("Outline repair",lambda report:repair_project_outline(report,project,sources),apply)
 
-    def import_files(self, *, name, top="", bottom="", outline="", drills=(), repair_outline=False):
+    def import_files(self, *, name, top="", bottom="", outline="", drills=(), repair_outline=False, archive=""):
         try:
-            result=import_inputs(None,name=name,top=top,bottom=bottom,outline=outline,drills=drills,repair_outline=repair_outline)
+            result=import_inputs(None,name=name,top=top,bottom=bottom,outline=outline,drills=drills,repair_outline=repair_outline,archive=archive)
         except Exception as exc:
             self.message.setText(f"Import failed: {exc}")
             return False
