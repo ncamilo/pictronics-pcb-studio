@@ -10,6 +10,7 @@ from pcb_studio.infrastructure.cam.archive_inspector import (
 )
 
 from pcb_studio.presentation.task_worker import TaskWorker
+from pcb_studio.presentation.cad_identity import cad_identity_pixmap
 
 
 class ImportDialog(QDialog):
@@ -93,10 +94,11 @@ class ImportDialog(QDialog):
         self.generator.setTextFormat(Qt.TextFormat.PlainText)
         self.generator.setWordWrap(True)
         cad_row=QHBoxLayout()
-        self.generator_badge=QLabel("CAD")
-        self.generator_badge.setFixedSize(56,40)
+        self.generator_badge=QLabel()
+        self.generator_badge.setFixedSize(80,50)
+        self.generator_badge.setPixmap(cad_identity_pixmap("Unknown"))
         self.generator_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.generator_badge.setStyleSheet("QLabel {border: 1px solid palette(mid); border-radius: 6px; font-weight: bold;}")
+        self.generator_badge.setAccessibleName("CAD source identification")
         cad_row.addWidget(self.generator_badge)
         cad_row.addWidget(self.generator,1)
         layout.addLayout(cad_row)
@@ -223,7 +225,8 @@ class ImportDialog(QDialog):
         self.table.setRowCount(0)
         self.auto_detect.setEnabled(False)
         self.generator.setText("CAD generator: Unknown")
-        self.generator_badge.setText("CAD")
+        self.generator_badge.setPixmap(cad_identity_pixmap("Unknown"))
+        self.generator_badge.setToolTip("Unknown CAD generator")
 
     def _populate(self):
         self.combos=[]
@@ -245,11 +248,8 @@ class ImportDialog(QDialog):
             combo.currentIndexChanged.connect(self._refresh)
         detected,version=summarize_generator(self.rows)
         self.generator.setText("CAD generator: "+detected+("  |  Version "+version if version else ""))
-        # Neutral local marks, not official logos; replace only after asset review.
-        marks={"EasyEDA":"EDA","KiCad":"Ki","Altium Designer":"AD","EAGLE":"E",
-               "Proteus":"P","OrCAD":"OC","Cadence":"C"}
-        self.generator_badge.setText(marks.get(detected,"CAD"))
-        self.generator_badge.setToolTip(detected)
+        self.generator_badge.setPixmap(cad_identity_pixmap(detected))
+        self.generator_badge.setToolTip(detected+" — Studio identification artwork")
         self.auto_detect.setEnabled(bool(self.rows))
         self._refresh()
 
