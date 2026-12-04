@@ -437,3 +437,41 @@ def test_double_face_failure_never_returns_partial_job(parallel):
             top_tools=(ToolSpec(.4),),bottom_tools=(ToolSpec(.4),),
             top_target_mm=.4,bottom_target_mm=.4,cutout_diameter_mm=1,
             tabs=TABS,parallel=parallel)
+
+
+@pytest.mark.parametrize("workers",[2,4])
+def test_opt_in_parallel_complete_geometry_job_exact(workers):
+    from pcb_studio.infrastructure.cam.geometry_job import plan_geometry_job
+    copper=CopperLayer("top","top",(CopperPolygon(rect(.5,3,3.5,4)),
+                                    CopperPolygon(rect(20,4,4,4))))
+    project=replace(PROJECT,copper=(copper,))
+    settings=dict(side="top",diameter=.15,target=.15,passes=5,overlap=.1,
+                  cutter=1.,stock_margin=5.,tab_anchors=tuple(t.anchor for t in TABS),
+                  isolation_mode="fixed")
+    baseline=plan_geometry_job(project,**settings)
+    candidate=plan_geometry_job(project,**settings,residual_workers=workers)
+    assert baseline==candidate
+    data,job=candidate
+    assert job.isolation.stages[0].rejection is None
+    assert any(r.clipped_contours for r in job.isolation.stages[0].pass_reports)
+    assert {"isolation","drill","mill_slot","cutout_internal","cutout_external"}=={
+        s.operation for s in job.stages}
+    assert "residual_workers" not in data["settings"]
+    assert not data["manufacturing_ready"]
+
+
+def test_offline_cam_parallel_benchmark_reports_exact_job_and_exchange():
+    from runpy import run_path
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_cam_parallel.py"
+    bench=run_path(str(script))["benchmark"]
+    settings=dict(side="top",diameter=.15,target=.15,passes=2,overlap=.2,
+                  cutter=1.,stock_margin=5.,tab_anchors=tuple(t.anchor for t in TABS),
+                  isolation_mode="fixed")
+    report=bench(PROJECT,settings,workers=(2,),trials=1)
+    assert report["exact_job_equal"] and report["exact_cam_exchange_equal"]
+    assert report["scope"]=="uncached_offline_geometry_job"
+    assert len(report["methods"]["2"]["samples_seconds"])==1
+    assert not report["manufacturing_ready"]
+    assert "residual_workers" not in report["settings"]
+    with pytest.raises(ValueError,match="Fixed isolation mode"):
+        bench(PROJECT,dict(settings,isolation_mode="legacy"),workers=(2,),trials=1)
