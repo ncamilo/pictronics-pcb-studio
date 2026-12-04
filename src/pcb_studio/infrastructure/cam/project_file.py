@@ -48,6 +48,127 @@ def capture_sources(top="",bottom="",outline="",drills=(),*,progress=None,repair
     return sources
 
 
+def _archive_role(label,data):
+    """Use explicit FileFunction first and conventional names as a fallback.
+
+    Return 'auxiliary' only for recognized non-machining layers. Unknown
+    Gerber-like files require explicit role assignment instead of guessing.
+    """
+    import re
+    name=label.lower()
+    suffix=Path(name).suffix
+    stem=Path(name).stem
+    named=None
+    if suffix==".gtl" or re.search(r"(?:^|[-_])f_cu$",stem):
+        named="top"
+    elif suffix==".gbl" or re.search(r"(?:^|[-_])b_cu$",stem):
+        named="bottom"
+    elif suffix==".gko" or re.search(r"(?:^|[-_])edge_cuts$",stem):
+        named="outline"
+    elif suffix in (".drl",".xln",".exc"):
+        named="drill"
+    elif (suffix in (".gto",".gbo",".gts",".gbs",".gtp",".gbp",".gdl",".gme")
+          or re.search(r"(?:^|[-_])(?:[fb]_(?:mask|silks|paste|fab|crtyd)|(?:dwgs|cmts|eco[12])_user)$",stem)):
+        named="auxiliary"
+    try:
+        source=data.decode("utf-8-sig")
+    except UnicodeError:
+        if named and named!="auxiliary" or suffix in (".gbr",".ger",".gml"):
+            raise ValueError("Unreadable CAD source: "+label)
+        return None
+    explicit=set()
+    for fields in re.findall(r"TF\.FileFunction,([^*\r\n%]+)",source):
+        parts=[p.strip().lower() for p in fields.split(",")]
+        kind=parts[0]
+        if kind=="copper":
+            if len(parts)>=3 and parts[2] in ("top","bot","bottom"):
+                explicit.add("top" if parts[2]=="top" else "bottom")
+            else:
+                explicit.add("unsupported")
+        elif kind=="profile":
+            explicit.add("outline")
+        elif kind in ("plated","nonplated"):
+            explicit.add("drill")
+        elif kind in ("soldermask","legend","paste","fabricationdrawing","assemblydrawing",
+                      "component","other","drawing","keepout"):
+            explicit.add("auxiliary")
+        else:
+            explicit.add("unsupported")
+    if len(explicit)>1:
+        raise ValueError("Conflicting FileFunction attributes: "+label)
+    role=next(iter(explicit),None)
+    if role and named and role!=named:
+        raise ValueError("FileFunction conflicts with filename: "+label)
+    role=role or named
+    if role=="unsupported":
+        raise ValueError("Unsupported layer; use explicit file selection: "+label)
+    if role is None and source.lstrip().startswith("M48"):
+        role="drill"
+    if role is None and (suffix in (".gbr",".ger",".gml") or
+                         re.search(r"%FS[LT]?[AI]X",source)):
+        raise ValueError("Cannot determine layer role; use explicit file selection: "+label)
+    return role
+
+
+def capture_archive_sources(path, *, progress=None, repair_outline=False):
+    """Read bounded archive members directly into portable source records.
+
+    No extraction into filesystem paths, no CAD vendor selection. The
+    ordinary importer remains responsible for syntax and geometry validation.
+    """
+    from zipfile import ZipFile
+    if type(repair_outline) is not bool:
+        raise ValueError("Invalid outline correction approval")
+    sources=[]
+    seen=set()
+    total=0
+    read_total=0
+    with ZipFile(path) as archive:
+        members=archive.infolist()
+        if len(members)>512:
+            raise ValueError("Too many archive members")
+        for i,member in enumerate(members,1):
+            if member.is_dir():
+                continue
+            label=member.filename.replace(chr(92),"/").rsplit("/",1)[-1]
+            if not label or len(label)>512 or label in (".",".."):
+                raise ValueError("Invalid archive member name")
+            # Ignore unrelated binary/readme files; inspect textual CAD
+            # candidates, including X2 files with unconventional extensions.
+            suffix=Path(label).suffix.lower()
+            if suffix in (".png",".jpg",".jpeg",".gif",".pdf",".step",".stp",".3d",".zip"):
+                continue
+            if member.file_size>MAX_FILE or read_total+member.file_size>MAX_PROJECT//2:
+                raise ValueError("Archive exceeds source budget")
+            if progress:
+                progress(f"Detecting archive layer {i}/{len(members)}: {label}")
+            with archive.open(member) as stream:
+                data=stream.read(MAX_FILE+1)
+            read_total+=len(data)
+            if len(data)>MAX_FILE or read_total>MAX_PROJECT//2:
+                raise ValueError("Archive exceeds source budget")
+            role=_archive_role(label,data)
+            if role in (None,"auxiliary"):
+                continue
+            if label.lower() in seen or (role!="drill" and any(s["role"]==role for s in sources)):
+                raise ValueError("Ambiguous archive layer: "+label)
+            seen.add(label.lower())
+            total+=len(data)
+            if len(sources)>=128 or total>MAX_PROJECT//2:
+                raise ValueError("Archive exceeds project source budget")
+            row={"role":role,"name":label,"sha256":sha256(data).hexdigest(),
+                 "base64":base64.b64encode(data).decode("ascii")}
+            if role=="outline" and repair_outline:
+                row["repair_outline"]=True
+            sources.append(row)
+    if not any(s["role"] in ("top","bottom") for s in sources):
+        raise ValueError("No recognized copper layer in archive; use explicit file selection")
+    if repair_outline and not any(s["role"]=="outline" for s in sources):
+        raise ValueError("Explicit outline file required for repair")
+    order={"top":0,"bottom":1,"outline":2,"drill":3}
+    return sorted(sources,key=lambda s:(order[s["role"]],s["name"].lower()))
+
+
 def verify_sources(name,sources,*,progress=None):
     """Check authoritative embedded bytes even on a cache hit."""
     if not isinstance(name,str) or not name.strip() or not isinstance(sources,list):
