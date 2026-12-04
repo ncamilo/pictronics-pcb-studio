@@ -677,8 +677,16 @@ class StudioWindow(QWidget):
 
     def open_import(self):
         dialog=ImportDialog(self)
-        if dialog.exec()==QDialog.DialogCode.Accepted:
-            self.start_import(**dialog.selection())
+        settings=None
+        try:
+            if dialog.exec()==QDialog.DialogCode.Accepted:
+                settings=dialog.selection()
+        finally:
+            # Release reviewed bytes and Qt children after each modal session.
+            # ImportDialog defers rejection until its scan worker has stopped.
+            dialog.deleteLater()
+        if settings is not None:
+            self.start_import(**settings)
 
     def start_import(self,**settings):
         return self.start_task("Import",lambda report:import_inputs(report,**settings),self.apply_import)
