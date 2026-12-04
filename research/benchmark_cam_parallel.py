@@ -4,6 +4,7 @@ No CAM cache access, NC output, machine connection or saved-project mutation.
 Import cache policy is unchanged; geometry planning is recomputed each trial.
 """
 import argparse
+import inspect
 import json
 from pathlib import Path
 from statistics import median
@@ -57,6 +58,21 @@ def benchmark(project,settings,*,workers=(2,4),trials=3,progress=None):
                 note="Full offline CAM including import-independent copper/board geometry, isolation, drilling, cutout and exchange data. Excludes import, cache, GUI, NC and physical execution. Worker count is research-only and is not persisted.")
 
 
+def saved_research_settings(record, args):
+    """Saved project CAM is already a planner recipe, not an exchange."""
+    settings=dict(record["cam"])
+    settings["tab_anchors"]=tuple(tuple(xy) for xy in settings["tab_anchors"])
+    settings.update(isolation_mode="fixed",passes=args.passes,diameter=args.diameter,
+                    target=args.target,overlap=args.overlap)
+    if args.side:
+        settings["side"]=args.side
+    # Reject unexpected or missing recipe keys before starting costly import.
+    if {"progress", "residual_workers", "project"} & settings.keys():
+        raise ValueError("Unexpected saved CAM runtime setting")
+    inspect.signature(plan_geometry_job).bind(None, **settings)
+    return settings
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project",type=Path)
@@ -72,16 +88,12 @@ def main():
     if args.output and args.output.exists():
         parser.error("Choose a new output file")
     from benchmark_project import read_project
-    from pcb_studio.infrastructure.cam.project_file import cam_settings,import_sources
+    from pcb_studio.infrastructure.cam.project_file import import_sources
     def progress(msg):
         print(msg,file=sys.stderr,flush=True)
     record=read_project(args.project)
+    settings=saved_research_settings(record,args)
     project=import_sources(record["name"],record["sources"],progress=progress)
-    settings=cam_settings(record["cam"])
-    settings.update(isolation_mode="fixed",passes=args.passes,diameter=args.diameter,
-                    target=args.target,overlap=args.overlap)
-    if args.side:
-        settings["side"]=args.side
     report=benchmark(project,settings,workers=args.workers,trials=args.trials,progress=progress)
     report.update(project=args.project.name,
                   settings_note="Explicit fixed isolation research parameters; saved cutter, stock margin and holding tabs retained.")
