@@ -449,7 +449,7 @@ class StudioWindow(QWidget):
             record_run(operation=self._task_name,outcome=outcome,
                        cache_status=worker.result[1] if job is not None else None,
                        worker_s=worker.seconds,view_update_s=view_seconds if error is None else None,
-                       total_s=total_seconds,**counts)
+                       total_s=total_seconds,**worker.metrics,**counts)
             if error is None:
                 self.message.setText(self.message.text()+f" | View update {view_seconds:.2f} s")
         self.task_progress.setRange(0,100)
