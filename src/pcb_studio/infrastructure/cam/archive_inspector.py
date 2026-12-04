@@ -6,6 +6,7 @@ from zipfile import ZipFile
 import base64
 import re
 
+from pcb_studio.infrastructure.cam.drill_metadata import declared_plating
 from pcb_studio.infrastructure.cam.project_file import MAX_FILE, MAX_PROJECT, _archive_role, verify_sources
 
 ROLES = (
@@ -102,12 +103,7 @@ def _classify(label,data):
         return "ignore","Not a recognized CAD input"
     detail="Detected automatically"
     if role=="drill":
-        text=data.decode("utf-8-sig",errors="replace")
-        headers=set(re.findall(r"TF\.FileFunction,(NonPlated|Plated)(?=,|\*)",text,re.I))
-        explicit={"drill_npth" if h.lower()=="nonplated" else "drill_pth" for h in headers}
-        # Also recognize explicit Excellon TYPE comments, independent of CAD.
-        types=re.findall(r"(?im)^\s*;\s*TYPE\s*=\s*(PLATED|NON[_ -]?PLATED|NPTH|PTH)\s*$",text)
-        explicit.update("drill_pth" if t.upper() in ("PLATED","PTH") else "drill_npth" for t in types)
+        explicit={"drill_pth" if state else "drill_npth" for state in declared_plating(data)}
         named=("drill_npth" if re.search(r"(?:^|[-_])NPTH(?:[-_.]|$)",label,re.I) else
                "drill_pth" if re.search(r"(?:^|[-_])PTH(?:[-_.]|$)",label,re.I) else None)
         if len(explicit)>1 or (explicit and named and named not in explicit):
