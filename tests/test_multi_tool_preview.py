@@ -187,3 +187,48 @@ def test_fixed_and_adaptive_clipping_have_different_selection():
     assert b.pass_reports[4].valid_paths>0 and b.pass_reports[4].selected_paths==0
     assert a.selected_length_mm>b.selected_length_mm
     assert a.residual_mm2<=b.residual_mm2+1e-9
+
+
+@pytest.mark.parametrize("mode",["legacy","fixed","adaptive"])
+def test_disjoint_shortcut_preserves_reference_plan(monkeypatch,mode):
+    from shapely.ops import unary_union
+    from pcb_studio.infrastructure.cam import multi_tool_preview as module
+    board=box(0,0,20,20)
+    copper=unary_union([box(2+3*x,2+3*y,3+3*x,3+3*y)
+                        for x in range(4) for y in range(3)])
+    # Include a copper cavity and later passes outside the residual target.
+    copper=copper.union(box(15,4,18,7).difference(box(16,5,17,6)))
+    tools=(ToolSpec(.15,5,.2,mode),ToolSpec(.15,2,.2,mode))
+    settings=dict(target_width_mm=.15,critical_points=((1.9,2.5),))
+    fast=module.plan_multi_tool_preview(copper,board,tools,**settings)
+    cls=module._Residual
+    monkeypatch.setattr(module,"_Residual",lambda target:cls(target,skip_disjoint=False))
+    reference=module.plan_multi_tool_preview(copper,board,tools,**settings)
+    assert fast.target_mm2==reference.target_mm2
+    assert fast.residual_mm2==pytest.approx(reference.residual_mm2,abs=1e-9)
+    assert fast.uncovered_probe_indices==reference.uncovered_probe_indices
+    for a,b in zip(fast.stages,reference.stages):
+        assert a.pass_reports==b.pass_reports and a.rejection==b.rejection
+        assert a.candidate_rings==b.candidate_rings
+        assert a.candidate_length_mm==b.candidate_length_mm
+        assert a.selected_length_mm==b.selected_length_mm
+        assert [(r.pass_index,r.coordinates,r.newly_covered_probes) for r in a.rings]==[
+            (r.pass_index,r.coordinates,r.newly_covered_probes) for r in b.rings]
+        assert [r.new_area_mm2 for r in a.rings]==pytest.approx(
+            [r.new_area_mm2 for r in b.rings],abs=1e-9)
+    assert from_wkb(fast.residual_wkb_hex).symmetric_difference(
+        from_wkb(reference.residual_wkb_hex)).area<1e-8
+
+
+def test_disjoint_shortcut_does_not_skip_touching_components():
+    from pcb_studio.infrastructure.cam.multi_tool_preview import _Residual
+    target=box(0,0,2,2)
+    residual=_Residual(target)
+    gain,affected=residual.measure(box(2,0,3,2))
+    assert gain==0 and affected==[(0,0.0)]
+    residual.subtract(box(2,0,3,2),affected)
+    assert residual.geometry().equals(target)
+    gain,affected=residual.measure(box(3,0,4,2))
+    assert gain==0 and affected==[]
+    residual.subtract(box(3,0,4,2),affected)
+    assert residual.geometry().equals(target)
