@@ -1,0 +1,96 @@
+"""Compare complete offline CAM with opt-in residual parallelism.
+
+No CAM cache access, NC output, machine connection or saved-project mutation.
+Import cache policy is unchanged; geometry planning is recomputed each trial.
+"""
+import argparse
+import json
+from pathlib import Path
+from statistics import median
+import sys
+from time import perf_counter
+
+from pcb_studio.infrastructure.cam.geometry_job import plan_geometry_job
+
+
+def benchmark(project,settings,*,workers=(2,4),trials=3,progress=None):
+    settings=dict(settings)
+    workers=tuple(workers)
+    if settings.get("isolation_mode")!="fixed":
+        raise ValueError("Fixed isolation mode required")
+    if not workers or len(set(workers))!=len(workers) or any(type(n) is not int or not 2<=n<=8 for n in workers):
+        raise ValueError("Expected distinct worker counts from 2 to 8")
+    if type(trials) is not int or not 1<=trials<=9:
+        raise ValueError("Expected 1-9 trials")
+    modes=(1,*workers)
+    timings={n:[] for n in modes}
+    reference=None
+    for trial in range(trials):
+        for n in modes if trial%2==0 else tuple(reversed(modes)):
+            if progress:
+                progress(f"Offline CAM trial {trial+1}/{trials}, {n} worker(s)")
+            tick=perf_counter()
+            result=plan_geometry_job(project,**settings,residual_workers=n,progress=progress)
+            timings[n].append(perf_counter()-tick)
+            data,job=result
+            if (not job.isolation.stages or any(s.rejection or not s.rings or
+                    len(s.pass_reports)!=s.tool.passes for s in job.isolation.stages)):
+                raise ValueError("Complete nonempty isolation required for comparison")
+            if reference is None:
+                reference=result
+            elif result!=reference:
+                raise AssertionError("Complete JobPreview or CAM exchange differs from reference")
+    data,job=reference
+    baseline=median(timings[1])
+    return dict(experimental_only=True,manufacturing_ready=False,
+                exact_job_equal=True,exact_cam_exchange_equal=True,
+                scope="uncached_offline_geometry_job",trials=trials,
+                settings=data["settings"],side=data["side"],
+                residual_mm2=job.isolation.residual_mm2,
+                pass_reports=data["isolation_passes"],
+                isolation_vertices=sum(len(r.coordinates) for s in job.isolation.stages for r in s.rings),
+                operations=[dict(operation=s.operation,features=s.feature_count,
+                                 cutting_xy_mm=s.cutting_xy_mm) for s in job.stages],
+                diagnostics=[d.code for d in job.diagnostics],
+                methods={str(n):dict(cam_seconds=median(samples),speedup=baseline/median(samples),
+                                     samples_seconds=samples) for n,samples in timings.items()},
+                note="Full offline CAM including import-independent copper/board geometry, isolation, drilling, cutout and exchange data. Excludes import, cache, GUI, NC and physical execution. Worker count is research-only and is not persisted.")
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project",type=Path)
+    parser.add_argument("--workers",type=int,nargs="+",default=[2,4])
+    parser.add_argument("--trials",type=int,default=3)
+    parser.add_argument("--passes",type=int,default=5)
+    parser.add_argument("--diameter",type=float,default=.15)
+    parser.add_argument("--target",type=float,default=.15)
+    parser.add_argument("--overlap",type=float,default=.2)
+    parser.add_argument("--side",choices=("top","bottom"))
+    parser.add_argument("--output",type=Path)
+    args=parser.parse_args()
+    if args.output and args.output.exists():
+        parser.error("Choose a new output file")
+    from benchmark_project import read_project
+    from pcb_studio.infrastructure.cam.project_file import cam_settings,import_sources
+    def progress(msg):
+        print(msg,file=sys.stderr,flush=True)
+    record=read_project(args.project)
+    project=import_sources(record["name"],record["sources"],progress=progress)
+    settings=cam_settings(record["cam"])
+    settings.update(isolation_mode="fixed",passes=args.passes,diameter=args.diameter,
+                    target=args.target,overlap=args.overlap)
+    if args.side:
+        settings["side"]=args.side
+    report=benchmark(project,settings,workers=args.workers,trials=args.trials,progress=progress)
+    report.update(project=args.project.name,
+                  settings_note="Explicit fixed isolation research parameters; saved cutter, stock margin and holding tabs retained.")
+    payload=json.dumps(report,indent=2,allow_nan=False)
+    print(payload)
+    if args.output:
+        with args.output.open("x",encoding="utf-8") as stream:
+            stream.write(payload+"\n")
+
+
+if __name__=="__main__":
+    main()
