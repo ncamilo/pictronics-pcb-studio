@@ -343,6 +343,7 @@ def test_dialog_zip_selection_uses_standard_worker(window,tmp_path,monkeypatch):
     monkeypatch.setattr(QFileDialog,"getOpenFileName",lambda *a:(str(archive),""))
     def choose(dialog):
         dialog._choose_archive()
+        wait_until(lambda:not dialog.scanning)
         assert dialog.selection()["archive"]==str(archive)
         assert not dialog.selection()["bottom"]
         return QDialog.DialogCode.Accepted
@@ -351,3 +352,319 @@ def test_dialog_zip_selection_uses_standard_worker(window,tmp_path,monkeypatch):
     wait_until(lambda:not window.busy)
     assert window.project.name=="fixture" and window.project.outline is not None
     assert window.plan_cam.isEnabled()
+
+
+def test_zip_workspace_manual_review_and_original_snapshot(window,tmp_path,monkeypatch):
+    from zipfile import ZipFile
+    from PySide6.QtWidgets import QDialog
+    from test_desktop_tasks import wait_until
+    archive=tmp_path/"workspace.zip"
+    with ZipFile(archive,"w") as z:
+        z.writestr("nested/custom.gbr",b"G04 EasyEDA v6.5.61*\n"+(ROOT/"bottom.gbr").read_bytes())
+        z.write(ROOT/"outline.gbr","board.GKO")
+        z.writestr("README.txt","Notes")
+        z.writestr("board-F_Mask.gbr","Auxiliary")
+    def choose(dialog):
+        assert dialog.manual.isHidden()
+        dialog.advanced.setChecked(True)
+        assert not dialog.manual.isHidden()
+        dialog.advanced.setChecked(False)
+        dialog.load_archive(archive)
+        wait_until(lambda:not dialog.scanning)
+        assert dialog.table.rowCount()==4
+        assert "EasyEDA" in dialog.generator.text()
+        assert "6.5.61" in dialog.generator.text()
+        assert not dialog.import_button.isEnabled()
+        custom=dialog.combos[0]
+        assert custom.currentData()=="unknown"
+        custom.setCurrentIndex(custom.findData("bottom"))
+        assert dialog.import_button.isEnabled()
+        dialog.auto_detect.click()
+        assert not dialog.import_button.isEnabled()
+        dialog.combos[0].setCurrentIndex(dialog.combos[0].findData("bottom"))
+        assert dialog.import_button.isEnabled()
+        dialog.accept()
+        assert dialog.result()==QDialog.DialogCode.Accepted
+        archive.unlink()
+        return dialog.result()
+    monkeypatch.setattr(ImportDialog,"exec",choose)
+    window.open_import()
+    wait_until(lambda:not window.busy)
+    assert window.project is not None,window.message.text()
+    assert window.project.name=="workspace"
+    assert window.project.copper[0].side=="bottom"
+    assert window.project.outline is not None
+    assert {s["name"] for s in window.project_sources}=={"custom.gbr","board.GKO"}
+    assert window.plan_cam.isEnabled()
+
+
+def test_zip_workspace_blocks_duplicate_roles_and_invalid_archive(app,tmp_path):
+    from test_desktop_tasks import wait_until
+    from zipfile import ZipFile
+    archive=tmp_path/"duplicate.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","first.GBL")
+        z.write(ROOT/"bottom.gbr","second.GBL")
+    dialog=ImportDialog()
+    dialog.load_archive(archive)
+    wait_until(lambda:not dialog.scanning)
+    assert not dialog.import_button.isEnabled()
+    assert "Duplicate" in dialog.status.text()
+    dialog.combos[1].setCurrentIndex(dialog.combos[1].findData("ignore"))
+    assert dialog.import_button.isEnabled()
+    dialog.load_archive(tmp_path/"missing.zip")
+    wait_until(lambda:not dialog.scanning)
+    assert not dialog.import_button.isEnabled() and dialog.table.rowCount()==0
+    dialog.close()
+
+
+def test_reviewed_plating_roles_survive_save_and_reject_conflicts(tmp_path,monkeypatch):
+    from zipfile import ZipFile
+    from test_gerbonara_adapter import EASYEDA_DRILL
+    from pcb_studio.infrastructure.cam.archive_inspector import inspect_archive,reviewed_sources
+    from pcb_studio.infrastructure.cam.project_file import import_sources,save_project,load_project
+    from pcb_studio.infrastructure.cam.project_cache import cache_key
+    from pcb_studio.domain.work_frame import WorkFrame
+    monkeypatch.setenv("PCB_STUDIO_CACHE_DIR",str(tmp_path/"cache"))
+    monkeypatch.delenv("PCB_STUDIO_DISABLE_CACHE",raising=False)
+    path=tmp_path/"plating.zip"
+    npth="M48\n; #@! TF.FileFunction,NonPlated,1,2,NPTH\nFMAT,2\nMETRIC\nT1C3.200\n%\nG90\nG05\nT1\nX4.1Y-3.5\nM30\n"
+    with ZipFile(path,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.writestr("Drill_PTH_Through.DRL",EASYEDA_DRILL)
+        z.writestr("mounting.drl",npth)
+    rows=inspect_archive(path)
+    assert [r.role for r in rows]==["bottom","drill_pth","drill_npth"]
+    sources=reviewed_sources(rows,[r.role for r in rows])
+    project=import_sources("Plating",sources)
+    layers={layer.source:layer for layer in project.drills}
+    assert all(d.plated is True for d in layers["Drill_PTH_Through.DRL"].drills)
+    assert all(d.plated is False for d in layers["mounting.drl"].drills)
+    saved=tmp_path/"plating.pcbstudio.json"
+    save_project(saved,project,sources,WorkFrame(),None,None)
+    assert load_project(saved)[0]==project
+    with pytest.raises(ValueError,match="plating conflicts"):
+        reviewed_sources(rows,["bottom","drill_npth","drill_npth"])
+    # Tamper with a saved assignment directly: verification also guards cache hits.
+    wrong=[dict(s,role="drill_npth") if s["role"]=="drill_pth" else dict(s) for s in sources]
+    assert cache_key("Plating",wrong,None)!=cache_key("Plating",sources,None)
+    with pytest.raises(ValueError,match="plating conflicts"):
+        import_sources("Plating",wrong)
+
+
+@pytest.mark.parametrize("close_dialog",[False,True])
+def test_archive_scan_responsive_and_cooperatively_cancelled(app,tmp_path,monkeypatch,close_dialog):
+    from threading import Event,get_ident
+    from time import sleep,monotonic
+    from PySide6.QtCore import QTimer
+    from pcb_studio.presentation import import_dialog as module
+    from test_desktop_tasks import wait_until
+    entered=Event()
+    caller=get_ident()
+    identities=[]
+    def slow(path,*,progress,cancelled):
+        identities.append(get_ident())
+        progress("Controlled archive scan")
+        entered.set()
+        deadline=monotonic()+5
+        while not cancelled() and monotonic()<deadline:
+            sleep(.01)
+        if not cancelled():
+            raise RuntimeError("Cancellation was not delivered")
+        raise InterruptedError("Cancelled")
+    monkeypatch.setattr(module,"inspect_archive",slow)
+    dialog=ImportDialog()
+    dialog.show()
+    try:
+        assert dialog.load_archive(tmp_path/"controlled.zip")
+        wait_until(lambda:entered.is_set() and "Controlled" in dialog.status.text())
+        assert dialog.scanning and not dialog.import_button.isEnabled()
+        assert not dialog.browse_zip.isEnabled() and not dialog.advanced.isEnabled()
+        assert not dialog.load_archive(tmp_path/"other.zip")
+        ticks=[]
+        QTimer.singleShot(30,lambda:ticks.append(True))
+        wait_until(lambda:bool(ticks))
+        if close_dialog:
+            dialog.reject()
+        else:
+            dialog.stop_scan.click()
+        wait_until(lambda:not dialog.scanning)
+        assert identities==[identities[0]] and identities[0]!=caller
+        assert not dialog.import_button.isEnabled()
+        assert dialog.table.rowCount()==0
+        if close_dialog:
+            assert not dialog.isVisible()
+        else:
+            assert dialog.isVisible() and "cancelled" in dialog.status.text()
+            assert dialog.browse_zip.isEnabled()
+    finally:
+        if dialog.scanning:
+            dialog.reject()
+            wait_until(lambda:not dialog.scanning)
+        dialog.close()
+        dialog.deleteLater()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("width,height",[(800,500),(1000,570)])
+def test_import_workspace_footer_and_advanced_scroll(app,width,height):
+    from PySide6.QtCore import QPoint
+    dialog=ImportDialog()
+    dialog.resize(width,height)
+    dialog.show()
+    try:
+        for advanced in (False,True,False):
+            dialog.advanced.setChecked(advanced)
+            app.processEvents()
+            for control in (dialog.import_button,dialog.status,dialog.generator):
+                assert control.isVisible()
+                p=control.mapTo(dialog,QPoint(0,0))
+                assert 0<=p.y() and p.y()+control.height()<=dialog.height()
+            assert dialog.manual_scroll.isVisible()==advanced
+            if advanced:
+                assert dialog.manual_scroll.verticalScrollBar().maximum()>0
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("header,expected",[
+    (b"%TF.GenerationSoftware,KiCad,Pcbnew,10.0.5*%",("KiCad","10.0.5")),
+    (b"G04 EasyEDA v6.5.61, 2026-12-02*",("EasyEDA","6.5.61")),
+    (b";EasyEDA v6.5.61",("EasyEDA","6.5.61")),
+    (b"%TF.GenerationSoftware,Cadence,OrCAD,23.1*%",("OrCAD","23.1")),
+    (b"README: see EasyEDA", (None,None)),
+    (b"%TF.GenerationSoftware,KiCad,Pcbnew,10.0.5*%\nG04 EasyEDA v6.5.61*",("Mixed / conflicting CAD metadata",None)),
+    (b"G04 KiCad v9.0.1*\nG04 KiCad v10.0.5*",("KiCad",None)),
+])
+def test_generator_detection_from_metadata(header,expected):
+    from pcb_studio.infrastructure.cam.archive_inspector import _generator
+    assert _generator(header)==expected
+
+
+def test_cancelled_archive_inventory_does_not_return_partial_rows(tmp_path):
+    from zipfile import ZipFile
+    from pcb_studio.infrastructure.cam.archive_inspector import inspect_archive
+    archive=tmp_path/"cancel.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.write(ROOT/"outline.gbr","board.GKO")
+    messages=[]
+    with pytest.raises(InterruptedError):
+        inspect_archive(archive,progress=messages.append,cancelled=lambda:bool(messages))
+    assert len(messages)==1
+
+
+@pytest.mark.parametrize("header,name,expected",[
+    (";TYPE=PLATED","anonymous.drl","drill_pth"),
+    (";TYPE=NON_PLATED","anonymous.drl","drill_npth"),
+    (";TYPE=PLATED","board-NPTH.drl","unknown"),
+    (";TYPE=PLATED\n; #@! TF.FileFunction,NonPlated,1,2,NPTH","anonymous.drl","unknown"),
+])
+def test_explicit_excellon_type_is_detected_without_cad_identity(header,name,expected):
+    from pcb_studio.infrastructure.cam.archive_inspector import _classify
+    assert _classify(name,("M48\n"+header+"\nM30\n").encode("ascii"))[0]==expected
+
+
+def test_cad_identity_artwork_has_offline_fallback(app,tmp_path):
+    from pcb_studio.presentation.cad_identity import cad_identity_pixmap,LOGO_SIZE
+    from PySide6.QtGui import QImage,QColor
+    kicad=cad_identity_pixmap("KiCad",tmp_path)
+    assert not kicad.isNull()
+    assert kicad.size()==LOGO_SIZE*2
+    assert kicad.devicePixelRatio()==2
+    for name in ("EasyEDA","Altium Designer","EAGLE","Proteus","OrCAD","Cadence","Unknown",
+                 "Mixed / conflicting CAD metadata"):
+        assert cad_identity_pixmap(name,tmp_path).isNull()
+    # Synthetic local image exercises the image loader without vendor assets.
+    source=QImage(200,40,QImage.Format.Format_ARGB32)
+    source.fill(QColor("#2765a2"))
+    assert source.save(str(tmp_path/"easyeda.png"))
+    local=cad_identity_pixmap("EasyEDA",tmp_path)
+    assert not local.isNull()
+    assert local.toImage()!=kicad.toImage()
+    (tmp_path/"easyeda.png").write_bytes(b"not an image")
+    assert cad_identity_pixmap("EasyEDA",tmp_path).isNull()
+
+
+def test_generator_logo_link_and_text_fallback(app,monkeypatch):
+    from pcb_studio.presentation import import_dialog as module
+    urls=[]
+    monkeypatch.setattr(module.QDesktopServices,"openUrl",lambda url:urls.append(url.toString()) or True)
+    dialog=ImportDialog()
+    try:
+        dialog._set_cad_logo("KiCad")
+        assert not dialog.generator_badge.isHidden()
+        dialog.generator_badge.click()
+        assert urls==["https://www.kicad.org/"]
+        dialog._set_cad_logo("Unknown")
+        assert dialog.generator_badge.isHidden()
+        assert dialog.generator_badge.icon().isNull()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        app.processEvents()
+
+
+def test_empty_drill_explicit_metadata_cannot_be_overridden(tmp_path):
+    from zipfile import ZipFile
+    from pcb_studio.infrastructure.cam.archive_inspector import inspect_archive,reviewed_sources
+    archive=tmp_path/"empty.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.writestr("empty.drl","M48\r\n;TYPE=NON_PLATED\r\nMETRIC\r\n%\r\nM30\r\n")
+    rows=inspect_archive(archive)
+    assert rows[1].role=="drill_npth"
+    with pytest.raises(ValueError,match="plating conflicts"):
+        reviewed_sources(rows,["bottom","drill_pth"])
+
+
+def test_reviewed_zip_preserves_legacy_geometry(tmp_path):
+    from zipfile import ZipFile
+    from runpy import run_path
+    archive=tmp_path/"board.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.write(ROOT/"bottom.gbr","board.GTL")
+        z.write(ROOT/"outline.gbr","board.GKO")
+        z.write(ROOT/"drills.drl","holes.drl")
+        z.writestr("board.GTS","Auxiliary")
+    script=Path(__file__).resolve().parents[1]/"research"/"check_import_workspace.py"
+    report=run_path(str(script))["compare"](archive)
+    assert report["geometry_equal"] and report["source_bytes_equal"]
+    assert report["copper_layers"]==2 and report["drills"]==2
+    assert report["selected_files"]==4 and report["ignored_files"]==1
+    assert report["outline_closed"] and not report["manufacturing_ready"]
+
+
+def test_repeated_import_dialog_releases_qt_children(window,app,tmp_path,monkeypatch):
+    from zipfile import ZipFile
+    from PySide6.QtCore import QCoreApplication,QEvent
+    from test_desktop_tasks import wait_until
+    archive=tmp_path/"repeat.zip"
+    with ZipFile(archive,"w") as z:
+        z.write(ROOT/"bottom.gbr","board.GBL")
+        z.write(ROOT/"outline.gbr","board.GKO")
+    old=window.project
+    for accept in (False,True,False):
+        def choose(dialog):
+            dialog.load_archive(archive)
+            wait_until(lambda:not dialog.scanning)
+            assert dialog.import_button.isEnabled()
+            if accept:
+                dialog.accept()
+            else:
+                dialog.reject()
+            return dialog.result()
+        monkeypatch.setattr(ImportDialog,"exec",choose)
+        window.open_import()
+        wait_until(lambda:not window.busy)
+        QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+        app.processEvents()
+        assert not window.findChildren(ImportDialog)
+        if accept:
+            assert window.project is not old
+            old=window.project
+        else:
+            assert window.project is old
