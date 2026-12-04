@@ -567,16 +567,44 @@ def test_explicit_excellon_type_is_detected_without_cad_identity(header,name,exp
     assert _classify(name,("M48\n"+header+"\nM30\n").encode("ascii"))[0]==expected
 
 
-def test_cad_identity_artwork_has_offline_fallback(app):
-    from pcb_studio.presentation.cad_identity import cad_identity_pixmap
-    images=[cad_identity_pixmap(name) for name in (
-        "EasyEDA","KiCad","Altium Designer","EAGLE","Proteus","OrCAD","Cadence","Unknown")]
-    for image in images:
-        assert not image.isNull()
-        assert image.width()==152 and image.height()==96
-        assert image.devicePixelRatio()==2
-    assert images[0].toImage()!=images[1].toImage()
-    assert images[-1].toImage()==cad_identity_pixmap("Mixed / conflicting CAD metadata").toImage()
+def test_cad_identity_artwork_has_offline_fallback(app,tmp_path):
+    from pcb_studio.presentation.cad_identity import cad_identity_pixmap,LOGO_SIZE
+    from PySide6.QtGui import QImage,QColor
+    kicad=cad_identity_pixmap("KiCad",tmp_path)
+    assert not kicad.isNull()
+    assert kicad.size()==LOGO_SIZE*2
+    assert kicad.devicePixelRatio()==2
+    for name in ("EasyEDA","Altium Designer","EAGLE","Proteus","OrCAD","Cadence","Unknown",
+                 "Mixed / conflicting CAD metadata"):
+        assert cad_identity_pixmap(name,tmp_path).isNull()
+    # Synthetic local image exercises the image loader without vendor assets.
+    source=QImage(200,40,QImage.Format.Format_ARGB32)
+    source.fill(QColor("#2765a2"))
+    assert source.save(str(tmp_path/"easyeda.png"))
+    local=cad_identity_pixmap("EasyEDA",tmp_path)
+    assert not local.isNull()
+    assert local.toImage()!=kicad.toImage()
+    (tmp_path/"easyeda.png").write_bytes(b"not an image")
+    assert cad_identity_pixmap("EasyEDA",tmp_path).isNull()
+
+
+def test_generator_logo_link_and_text_fallback(app,monkeypatch):
+    from pcb_studio.presentation import import_dialog as module
+    urls=[]
+    monkeypatch.setattr(module.QDesktopServices,"openUrl",lambda url:urls.append(url.toString()) or True)
+    dialog=ImportDialog()
+    try:
+        dialog._set_cad_logo("KiCad")
+        assert not dialog.generator_badge.isHidden()
+        dialog.generator_badge.click()
+        assert urls==["https://www.kicad.org/"]
+        dialog._set_cad_logo("Unknown")
+        assert dialog.generator_badge.isHidden()
+        assert dialog.generator_badge.icon().isNull()
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        app.processEvents()
 
 
 def test_empty_drill_explicit_metadata_cannot_be_overridden(tmp_path):
