@@ -166,8 +166,9 @@ def test_fixed_open_paths_export_offline_nc():
     assert nc.count("G0 Z3.000000")==len(paths)+1
 
 
+@pytest.mark.parametrize("parallel",[False,True])
 @pytest.mark.parametrize("mirror",["x","y"])
-def test_double_side_job_sequence_and_coordinates(mirror,monkeypatch):
+def test_double_side_job_sequence_and_coordinates(mirror,monkeypatch,parallel):
     from pcb_studio.domain.work_frame import RegistrationSettings
     from pcb_studio.infrastructure.cam.double_side_job import plan_double_side_job
     from pcb_studio.infrastructure.cam import job_preview
@@ -183,7 +184,7 @@ def test_double_side_job_sequence_and_coordinates(mirror,monkeypatch):
     settings=RegistrationSettings((10.,11.,12.,13.),mirror,3.,1.)
     result=plan_double_side_job(project,settings,top_tools=(ToolSpec(0.4),),
         bottom_tools=(ToolSpec(0.3),),top_target_mm=0.4,bottom_target_mm=0.3,
-        cutout_diameter_mm=1,tabs=TABS)
+        cutout_diameter_mm=1,tabs=TABS,parallel=parallel)
     assert counts=={"drill":1,"cutout":1}
     assert [p.name for p in result.phases]==["registration","top_isolation","manual_flip",
                                            "bottom_isolation","drilling","cutout"]
@@ -368,3 +369,71 @@ def test_legacy_still_rejects_small_exterior_overlap():
         (CopperPolygon(rect(-.11,3,4,4)),)),))
     with pytest.raises(ValueError,match="Copper outside board material"):
         plan(project)
+
+
+@pytest.mark.parametrize("mirror",["x","y"])
+@pytest.mark.parametrize("mode",["legacy","fixed","adaptive"])
+def test_parallel_faces_equal_sequential_job(mirror,mode):
+    from threading import get_ident
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.infrastructure.cam.double_side_job import plan_double_side_job
+    top=CopperLayer("top","top",(CopperPolygon(rect(4,4,4,4)),CopperPolygon(rect(9,3,2,2))))
+    bottom=CopperLayer("bottom","bottom",(CopperPolygon(rect(20,4,4,4)),))
+    project=replace(PROJECT,copper=(top,bottom))
+    fixture=RegistrationSettings((10.,11.,12.,13.),mirror,3.,1.)
+    settings=dict(top_tools=(ToolSpec(.15,3,.2,mode),),
+                  bottom_tools=(ToolSpec(.3,2,.2,mode),),
+                  top_target_mm=.3,bottom_target_mm=.4,cutout_diameter_mm=1,tabs=TABS)
+    serial=plan_double_side_job(project,fixture,**settings)
+    caller=get_ident()
+    messages=[]
+    def report(message):
+        assert get_ident()==caller
+        messages.append(message)
+    parallel=plan_double_side_job(project,fixture,parallel=True,progress=report,**settings)
+    assert serial==parallel
+    for a,b in zip(serial.phases,parallel.phases):
+        for x,y in zip(a.stages,b.stages):
+            assert serial.paths_work(a,x)==parallel.paths_work(b,y)
+    assert messages.index("Planning top isolation")<messages.index(
+        "Planning bottom isolation and shared drilling/cutout")
+    assert sum(m.startswith("Isolation and residual coverage: ") for m in messages)==2
+    assert not parallel.manufacturing_ready
+
+
+def test_parallel_faces_actually_overlap_and_do_not_share_geos(monkeypatch):
+    from threading import Barrier,get_ident
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.infrastructure.cam import double_side_job as module,job_preview
+    fixture=RegistrationSettings((10.,)*4,"x",3.,1.)
+    project=replace(PROJECT,copper=(COPPER,replace(COPPER,side="bottom")))
+    args=dict(top_tools=(ToolSpec(.4),),bottom_tools=(ToolSpec(.4),),
+              top_target_mm=.4,bottom_target_mm=.4,cutout_diameter_mm=1,tabs=TABS)
+    barrier=Barrier(2,timeout=15)
+    observed={}
+    original=job_preview.plan_isolation_stages
+    def tracked(face):
+        def run(copper,board,*a,**kw):
+            observed[face]=(get_ident(),copper,board)
+            barrier.wait()
+            return original(copper,board,*a,**kw)
+        return run
+    monkeypatch.setattr(module,"plan_isolation_stages",tracked("top"))
+    monkeypatch.setattr(job_preview,"plan_isolation_stages",tracked("bottom"))
+    result=module.plan_double_side_job(project,fixture,parallel=True,**args)
+    a,b=observed["top"],observed["bottom"]
+    assert a[0]!=b[0] and a[1] is not b[1] and a[2] is not b[2]
+    assert result.isolation_complete
+
+
+@pytest.mark.parametrize("parallel",[False,True])
+def test_double_face_failure_never_returns_partial_job(parallel):
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.infrastructure.cam.double_side_job import plan_double_side_job
+    project=replace(PROJECT,copper=(COPPER,replace(COPPER,side="bottom")),
+                    drills=(DrillLayer("bad",(Drill((.1,5),1.),)),))
+    with pytest.raises(ValueError):
+        plan_double_side_job(project,RegistrationSettings((10.,)*4,"x",3.,1.),
+            top_tools=(ToolSpec(.4),),bottom_tools=(ToolSpec(.4),),
+            top_target_mm=.4,bottom_target_mm=.4,cutout_diameter_mm=1,
+            tabs=TABS,parallel=parallel)
