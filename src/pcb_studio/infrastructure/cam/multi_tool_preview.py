@@ -8,6 +8,7 @@ from shapely.ops import unary_union
 from shapely.strtree import STRtree
 from pcb_studio.infrastructure.cam.isolation_preview import (
     _polygonal, generate_isolation_preview, validate_copper_boundary, _PlanBuffers,
+    _pass_offset, _center_distance,
 )
 
 XY = tuple[float, float]
@@ -154,6 +155,13 @@ def plan_multi_tool_preview(copper, board, tools, *, target_width_mm,
             or type(clockwise) is not bool):
         raise ValueError("Invalid plan settings")
     buffers = _PlanBuffers(copper, board)
+    requests = [("copper", target_width_mm), ("copper", clearance_mm)]
+    for tool in tools:
+        if tool.mode != "legacy":
+            requests.append(("board", _center_distance(tool.diameter_mm, clearance_mm)))
+        requests.extend(("copper", _pass_offset(tool.diameter_mm, clearance_mm,
+                                                tool.overlap, i)) for i in range(tool.passes))
+    buffers.restrict_to_repeated(requests)
     target = buffers.buffer("copper", target_width_mm).difference(
         buffers.buffer("copper", clearance_mm)).intersection(board)
     if target.is_empty or not target.is_valid or not isfinite(target.area) or target.area <= 0:
