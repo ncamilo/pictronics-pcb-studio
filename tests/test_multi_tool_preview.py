@@ -284,3 +284,14 @@ def test_buffer_memo_cannot_cross_source_geometries():
     memo=_PlanBuffers(copper,BOARD)
     with pytest.raises(ValueError,match="different source geometry"):
         generate_isolation_preview(box(4,4,6,6),BOARD,.15,_buffers=memo)
+
+
+def test_unique_buffer_requests_are_not_retained():
+    from pcb_studio.infrastructure.cam.isolation_preview import _PlanBuffers
+    memo=_PlanBuffers(box(3,3,5,5),BOARD)
+    requests=[("copper",.15),("copper",.2),("board",-.1),("copper",.2)]
+    memo.restrict_to_repeated(requests)
+    for role,distance in requests:
+        memo.buffer(role,distance)
+    assert list(memo.entries)==[("copper",.2)]
+    assert memo.hits==1 and memo.misses==3
