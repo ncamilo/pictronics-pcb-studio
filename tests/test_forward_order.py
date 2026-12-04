@@ -66,3 +66,49 @@ def test_report_uses_existing_ring_metadata_without_modification():
     assert len(reports)==1 and reports[0].candidate_rapid_mm<reports[0].original_rapid_mm
     assert preview.stages[0].rings==rings
     assert [r.newly_covered_probes for r in rings]==[(0,),(1,),(2,)]
+
+
+def test_hybrid_closed_group_competes_with_original_flatcam_and_greedy():
+    pytest.importorskip("shapely")
+    from random import Random
+    points=[(float(x*3),float(y*3)) for x in range(12) for y in range(8)]
+    Random(20261204).shuffle(points)
+    paths=tuple(ring(*p) for p in points)
+    passes=(0,)*len(paths)
+    settings=dict(start=(-3.,-3.),end=(40.,28.))
+    greedy=module.plan_forward_order(paths,passes,method="greedy",**settings)
+    flatcam=module.plan_forward_order(paths,passes,method="flatcam",**settings)
+    hybrid=module.plan_forward_order(paths,passes,method="hybrid",**settings)
+    assert hybrid.candidate_rapid_mm<=min(greedy.candidate_rapid_mm,flatcam.candidate_rapid_mm)
+    assert sorted(hybrid.indices)==list(range(len(paths)))
+    assert hybrid==module.plan_forward_order(paths,passes,**settings)
+
+
+def test_open_paths_never_enter_reversible_flatcam_candidate(monkeypatch):
+    def forbidden(*args,**kwargs):
+        pytest.fail("Open group entered FlatCAM closed-only adapter")
+    monkeypatch.setattr(module,"_flatcam_closed",forbidden)
+    paths=(((2.,1.),(5.,1.)),((10.,5.),(12.,2.)),((1.,0.),(3.,4.)),
+           ((7.,8.),(6.,5.)),((8.,2.),(9.,3.)))
+    report=module.plan_forward_order(paths,(0,)*len(paths),end=(15.,0.))
+    greedy=module.plan_forward_order(paths,(0,)*len(paths),end=(15.,0.),method="greedy")
+    assert report.candidate_rapid_mm<=greedy.candidate_rapid_mm
+    assert sorted(report.indices)==list(range(len(paths)))
+    assert module.plan_forward_order(paths,(0,)*len(paths),method="flatcam").indices==tuple(range(len(paths)))
+
+
+def test_directed_relocation_improves_without_reversal():
+    from random import Random
+    rng=Random(20261204)
+    improved=0
+    for _ in range(25):
+        entries=tuple((rng.uniform(0,50),rng.uniform(0,50)) for i in range(20))
+        exits=tuple((x+3,y-2) for x,y in entries)
+        paths=tuple(zip(entries,exits))
+        before=module.plan_forward_order(paths,(0,)*20,method="greedy",end=(50.,50.))
+        after=module.plan_forward_order(paths,(0,)*20,method="hybrid",end=(50.,50.))
+        assert after.candidate_rapid_mm<=before.candidate_rapid_mm
+        assert sorted(after.indices)==list(range(20))
+        assert after.candidate_rapid_mm==module._travel(entries,exits,after.indices,(0.,0.),(50.,50.))
+        improved+=after.candidate_rapid_mm<before.candidate_rapid_mm
+    assert improved>0
