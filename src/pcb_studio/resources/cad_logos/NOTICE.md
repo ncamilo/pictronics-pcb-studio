@@ -1,0 +1,8 @@
+# CAD source identification assets
+
+- `kicad.svg`: original, unmodified artwork from the official KiCad website repository, [static/img/kicad_logo_paths.svg](https://github.com/KiCad/kicad-website/blob/master/static/img/kicad_logo_paths.svg), Git blob 9a4ed4b14992cd9669fe20e0cacdc210d8ae4a80. It is displayed only as an identification link to https://www.kicad.org/. KiCad is a trademark of The Linux Foundation. See [Trademark Usage](https://www.linuxfoundation.org/legal/tm-usage), which permits use of official logos as project homepage links subject to its conditions. No endorsement or affiliation is claimed. See also [Wikimedia Commons artwork record](https://commons.wikimedia.org/wiki/File:KiCad-Logo.svg).
+- EasyEDA and other brands: no logo redistributed at this time. Users may install a locally obtained PNG or SVG when their use is permitted. All marks remain the property of their respective owners.
+
+Local image directory: run `python -c "from pcb_studio.presentation.cad_identity import local_logo_directory; print(local_logo_directory())"`. Filenames: easyeda.png or easyeda.svg, altium, eagle, proteus, orcad, cadence with the same extensions. Unknown/missing/invalid logos use plain generator text, not synthetic icons. Logos are not read from PCB archives and no image is fetched over the network by the application. The local directory is outside the project repository. Do not commit user-provided images without a separate rights review.
+
+EasyEDA logo reference: https://commons.wikimedia.org/wiki/File:EasyEDA_logo.svg (copyright classification does not establish trademark permission). Vendor terms: https://easyeda.com/page/legal.
