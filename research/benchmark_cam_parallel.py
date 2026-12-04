@@ -6,12 +6,15 @@ Import cache policy is unchanged; geometry planning is recomputed each trial.
 import argparse
 import inspect
 import json
+import os
+import platform
 from pathlib import Path
 from statistics import median
 import sys
 from time import perf_counter
 
 from pcb_studio.infrastructure.cam.geometry_job import plan_geometry_job
+from pcb_studio.infrastructure.persistence.performance import system_info
 
 
 def benchmark(project,settings,*,workers=(2,4),trials=3,progress=None):
@@ -26,8 +29,11 @@ def benchmark(project,settings,*,workers=(2,4),trials=3,progress=None):
     modes=(1,*workers)
     timings={n:[] for n in modes}
     reference=None
+    trial_orders=[]
     for trial in range(trials):
-        for n in modes if trial%2==0 else tuple(reversed(modes)):
+        order=modes if trial%2==0 else tuple(reversed(modes))
+        trial_orders.append(list(order))
+        for n in order:
             if progress:
                 progress(f"Offline CAM trial {trial+1}/{trials}, {n} worker(s)")
             tick=perf_counter()
@@ -46,6 +52,9 @@ def benchmark(project,settings,*,workers=(2,4),trials=3,progress=None):
     return dict(experimental_only=True,manufacturing_ready=False,
                 exact_job_equal=True,exact_cam_exchange_equal=True,
                 scope="uncached_offline_geometry_job",trials=trials,
+                system=dict(system_info(),python=platform.python_version(),
+                            logical_cpu_count=os.cpu_count()),
+                trial_orders=trial_orders,
                 settings=data["settings"],side=data["side"],
                 residual_mm2=job.isolation.residual_mm2,
                 pass_reports=data["isolation_passes"],
@@ -54,7 +63,9 @@ def benchmark(project,settings,*,workers=(2,4),trials=3,progress=None):
                                  cutting_xy_mm=s.cutting_xy_mm) for s in job.stages],
                 diagnostics=[d.code for d in job.diagnostics],
                 methods={str(n):dict(cam_seconds=median(samples),speedup=baseline/median(samples),
-                                     samples_seconds=samples) for n,samples in timings.items()},
+                                     samples_seconds=samples,min_seconds=min(samples),max_seconds=max(samples),
+                                     reduction_percent=100*(1-median(samples)/baseline))
+                         for n,samples in timings.items()},
                 note="Full offline CAM including import-independent copper/board geometry, isolation, drilling, cutout and exchange data. Excludes import, cache, GUI, NC and physical execution. Worker count is research-only and is not persisted.")
 
 
@@ -93,9 +104,12 @@ def main():
         print(msg,file=sys.stderr,flush=True)
     record=read_project(args.project)
     settings=saved_research_settings(record,args)
+    tick=perf_counter()
     project=import_sources(record["name"],record["sources"],progress=progress)
+    import_seconds=perf_counter()-tick
     report=benchmark(project,settings,workers=args.workers,trials=args.trials,progress=progress)
-    report.update(project=args.project.name,
+    report.update(project=args.project.name,import_seconds=import_seconds,
+                  import_cache_policy="current local policy; not included in CAM times",
                   settings_note="Explicit fixed isolation research parameters; saved cutter, stock margin and holding tabs retained.")
     payload=json.dumps(report,indent=2,allow_nan=False)
     print(payload)
