@@ -117,7 +117,8 @@ def plan_forward_order(paths,pass_indices,*,start=(0.,0.),end=None,method="hybri
     order or selection metadata. Include the link to the next fixed group
     in each acceptance decision. End is an optional fixed downstream anchor.
     Methods: greedy (previous prototype), flatcam (closed groups only),
-    hybrid (best candidate plus fixed-direction relocation). FlatCAM is
+    hybrid (best candidate plus fixed-direction relocation, with full-route
+    comparison across multiple passes). FlatCAM is
     never applied to open groups. No motion/NC/cache integration;
     rapid XY distance only, no Z or timing.
     """
@@ -143,40 +144,49 @@ def plan_forward_order(paths,pass_indices,*,start=(0.,0.),end=None,method="hybri
         exits.append(_xy(path[-1]))
     original=tuple(range(len(paths)))
     before=_travel(entries,exits,original,start,end)
-    ordered=[]
-    current=start
-    changed=skipped=0
-    lo=0
-    while lo<len(paths):
-        hi=lo+1
-        while hi<len(paths) and passes[hi]==passes[lo]:
-            hi+=1
-        baseline=tuple(range(lo,hi))
-        selected=baseline
-        anchor=entries[hi] if hi<len(paths) else end
-        if len(baseline)>MAX_GROUP_PATHS:
-            skipped+=1
-        elif len(baseline)>1:
-            choices=[baseline]
-            closed=all(entries[i]==exits[i] for i in baseline)
-            if method in ("greedy","hybrid"):
-                choices.append(_greedy(entries,exits,baseline,current))
-            if closed and method in ("flatcam","hybrid"):
-                choices.append(_flatcam_closed(entries,baseline,current))
-            selected=min(choices,key=lambda order:_travel(entries,exits,order,current,anchor))
-            if method=="hybrid":
-                selected=_relocate(entries,exits,selected,current,anchor)
-            if selected!=baseline:
-                changed+=1
-        ordered.extend(selected)
-        current=exits[selected[-1]]
-        lo=hi
-    result=tuple(ordered)
-    after=_travel(entries,exits,result,start,end)
-    # Final whole-route guard against rounding or unexpected interactions.
-    if after>before:
-        result,after,changed=original,before,0
-    return ForwardOrder(result,before,after,changed,skipped)
+    def route(strategy):
+        ordered=[]
+        current=start
+        changed=skipped=0
+        lo=0
+        while lo<len(paths):
+            hi=lo+1
+            while hi<len(paths) and passes[hi]==passes[lo]:
+                hi+=1
+            baseline=tuple(range(lo,hi))
+            selected=baseline
+            anchor=entries[hi] if hi<len(paths) else end
+            if len(baseline)>MAX_GROUP_PATHS:
+                skipped+=1
+            elif len(baseline)>1:
+                choices=[baseline]
+                closed=all(entries[i]==exits[i] for i in baseline)
+                if strategy in ("greedy","hybrid"):
+                    choices.append(_greedy(entries,exits,baseline,current))
+                if closed and strategy in ("flatcam","hybrid"):
+                    choices.append(_flatcam_closed(entries,baseline,current))
+                selected=min(choices,key=lambda order:_travel(entries,exits,order,current,anchor))
+                if strategy=="hybrid":
+                    selected=_relocate(entries,exits,selected,current,anchor)
+                if selected!=baseline:
+                    changed+=1
+            ordered.extend(selected)
+            current=exits[selected[-1]]
+            lo=hi
+        result=tuple(ordered)
+        after=_travel(entries,exits,result,start,end)
+        # Final whole-route guard against rounding or unexpected interactions.
+        if after>before:
+            result,after,changed=original,before,0
+        return ForwardOrder(result,before,after,changed,skipped)
+
+    result=route(method)
+    # Different pass endings can influence downstream costs. Compare full
+    # routes, not just per-pass improvements, before choosing the hybrid.
+    if method=="hybrid" and len(set(passes))>1:
+        result=min((result,route("greedy"),route("flatcam")),
+                   key=lambda report:report.candidate_rapid_mm)
+    return result
 
 
 def analyze_isolation_order(preview,*,start=(0.,0.),method="hybrid"):
