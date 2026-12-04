@@ -203,6 +203,53 @@ def benchmark(copper,board,tool,*,target_width_mm=.15,clearance_mm=.002,trials=3
                 note="Kernel-only timings include nominal sweep buffers, exact independent intersection/difference, scheduling and final assembly. Full reference time is a single context measurement, not an end-to-end speedup. Fixed, single tool, no probes; no production integration.")
 
 
+
+def benchmark_full(copper,board,tool,*,target_width_mm=.15,clearance_mm=.002,
+                   trials=3,workers=(2,4),progress=None):
+    """Compare the complete opt-in fixed planner, not only the residual kernel."""
+    workers=tuple(workers)
+    if tool.mode!="fixed" or type(trials) is not int or not 1<=trials<=9:
+        raise ValueError("Expected fixed tool and 1-9 trials")
+    if not workers or len(set(workers))!=len(workers) or any(type(n) is not int or not 2<=n<=8 for n in workers):
+        raise ValueError("Expected distinct parallel worker counts from 2 to 8")
+    timings={n:[] for n in (1,*workers)}
+    reference=None
+    for trial in range(trials):
+        modes=(1,*workers)
+        results={}
+        for n in modes if trial%2==0 else tuple(reversed(modes)):
+            if progress:
+                progress(f"Full isolation trial {trial+1}/{trials}, {n} worker(s)")
+            tick=perf_counter()
+            result=planner.plan_multi_tool_preview(
+                copper,board,(tool,),target_width_mm=target_width_mm,
+                clearance_mm=clearance_mm,allow_edge_overlap=True,residual_workers=n)
+            timings[n].append(perf_counter()-tick)
+            stage=result.stages[0]
+            if stage.rejection or len(stage.pass_reports)!=tool.passes or not stage.rings:
+                raise ValueError("Complete nonempty fixed plan required")
+            results[n]=result
+        if reference is None:
+            reference=results[1]
+        if any(value!=reference for value in results.values()):
+            raise AssertionError("Complete MultiToolPreview differs from sequential reference")
+    baseline=median(timings[1])
+    stage=reference.stages[0]
+    return dict(experimental_only=True,manufacturing_ready=False,
+                benchmark_scope="full_isolation_planner",exact_plan_equal=True,
+                settings=asdict(tool),target_width_mm=target_width_mm,
+                clearance_mm=clearance_mm,paths=len(stage.rings),
+                vertices=sum(len(r.coordinates) for r in stage.rings),
+                target_mm2=reference.target_mm2,residual_mm2=reference.residual_mm2,
+                pass_reports=[asdict(p) for p in stage.pass_reports],
+                trials=trials,batch_size=MAX_BATCH_PATHS,
+                methods={str(n):dict(planner_seconds=median(samples),
+                                     speedup=baseline/median(samples),
+                                     samples_seconds=samples)
+                         for n,samples in timings.items()},
+                note="Complete isolation planning including contour generation, swept-tool checks and residual calculation; excludes import, drill, cutout, GUI, NC and machine execution. Exact dataclass equality required; fixed, one tool, no probes.")
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project",type=Path)
@@ -213,9 +260,12 @@ def main():
     parser.add_argument("--overlap",type=float,default=.2)
     parser.add_argument("--workers",type=int,nargs="+",default=[2,4])
     parser.add_argument("--batch-size",type=int,default=32)
+    parser.add_argument("--full-planner",action="store_true",help="Benchmark complete opt-in fixed isolation planner")
     parser.add_argument("--trials",type=int,default=3)
     parser.add_argument("--output",type=Path)
     args=parser.parse_args()
+    if args.full_planner and args.batch_size!=MAX_BATCH_PATHS:
+        parser.error("Full planner uses its fixed bounded batch size")
     if args.output and args.output.exists():
         parser.error("Choose a new output file")
     if args.project:
@@ -232,9 +282,11 @@ def main():
         board=box(0,0,40,28)
         copper=unary_union([box(2+3*x,2+3*y,3+3*x,3+3*y)
                             for x in range(12) for y in range(8)])
-    report=benchmark(copper,board,planner.ToolSpec(args.diameter,args.passes,args.overlap,"fixed"),
-        target_width_mm=args.target,trials=args.trials,workers=args.workers,batch_size=args.batch_size,
-        progress=lambda msg:print(msg,file=sys.stderr,flush=True))
+    tool=planner.ToolSpec(args.diameter,args.passes,args.overlap,"fixed")
+    common=dict(target_width_mm=args.target,trials=args.trials,workers=args.workers,
+                progress=lambda msg:print(msg,file=sys.stderr,flush=True))
+    report=(benchmark_full(copper,board,tool,**common) if args.full_planner else
+            benchmark(copper,board,tool,batch_size=args.batch_size,**common))
     report.update(project=args.project.name if args.project else None,side=args.side)
     payload=json.dumps(report,indent=2,allow_nan=False)
     print(payload)
