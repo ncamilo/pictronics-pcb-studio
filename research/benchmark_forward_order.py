@@ -71,7 +71,7 @@ def unrestricted_flatcam(paths,groups,*,start=(0.,0.)):
 
 
 def compare_methods(paths,groups,*,trials=3):
-    methods=("greedy","flatcam","hybrid","projected")
+    methods=("greedy","flatcam","hybrid","projected","adaptive")
     times={m:[] for m in methods}
     results={}
     for trial in range(trials):
@@ -84,8 +84,9 @@ def compare_methods(paths,groups,*,trials=3):
             assert result.candidate_rapid_mm<=result.original_rapid_mm
             assert method not in results or result==results[method]
             results[method]=result
-    for method in ("hybrid","projected"):
+    for method in ("hybrid","projected","adaptive"):
         assert results[method].candidate_rapid_mm<=min(results[m].candidate_rapid_mm for m in ("greedy","flatcam"))
+    assert results["adaptive"].candidate_rapid_mm<=results["projected"].candidate_rapid_mm
     # A separate reference, not a candidate in the constrained optimizer.
     reference=None
     samples=[]
@@ -101,7 +102,7 @@ def compare_methods(paths,groups,*,trials=3):
     original=results["greedy"].original_rapid_mm
     closed=sum(p[0]==p[-1] for p in paths)
     return dict(paths=len(paths),closed_paths=closed,open_paths=len(paths)-closed,
-        comparison_note="The flatcam method optimizes only entirely closed groups. The projected method also proposes mixed-group permutations using vendor endpoints but discards all reversal bits. All four methods preserve original path direction and pass order.",
+        comparison_note="The flatcam method optimizes only entirely closed groups. The projected method also proposes mixed-group permutations using vendor endpoints but discards all reversal bits. Adaptive refines mixed groups with one directed relocation sweep and retains projected if better. All five methods preserve original path direction and pass order.",
         methods={m:summarize(results[m],median(times[m]),len(paths)) for m in methods},
         flatcam_unrestricted_reference=dict(candidate_rapid_mm=rapid,
             reduction_percent=100*(1-rapid/original) if original else 0.,
