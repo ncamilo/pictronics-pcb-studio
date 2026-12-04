@@ -943,7 +943,7 @@ class StudioWindow(QWidget):
     def open_cam(self):
         if self.project is None or self.project.outline is None:
             return
-        dialog=CamDialog(self.project,self)
+        dialog=CamDialog(self.project,self,frame=self.work_frame)
         if self.cam_geometry is not None:
             s=self.cam_geometry['settings']
             dialog.side.setCurrentIndex(dialog.side.findData(self.cam_geometry['side']))
