@@ -7,7 +7,7 @@ stages pass validation. No CNC execution or machine authorization.
 from dataclasses import asdict
 from itertools import pairwise
 from math import ceil
-from time import perf_counter
+from time import perf_counter, sleep
 import json
 import os
 from pathlib import Path
@@ -34,6 +34,27 @@ PATTERNS=dict(GRAMMAR)
 def require(ok,message):
     if not ok:
         raise ValueError(message)
+
+
+def rename_verified_directory(source, destination):
+    """Publish or move a verified bundle without copying partial output.
+
+    Windows scanners and other open handles can temporarily deny a rename.
+    Retry only explicit Windows access/sharing/lock errors, with bounded
+    backoff. Do not replace an existing destination or retry other failures.
+    The caller retains responsibility for private-directory cleanup.
+    """
+    delays=(0.05,0.1,0.2,0.4,0.8)
+    for attempt in range(len(delays)+1):
+        if os.path.lexists(destination):
+            raise FileExistsError(f"NC destination already exists: {destination}")
+        try:
+            os.rename(source,destination)
+            return
+        except OSError as exc:
+            if getattr(exc,"winerror",None) not in (5,32,33) or attempt==len(delays):
+                raise
+            sleep(delays[attempt])
 
 
 def _near(a,b):
@@ -395,7 +416,7 @@ def export_stream(directory,job,setup,settings,*,start_xy,frame=WorkFrame(),prog
             export_mode="streaming",estimated_event_upper_bound=budget,
             stream_event_limit=MAX_STREAM_EVENTS),indent=2,allow_nan=False)+"\n",encoding="utf-8")
         require(not final.exists(),"NC destination already exists")
-        os.rename(root,final)
+        rename_verified_directory(root,final)
         if profile is not None:
             profile["publish_seconds"]=perf_counter()-phase_start
             profile["total_seconds"]=perf_counter()-started
