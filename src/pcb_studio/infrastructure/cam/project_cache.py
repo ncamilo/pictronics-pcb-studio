@@ -95,8 +95,35 @@ def engine_fingerprint():
     return h.hexdigest()
 
 
+def _single_face_cache_identity(settings):
+    """Normalize exact integer/float equivalents only in CAM dimensions.
+
+    Qt spin boxes return floats, while callers and archives may supply ints.
+    Keep pass counts, booleans, other recipe types and fractional coordinates
+    distinct; never round a dimension or mutate the caller's recipe.
+    """
+    dimensions=("diameter","target","overlap","cutter","stock_margin","tab_width")
+    required=set(dimensions)|{"side","passes","tab_anchors"}
+    if type(settings) is not dict or set(settings) not in (required,required|{"isolation_mode"}):
+        return settings
+
+    def number(value):
+        if type(value) is float and value.is_integer() and abs(value)<=2**53:
+            return int(value)
+        return value
+
+    identity=dict(settings)
+    for field in dimensions:
+        identity[field]=number(settings[field])
+    anchors=settings["tab_anchors"]
+    if isinstance(anchors,(tuple,list)) and all(
+            isinstance(xy,(tuple,list)) and len(xy)==2 for xy in anchors):
+        identity["tab_anchors"]=tuple(tuple(number(v) for v in xy) for xy in anchors)
+    return identity
+
+
 def cache_key(name,sources,settings):
-    record = {"engine":engine_fingerprint(),"name":name,"cam":settings,
+    record = {"engine":engine_fingerprint(),"name":name,"cam":_single_face_cache_identity(settings),
               "sources":[[s["role"],s["name"],s["sha256"],s.get("repair_outline",False)] for s in sources]}
     return sha256(json.dumps(record,sort_keys=True,allow_nan=False,
                               separators=(",",":")).encode()).hexdigest()
