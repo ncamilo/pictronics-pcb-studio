@@ -259,8 +259,23 @@ def test_double_side_nc_export_and_atomic_failure(tmp_path,monkeypatch,mirror):
     bottom_params=tuple(ProcessSettings(.12,.12,40,12000,80) if s.operation=="isolation"
                         else ProcessSettings(1.6,.8,40,12000,None if s.operation=="drill" else 80)
                         for s in bottom.stages)
-    messages=[]
-    folder=export_double_side_nc(tmp_path,job,setup,top_params,setup,bottom_params,progress=messages.append)
+    # Inject a transient denial at every publication/move, including both faces.
+    actual_rename=nc_stream.os.rename
+    retried=set()
+    def transient_rename(src,dst):
+        if dst not in retried:
+            retried.add(dst)
+            error=PermissionError("simulated Windows directory lock")
+            error.winerror=5
+            raise error
+        actual_rename(src,dst)
+    with monkeypatch.context() as patch:
+        patch.setattr(nc_stream.os,"rename",transient_rename)
+        patch.setattr(nc_stream,"sleep",lambda delay:None)
+        messages=[]
+        folder=export_double_side_nc(tmp_path,job,setup,top_params,setup,bottom_params,progress=messages.append)
+    assert len(retried)==5
+    assert set(tmp_path.iterdir())=={folder}
     manifest=json.loads((folder/"manifest.json").read_text())
     assert manifest["manufacturing_ready"] is False and manifest["spindle_commands"] is False
     assert [p["name"] for p in manifest["phases"]]==[p.name for p in job.phases]
@@ -494,3 +509,75 @@ def test_offline_cam_parallel_saved_recipe_regression():
     assert load({"cam":saved},args)["side"]=="top"
     with pytest.raises(ValueError,match="Unexpected saved CAM runtime setting"):
         load({"cam":dict(saved,residual_workers=4)},args)
+
+
+@pytest.mark.parametrize("winerror",[5,32,33])
+def test_verified_nc_rename_retries_windows_lock(tmp_path,monkeypatch,winerror):
+    from pcb_studio.infrastructure.cam import nc_stream
+    source=tmp_path/"private"
+    source.mkdir()
+    (source/"manifest.json").write_text("verified")
+    dest=tmp_path/"published"
+    actual=nc_stream.os.rename
+    calls=[]
+    delays=[]
+    def rename(src,dst):
+        calls.append((src,dst))
+        if len(calls)<=2:
+            error=PermissionError("simulated Windows lock")
+            error.winerror=winerror
+            raise error
+        actual(src,dst)
+    monkeypatch.setattr(nc_stream.os,"rename",rename)
+    monkeypatch.setattr(nc_stream,"sleep",delays.append)
+    nc_stream.rename_verified_directory(source,dest)
+    assert calls==[(source,dest)]*3
+    assert delays==[.05,.1]
+    assert not source.exists() and (dest/"manifest.json").read_text()=="verified"
+
+
+@pytest.mark.parametrize("winerror,attempts",[ (5,6),(2,1),(None,1)])
+def test_verified_nc_rename_propagates_failure(tmp_path,monkeypatch,winerror,attempts):
+    from pcb_studio.infrastructure.cam import nc_stream
+    source=tmp_path/"private"
+    source.mkdir()
+    dest=tmp_path/"published"
+    calls=[]
+    delays=[]
+    error=PermissionError("simulated permanent error")
+    if winerror is not None:
+        error.winerror=winerror
+    def rename(src,dst):
+        calls.append((src,dst))
+        raise error
+    monkeypatch.setattr(nc_stream.os,"rename",rename)
+    monkeypatch.setattr(nc_stream,"sleep",delays.append)
+    with pytest.raises(PermissionError) as caught:
+        nc_stream.rename_verified_directory(source,dest)
+    assert caught.value is error
+    assert len(calls)==attempts and len(delays)==attempts-1
+    assert source.is_dir() and not dest.exists()
+
+
+def test_verified_nc_rename_never_replaces_destination(tmp_path,monkeypatch):
+    from pcb_studio.infrastructure.cam import nc_stream
+    source=tmp_path/"private"
+    source.mkdir()
+    dest=tmp_path/"published"
+    delays=[]
+    calls=[]
+    def rename(src,dst):
+        calls.append((src,dst))
+        error=PermissionError("simulated Windows lock")
+        error.winerror=5
+        raise error
+    def appear(delay):
+        delays.append(delay)
+        dest.mkdir()
+        (dest/"existing.txt").write_text("keep")
+    monkeypatch.setattr(nc_stream.os,"rename",rename)
+    monkeypatch.setattr(nc_stream,"sleep",appear)
+    with pytest.raises(FileExistsError):
+        nc_stream.rename_verified_directory(source,dest)
+    assert len(calls)==1 and delays==[.05]
+    assert source.is_dir() and (dest/"existing.txt").read_text()=="keep"
