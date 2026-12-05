@@ -308,13 +308,19 @@ def _cacheable_job(job):
 
 
 def plan_cached_cam(project,sources,*,side,diameter,target,passes,overlap,cutter,
-                    stock_margin,tab_anchors=(),tab_width=2.0,isolation_mode="legacy",progress=None):
+                    stock_margin,tab_anchors=(),tab_width=2.0,isolation_mode="legacy",progress=None,
+                    residual_workers=1):
     """Worker-safe direct CAM cache; source-backed projects only.
 
     Return geometry, job, status and elapsed worker seconds. Saving an
     archive is independent of caching. In-memory projects without original
-    sources still use the ordinary planner.
+    sources still use the ordinary planner. Worker count is runtime-only,
+    not a cache key or saved geometry setting.
     """
+    if type(residual_workers) is not int or not 1<=residual_workers<=8:
+        raise ValueError("Expected 1-8 residual workers")
+    if residual_workers>1 and isolation_mode!="fixed":
+        raise ValueError("Parallel residual CAM requires fixed isolation mode")
     started=perf_counter()
     settings=dict(side=side,diameter=diameter,target=target,passes=passes,
                   overlap=overlap,cutter=cutter,stock_margin=stock_margin,
@@ -343,7 +349,10 @@ def plan_cached_cam(project,sources,*,side,diameter,target,passes,overlap,cutter
         except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError):
             pass
         status="CAM cache miss"
-    cam,job=plan_geometry_job(project,progress=progress,**settings)
+    if progress:
+        progress(f"Calculating CAM with {residual_workers} residual worker(s)")
+    runtime={"residual_workers":residual_workers} if residual_workers!=1 else {}
+    cam,job=plan_geometry_job(project,progress=progress,**settings,**runtime)
     if key is not None and _cacheable_job(job):
         # Confirm that the in-memory project still corresponds to the source
         # identity before storing it under that identity. Usually import
