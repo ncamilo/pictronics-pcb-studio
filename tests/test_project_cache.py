@@ -371,3 +371,73 @@ def test_isolation_mode_separates_cache_and_project(window,local_cache,tmp_path)
     assert json.loads(path.read_text())["cam"]["isolation_mode"]=="fixed"
     assert window.read_project(path)
     assert window.cam_geometry==before
+
+
+@pytest.mark.parametrize("workers",[2,4])
+def test_parallel_cam_runtime_cache_and_async_dialog(window,local_cache,tmp_path,monkeypatch,workers):
+    from pcb_studio.presentation.cam_dialog import CamDialog
+    from threading import get_ident
+    assert load(window)
+    settings=SETTINGS|{"isolation_mode":"fixed","passes":3}
+    # Independent serial calculation, without seeding the CAM cache.
+    monkeypatch.setenv("PCB_STUDIO_DISABLE_CACHE","1")
+    assert window.generate_cam(**settings),window.message.text()
+    baseline=(window.cam_geometry,window.cam_job)
+    monkeypatch.delenv("PCB_STUDIO_DISABLE_CACHE")
+    actual=pf.plan_geometry_job
+    calls=[]
+    main_thread=get_ident()
+    def tracked(*args,**kw):
+        calls.append((get_ident(),kw.get("residual_workers",1)))
+        return actual(*args,**kw)
+    monkeypatch.setattr(pf,"plan_geometry_job",tracked)
+    def select(dialog):
+        assert dialog.residual_worker_selection()==1
+        dialog.workers.setCurrentIndex(dialog.workers.findData(workers))
+        assert dialog.residual_worker_selection()==workers
+        dialog.accept()
+        return dialog.result()
+    monkeypatch.setattr(CamDialog,"exec",select)
+    # open_cam restores the previous fixed geometry recipe, not runtime settings.
+    window.open_cam()
+    wait_until(lambda:not window.busy)
+    assert len(calls)==1 and calls[0][0]!=main_thread and calls[0][1]==workers
+    assert (window.cam_geometry,window.cam_job)==baseline
+    assert "CAM cache saved" in window.message.text()
+    assert f"Residual workers: {workers}" in window.message.text()
+    assert "residual_workers" not in window.cam_geometry["settings"]
+    path=tmp_path/"parallel.pcbstudio.json"
+    window.write_project(path)
+    assert "residual_workers" not in json.loads(path.read_text())["cam"]
+    assert window.generate_cam(**settings)
+    assert len(calls)==1 and "CAM cache hit" in window.message.text()
+    assert "no CAM recalculation" in window.message.text()
+    assert (window.cam_geometry,window.cam_job)==baseline
+    assert pc.cache_inventory()[0]==2
+    # Invalid runtime settings must not be bypassed by a warm cache.
+    for invalid in (True,0,9):
+        with pytest.raises(ValueError,match="residual workers"):
+            pf.plan_cached_cam(window.project,window.project_sources,
+                               **settings,residual_workers=invalid)
+    for mode in ("legacy","adaptive"):
+        with pytest.raises(ValueError,match="fixed isolation mode"):
+            pf.plan_cached_cam(window.project,window.project_sources,
+                               **(settings|{"isolation_mode":mode}),residual_workers=workers)
+    assert len(calls)==1
+
+
+def test_cam_performance_selector_restricted_to_fixed(window):
+    from pcb_studio.presentation.cam_dialog import CamDialog
+    assert load(window)
+    dialog=CamDialog(window.project)
+    assert dialog.workers.isEnabled() and dialog.residual_worker_selection()==1
+    assert [dialog.workers.itemData(i) for i in range(dialog.workers.count())]==[1,2,4]
+    dialog.workers.setCurrentIndex(dialog.workers.findData(4))
+    assert dialog.residual_worker_selection()==4
+    assert "residual_workers" not in dialog.selection()
+    for mode in ("adaptive","legacy"):
+        dialog.mode.setCurrentIndex(dialog.mode.findData(mode))
+        assert not dialog.workers.isEnabled() and dialog.residual_worker_selection()==1
+    dialog.mode.setCurrentIndex(dialog.mode.findData("fixed"))
+    assert dialog.workers.isEnabled() and dialog.residual_worker_selection()==1
+    dialog.close()
