@@ -335,6 +335,24 @@ def test_double_side_nc_export_and_atomic_failure(tmp_path,monkeypatch,mirror):
     before=set(tmp_path.iterdir())
     with pytest.raises(ValueError,match="thickness"):
         export_double_side_nc(tmp_path,job,setup,top_params,DepthSetup(2,3,.1),bottom_params)
+    # A persistent denial on a face move or final publish must not leak
+    # any partially published bundle or modify an earlier successful export.
+    for blocked in ("04-bottom","final"):
+        failures=[]
+        def denied_rename(src,dst):
+            if (blocked=="04-bottom" and dst.name==blocked or
+                    blocked=="final" and dst.name.startswith("pcb-double-nc-preview-")):
+                failures.append(dst)
+                error=PermissionError("simulated persistent directory lock")
+                error.winerror=5
+                raise error
+            actual_rename(src,dst)
+        with monkeypatch.context() as patch:
+            patch.setattr(nc_stream.os,"rename",denied_rename)
+            patch.setattr(nc_stream,"sleep",lambda delay:None)
+            with pytest.raises(PermissionError,match="persistent directory lock"):
+                export_double_side_nc(tmp_path,job,setup,top_params,setup,bottom_params)
+        assert len(failures)==6 and set(tmp_path.iterdir())==before
     actual=nc_stream.export_stream
     def fail_bottom(directory,face,*args,**kwargs):
         if face.copper_side=="bottom":
