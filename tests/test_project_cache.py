@@ -409,11 +409,17 @@ def test_parallel_cam_runtime_cache_and_async_dialog(window,local_cache,tmp_path
     path=tmp_path/"parallel.pcbstudio.json"
     window.write_project(path)
     assert "residual_workers" not in json.loads(path.read_text())["cam"]
+    assert pc.cache_inventory()[0]==2
+    assert pc.cache_key(window.project.name,window.project_sources,settings)==pc.cache_key(
+        window.project.name,window.project_sources,json.loads(path.read_text())["cam"])
     assert window.generate_cam(**settings)
     assert len(calls)==1 and "CAM cache hit" in window.message.text()
     assert "no CAM recalculation" in window.message.text()
     assert (window.cam_geometry,window.cam_job)==baseline
     assert pc.cache_inventory()[0]==2
+    assert window.read_project(path)
+    assert "Local cache hit" in window.message.text()
+    assert (window.cam_geometry,window.cam_job)==baseline and len(calls)==1
     # Invalid runtime settings must not be bypassed by a warm cache.
     for invalid in (True,0,9):
         with pytest.raises(ValueError,match="residual workers"):
@@ -441,3 +447,28 @@ def test_cam_performance_selector_restricted_to_fixed(window):
     dialog.mode.setCurrentIndex(dialog.mode.findData("fixed"))
     assert dialog.workers.isEnabled() and dialog.residual_worker_selection()==1
     dialog.close()
+
+
+def test_single_face_cache_key_exact_numeric_equivalence():
+    from copy import deepcopy
+    from math import nextafter,inf
+    recipe=SETTINGS|{"isolation_mode":"fixed","passes":3}
+    ui=recipe|{"cutter":1.0,"stock_margin":3.0,"tab_width":2.0,
+               "tab_anchors":tuple(tuple(float(v) for v in xy) for xy in recipe["tab_anchors"])}
+    before=deepcopy(ui)
+    sources=[dict(role="bottom",name="bottom.gbr",sha256="a"*64)]
+    def key(settings):
+        return pc.cache_key("test",sources,settings)
+    assert key(recipe)==key(ui)==key(json.loads(json.dumps(ui)))
+    assert ui==before and type(ui["cutter"]) is float
+    for changed in ({"cutter":nextafter(1.0,inf)},{"stock_margin":3.000000000000001},
+                    {"tab_width":2.01},{"passes":3.0},{"passes":True},{"cutter":True},
+                    {"isolation_mode":"adaptive"},{"side":"top"},
+                    {"tab_anchors":((15.000000000000002,0),*recipe["tab_anchors"][1:])}):
+        assert key(recipe|changed)!=key(recipe),changed
+    assert key(None)!=key(recipe)
+    assert pc.cache_key("other",sources,recipe)!=key(recipe)
+    assert pc.cache_key("test",[sources[0]|{"sha256":"b"*64}],recipe)!=key(recipe)
+    # Do not rewrite arbitrary cache namespaces or unknown recipes.
+    assert key({"kind":"other","cutter":1})!=key({"kind":"other","cutter":1.0})
+    assert key(recipe|{"unknown":1,"cutter":1})!=key(recipe|{"unknown":1,"cutter":1.0})
