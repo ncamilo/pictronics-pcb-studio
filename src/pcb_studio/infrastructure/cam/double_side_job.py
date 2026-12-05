@@ -1,4 +1,5 @@
 """Offline double-side CAM sequence. No executable NC or hardware actions."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from shapely.geometry import Point, LineString
 from pcb_studio.domain.pcb import BoardOutline, outline_boards
@@ -63,28 +64,62 @@ class DoubleSideJob:
 
 def plan_double_side_job(project, registration: RegistrationSettings, *,
                          top_tools, bottom_tools, top_target_mm, bottom_target_mm,
-                         cutout_diameter_mm, tabs=(), progress=None):
+                         cutout_diameter_mm, tabs=(), progress=None, parallel=False):
     """Compute two isolations and one shared drill/cutout plan in source XY.
 
     Register and flip are explicit manual phases, without motion instructions.
     Stock is exactly the rectangular fixture from the registration settings.
+    Experimental parallel mode builds independent GEOS geometry on each worker.
+    Progress callbacks stay on the calling thread (buffered by face in parallel).
     """
+    if type(parallel) is not bool:
+        raise ValueError("Invalid parallel planning setting")
     fixture = registration.for_project(project)
     xs,ys=zip(*(xy for board in outline_boards(project.outline) for xy in board.exterior))
     a,b,c,d=registration.stock_bounds((min(xs),min(ys),max(xs),max(ys)))
     stock=BoardOutline("nominal registration stock",((a,b),(c,b),(c,d),(a,d),(a,b)))
     top=next(layer for layer in project.copper if layer.side=="top")
     bottom=next(layer for layer in project.copper if layer.side=="bottom")
-    if progress:
-        progress("Planning top isolation")
-    top_isolation,top_stages,top_diagnostics=plan_isolation_stages(
-        geometry_from_copper(top),geometry_from_outline(project.outline),tuple(top_tools),
-        target_width_mm=top_target_mm,progress=progress)
-    if progress:
-        progress("Planning bottom isolation and shared drilling/cutout")
-    job=plan_job_preview(replace(project,copper=(bottom,)),stock,
-                         isolation_tools=tuple(bottom_tools),target_width_mm=bottom_target_mm,
-                         cutout_diameter_mm=cutout_diameter_mm,tabs=tuple(tabs),progress=progress)
+    top_tools,bottom_tools,tabs=tuple(top_tools),tuple(bottom_tools),tuple(tabs)
+    def plan_top(report):
+        if report:
+            report("Planning top isolation")
+        return plan_isolation_stages(
+            geometry_from_copper(top),geometry_from_outline(project.outline),top_tools,
+            target_width_mm=top_target_mm,progress=report)
+
+    def plan_bottom(report):
+        if report:
+            report("Planning bottom isolation and shared drilling/cutout")
+        return plan_job_preview(replace(project,copper=(bottom,)),stock,
+            isolation_tools=bottom_tools,target_width_mm=bottom_target_mm,
+            cutout_diameter_mm=cutout_diameter_mm,tabs=tabs,progress=report)
+
+    if parallel:
+        # Only immutable domain records cross the worker boundary. Prepared
+        # GEOS geometry and temporary buffers are built and used within a face.
+        # Preserve deterministic progress attribution and exception precedence.
+        top_messages,bottom_messages=[],[]
+        if progress:
+            progress("Planning both faces concurrently (experimental)")
+        with ThreadPoolExecutor(max_workers=2,thread_name_prefix="pcb-face") as executor:
+            top_future=executor.submit(plan_top,top_messages.append if progress else None)
+            bottom_future=executor.submit(plan_bottom,bottom_messages.append if progress else None)
+            try:
+                top_isolation,top_stages,top_diagnostics=top_future.result()
+            finally:
+                if progress:
+                    for message in top_messages:
+                        progress(message)
+            try:
+                job=bottom_future.result()
+            finally:
+                if progress:
+                    for message in bottom_messages:
+                        progress(message)
+    else:
+        top_isolation,top_stages,top_diagnostics=plan_top(progress)
+        job=plan_bottom(progress)
     # Check the full compensated cutting path, including tool and pin radii.
     # Clamps, Z, stock flatness and actual pin fit are not modeled.
     minimum=(fixture.pin_diameter_mm+job.cutout.diameter_mm)/2+fixture.clearance_mm

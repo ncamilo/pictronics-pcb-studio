@@ -452,7 +452,7 @@ class StudioWindow(QWidget):
             record_run(operation=self._task_name,outcome=outcome,
                        cache_status=worker.result[1] if job is not None else None,
                        worker_s=worker.seconds,view_update_s=view_seconds if error is None else None,
-                       total_s=total_seconds,**counts)
+                       total_s=total_seconds,**worker.metrics,**counts)
             if error is None:
                 self.message.setText(self.message.text()+f" | View update {view_seconds:.2f} s")
         self.task_progress.setRange(0,100)
@@ -1025,32 +1025,35 @@ class StudioWindow(QWidget):
             except ValueError as exc:
                 self.message.setText(f"CAM settings failed: {exc}")
                 return
-            self.start_cam(**settings)
+            self.start_cam(residual_workers=dialog.residual_worker_selection(),**settings)
 
-    def start_cam(self,**settings):
+    def start_cam(self,*,residual_workers=1,**settings):
         from pcb_studio.infrastructure.cam.project_file import plan_cached_cam
         project,sources=self.project,self.project_sources
-        return self.start_task("CAM",lambda report:plan_cached_cam(project,sources,progress=report,**settings),
-                               self.apply_cached_cam)
+        return self.start_task("CAM",lambda report:plan_cached_cam(project,sources,progress=report,
+                               residual_workers=residual_workers,**settings),
+                               lambda result:self.apply_cached_cam(result,residual_workers=residual_workers))
 
-    def generate_cam(self,**settings):
+    def generate_cam(self,*,residual_workers=1,**settings):
         try:
             from pcb_studio.infrastructure.cam.project_file import plan_cached_cam
-            result=plan_cached_cam(self.project,self.project_sources,**settings)
+            result=plan_cached_cam(self.project,self.project_sources,residual_workers=residual_workers,**settings)
         except Exception as exc:
             self.message.setText(f"CAM preview failed: {exc}")
             return False
-        self.apply_cached_cam(result)
+        self.apply_cached_cam(result,residual_workers=residual_workers)
         return True
 
-    def apply_cached_cam(self,result):
+    def apply_cached_cam(self,result,*,residual_workers=1):
         cam,job,status,seconds=result
         self.apply_cam(cam,job)
         if status=="CAM cache hit":
             self._cam_cache_hits+=1
         elif status.startswith("CAM cache "):
             self._cam_cache_misses+=1
-        self.message.setText(self.message.text()+f" | {status} | Worker {seconds:.2f} s")
+        detail=(" | Cached geometry; no CAM recalculation" if status=="CAM cache hit" else
+                f" | Residual workers: {residual_workers}")
+        self.message.setText(self.message.text()+f" | {status} | Worker {seconds:.2f} s"+detail)
 
     def apply_cam(self,result,job):
         self.leave_gpu_view()

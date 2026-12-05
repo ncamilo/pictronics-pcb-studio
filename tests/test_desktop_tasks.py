@@ -1031,3 +1031,66 @@ def test_live_dry_run_ui_supervised_worker(window,monkeypatch):
             d.disconnect_port()
             wait_until(lambda:d.worker is None)
         d.close()
+
+
+def test_face_timing_worker_distinguishes_both_faces():
+    from pcb_studio.presentation.task_worker import TaskWorker
+    worker=TaskWorker(lambda progress:None)
+    worker.report("Planning top isolation")
+    worker.report("Isolation and residual coverage: 12.25 s")
+    worker.report("Planning bottom isolation and shared drilling/cutout")
+    worker.report("Drilling paths: 1.50 s")
+    worker.report("Isolation and residual coverage: 21.50 s")
+    assert worker.metrics==dict(top_isolation_s=12.25,bottom_isolation_s=21.5,
+                                isolation_s=33.75,drilling_s=1.5)
+    cached=TaskWorker(lambda progress:None)
+    cached.report("Double-sided CAM cache hit")
+    assert cached.metrics=={}
+
+
+def test_face_timing_history_migrates_existing_database(tmp_path,monkeypatch):
+    import sqlite3
+    from pcb_studio.infrastructure.persistence import performance as perf
+    path=tmp_path/"legacy.sqlite3"
+    monkeypatch.setenv("PCB_STUDIO_PERF_HISTORY",str(path))
+    monkeypatch.delenv("PCB_STUDIO_DISABLE_PERF_HISTORY",raising=False)
+    with sqlite3.connect(path) as db:
+        legacy=[name for name in perf.COLUMNS if name not in perf.FACE_COLUMNS]
+        db.execute("CREATE TABLE runs (id INTEGER PRIMARY KEY, "+",".join(
+            name+(" REAL" if name.endswith("_s") else " TEXT") for name in legacy)+")")
+        db.execute("INSERT INTO runs (operation,total_s) VALUES ('CAM',10)")
+    rows=perf.read_history()
+    assert len(rows)==1 and rows[0]["total_s"]==10
+    assert all(rows[0][key] is None for key in perf.FACE_COLUMNS)
+    assert perf.record_run(operation="Double-sided CAM",total_s=30,top_isolation_s=10,
+                           bottom_isolation_s=15,isolation_s=25)
+    rows=perf.read_history()
+    assert len(rows)==2 and rows[0]["top_isolation_s"]==10 and rows[0]["bottom_isolation_s"]==15
+    assert rows[1]["total_s"]==10
+    assert perf.export_csv(tmp_path/"timings.csv")==2
+
+
+def test_double_cam_persists_face_metrics(window,tmp_path,monkeypatch):
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.infrastructure.cam.multi_tool_preview import ToolSpec
+    from pcb_studio.infrastructure.persistence import performance as perf
+    from pcb_studio.presentation.cache_dialog import CacheDialog
+    monkeypatch.setenv("PCB_STUDIO_PERF_HISTORY",str(tmp_path/"face.sqlite3"))
+    monkeypatch.delenv("PCB_STUDIO_DISABLE_PERF_HISTORY",raising=False)
+    monkeypatch.setenv("PCB_STUDIO_DISABLE_CACHE","1")
+    top=tmp_path/"top.gbr"
+    top.write_bytes((ROOT/"bottom.gbr").read_bytes())
+    assert load(window,top=str(top))
+    window.registration=RegistrationSettings((10.,)*4,"x",3.,1.)
+    assert window.start_double_cam(top_tools=(ToolSpec(.4),),bottom_tools=(ToolSpec(.3),),
+        top_target_mm=.4,bottom_target_mm=.3,cutout_diameter_mm=1.,tabs=())
+    wait_until(lambda:not window.busy)
+    assert window.double_cam_job is not None,window.message.text()
+    latest=perf.read_history()[0]
+    assert latest["operation"]=="Double-sided CAM" and latest["outcome"]=="complete"
+    assert latest["top_isolation_s"]>=0 and latest["bottom_isolation_s"]>=0
+    assert latest["isolation_s"]==pytest.approx(latest["top_isolation_s"]+latest["bottom_isolation_s"])
+    assert latest["geometry_s"]>=0 and latest["cutout_s"]>=0 and latest["drilling_s"]>=0
+    dialog=CacheDialog(parent=window)
+    assert "Isolation: Top" in dialog.history.text() and "Bottom" in dialog.history.text()
+    dialog.close()

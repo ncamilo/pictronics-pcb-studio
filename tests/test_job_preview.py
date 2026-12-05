@@ -166,8 +166,9 @@ def test_fixed_open_paths_export_offline_nc():
     assert nc.count("G0 Z3.000000")==len(paths)+1
 
 
+@pytest.mark.parametrize("parallel",[False,True])
 @pytest.mark.parametrize("mirror",["x","y"])
-def test_double_side_job_sequence_and_coordinates(mirror,monkeypatch):
+def test_double_side_job_sequence_and_coordinates(mirror,monkeypatch,parallel):
     from pcb_studio.domain.work_frame import RegistrationSettings
     from pcb_studio.infrastructure.cam.double_side_job import plan_double_side_job
     from pcb_studio.infrastructure.cam import job_preview
@@ -183,7 +184,7 @@ def test_double_side_job_sequence_and_coordinates(mirror,monkeypatch):
     settings=RegistrationSettings((10.,11.,12.,13.),mirror,3.,1.)
     result=plan_double_side_job(project,settings,top_tools=(ToolSpec(0.4),),
         bottom_tools=(ToolSpec(0.3),),top_target_mm=0.4,bottom_target_mm=0.3,
-        cutout_diameter_mm=1,tabs=TABS)
+        cutout_diameter_mm=1,tabs=TABS,parallel=parallel)
     assert counts=={"drill":1,"cutout":1}
     assert [p.name for p in result.phases]==["registration","top_isolation","manual_flip",
                                            "bottom_isolation","drilling","cutout"]
@@ -258,8 +259,23 @@ def test_double_side_nc_export_and_atomic_failure(tmp_path,monkeypatch,mirror):
     bottom_params=tuple(ProcessSettings(.12,.12,40,12000,80) if s.operation=="isolation"
                         else ProcessSettings(1.6,.8,40,12000,None if s.operation=="drill" else 80)
                         for s in bottom.stages)
-    messages=[]
-    folder=export_double_side_nc(tmp_path,job,setup,top_params,setup,bottom_params,progress=messages.append)
+    # Inject a transient denial at every publication/move, including both faces.
+    actual_rename=nc_stream.os.rename
+    retried=set()
+    def transient_rename(src,dst):
+        if dst not in retried:
+            retried.add(dst)
+            error=PermissionError("simulated Windows directory lock")
+            error.winerror=5
+            raise error
+        actual_rename(src,dst)
+    with monkeypatch.context() as patch:
+        patch.setattr(nc_stream.os,"rename",transient_rename)
+        patch.setattr(nc_stream,"sleep",lambda delay:None)
+        messages=[]
+        folder=export_double_side_nc(tmp_path,job,setup,top_params,setup,bottom_params,progress=messages.append)
+    assert len(retried)==5
+    assert set(tmp_path.iterdir())=={folder}
     manifest=json.loads((folder/"manifest.json").read_text())
     assert manifest["manufacturing_ready"] is False and manifest["spindle_commands"] is False
     assert [p["name"] for p in manifest["phases"]]==[p.name for p in job.phases]
@@ -319,6 +335,24 @@ def test_double_side_nc_export_and_atomic_failure(tmp_path,monkeypatch,mirror):
     before=set(tmp_path.iterdir())
     with pytest.raises(ValueError,match="thickness"):
         export_double_side_nc(tmp_path,job,setup,top_params,DepthSetup(2,3,.1),bottom_params)
+    # A persistent denial on a face move or final publish must not leak
+    # any partially published bundle or modify an earlier successful export.
+    for blocked in ("04-bottom","final"):
+        failures=[]
+        def denied_rename(src,dst):
+            if (blocked=="04-bottom" and dst.name==blocked or
+                    blocked=="final" and dst.name.startswith("pcb-double-nc-preview-")):
+                failures.append(dst)
+                error=PermissionError("simulated persistent directory lock")
+                error.winerror=5
+                raise error
+            actual_rename(src,dst)
+        with monkeypatch.context() as patch:
+            patch.setattr(nc_stream.os,"rename",denied_rename)
+            patch.setattr(nc_stream,"sleep",lambda delay:None)
+            with pytest.raises(PermissionError,match="persistent directory lock"):
+                export_double_side_nc(tmp_path,job,setup,top_params,setup,bottom_params)
+        assert len(failures)==6 and set(tmp_path.iterdir())==before
     actual=nc_stream.export_stream
     def fail_bottom(directory,face,*args,**kwargs):
         if face.copper_side=="bottom":
@@ -368,3 +402,200 @@ def test_legacy_still_rejects_small_exterior_overlap():
         (CopperPolygon(rect(-.11,3,4,4)),)),))
     with pytest.raises(ValueError,match="Copper outside board material"):
         plan(project)
+
+
+@pytest.mark.parametrize("mirror",["x","y"])
+@pytest.mark.parametrize("mode",["legacy","fixed","adaptive"])
+def test_parallel_faces_equal_sequential_job(mirror,mode):
+    from threading import get_ident
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.infrastructure.cam.double_side_job import plan_double_side_job
+    top=CopperLayer("top","top",(CopperPolygon(rect(4,4,4,4)),CopperPolygon(rect(9,3,2,2))))
+    bottom=CopperLayer("bottom","bottom",(CopperPolygon(rect(20,4,4,4)),))
+    project=replace(PROJECT,copper=(top,bottom))
+    fixture=RegistrationSettings((10.,11.,12.,13.),mirror,3.,1.)
+    settings=dict(top_tools=(ToolSpec(.15,3,.2,mode),),
+                  bottom_tools=(ToolSpec(.3,2,.2,mode),),
+                  top_target_mm=.3,bottom_target_mm=.4,cutout_diameter_mm=1,tabs=TABS)
+    serial=plan_double_side_job(project,fixture,**settings)
+    caller=get_ident()
+    messages=[]
+    def report(message):
+        assert get_ident()==caller
+        messages.append(message)
+    parallel=plan_double_side_job(project,fixture,parallel=True,progress=report,**settings)
+    assert serial==parallel
+    for a,b in zip(serial.phases,parallel.phases):
+        for x,y in zip(a.stages,b.stages):
+            assert serial.paths_work(a,x)==parallel.paths_work(b,y)
+    assert messages.index("Planning top isolation")<messages.index(
+        "Planning bottom isolation and shared drilling/cutout")
+    assert sum(m.startswith("Isolation and residual coverage: ") for m in messages)==2
+    assert not parallel.manufacturing_ready
+
+
+def test_parallel_faces_actually_overlap_and_do_not_share_geos(monkeypatch):
+    from threading import Barrier,get_ident
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.infrastructure.cam import double_side_job as module,job_preview
+    fixture=RegistrationSettings((10.,)*4,"x",3.,1.)
+    project=replace(PROJECT,copper=(COPPER,replace(COPPER,side="bottom")))
+    args=dict(top_tools=(ToolSpec(.4),),bottom_tools=(ToolSpec(.4),),
+              top_target_mm=.4,bottom_target_mm=.4,cutout_diameter_mm=1,tabs=TABS)
+    barrier=Barrier(2,timeout=15)
+    observed={}
+    original=job_preview.plan_isolation_stages
+    def tracked(face):
+        def run(copper,board,*a,**kw):
+            observed[face]=(get_ident(),copper,board)
+            barrier.wait()
+            return original(copper,board,*a,**kw)
+        return run
+    monkeypatch.setattr(module,"plan_isolation_stages",tracked("top"))
+    monkeypatch.setattr(job_preview,"plan_isolation_stages",tracked("bottom"))
+    result=module.plan_double_side_job(project,fixture,parallel=True,**args)
+    a,b=observed["top"],observed["bottom"]
+    assert a[0]!=b[0] and a[1] is not b[1] and a[2] is not b[2]
+    assert result.isolation_complete
+
+
+@pytest.mark.parametrize("parallel",[False,True])
+def test_double_face_failure_never_returns_partial_job(parallel):
+    from pcb_studio.domain.work_frame import RegistrationSettings
+    from pcb_studio.infrastructure.cam.double_side_job import plan_double_side_job
+    project=replace(PROJECT,copper=(COPPER,replace(COPPER,side="bottom")),
+                    drills=(DrillLayer("bad",(Drill((.1,5),1.),)),))
+    with pytest.raises(ValueError):
+        plan_double_side_job(project,RegistrationSettings((10.,)*4,"x",3.,1.),
+            top_tools=(ToolSpec(.4),),bottom_tools=(ToolSpec(.4),),
+            top_target_mm=.4,bottom_target_mm=.4,cutout_diameter_mm=1,
+            tabs=TABS,parallel=parallel)
+
+
+@pytest.mark.parametrize("workers",[2,4])
+def test_opt_in_parallel_complete_geometry_job_exact(workers):
+    from pcb_studio.infrastructure.cam.geometry_job import plan_geometry_job
+    copper=CopperLayer("top","top",(CopperPolygon(rect(.5,3,3.5,4)),
+                                    CopperPolygon(rect(20,4,4,4))))
+    project=replace(PROJECT,copper=(copper,))
+    settings=dict(side="top",diameter=.15,target=.15,passes=5,overlap=.1,
+                  cutter=1.,stock_margin=5.,tab_anchors=tuple(t.anchor for t in TABS),
+                  isolation_mode="fixed")
+    baseline=plan_geometry_job(project,**settings)
+    candidate=plan_geometry_job(project,**settings,residual_workers=workers)
+    assert baseline==candidate
+    data,job=candidate
+    assert job.isolation.stages[0].rejection is None
+    assert any(r.clipped_contours for r in job.isolation.stages[0].pass_reports)
+    assert {"isolation","drill","mill_slot","cutout_internal","cutout_external"}=={
+        s.operation for s in job.stages}
+    assert "residual_workers" not in data["settings"]
+    assert not data["manufacturing_ready"]
+
+
+def test_offline_cam_parallel_benchmark_reports_exact_job_and_exchange():
+    from runpy import run_path
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_cam_parallel.py"
+    bench=run_path(str(script))["benchmark"]
+    settings=dict(side="top",diameter=.15,target=.15,passes=2,overlap=.2,
+                  cutter=1.,stock_margin=5.,tab_anchors=tuple(t.anchor for t in TABS),
+                  isolation_mode="fixed")
+    report=bench(PROJECT,settings,workers=(2,),trials=1)
+    assert report["exact_job_equal"] and report["exact_cam_exchange_equal"]
+    assert report["scope"]=="uncached_offline_geometry_job"
+    assert len(report["methods"]["2"]["samples_seconds"])==1
+    assert not report["manufacturing_ready"]
+    assert "residual_workers" not in report["settings"]
+    with pytest.raises(ValueError,match="Fixed isolation mode"):
+        bench(PROJECT,dict(settings,isolation_mode="legacy"),workers=(2,),trials=1)
+
+
+def test_offline_cam_parallel_saved_recipe_regression():
+    from runpy import run_path
+    from types import SimpleNamespace
+    script=Path(__file__).resolve().parents[1]/"research"/"benchmark_cam_parallel.py"
+    load=run_path(str(script))["saved_research_settings"]
+    saved=dict(side="top",diameter=.4,target=.3,passes=1,overlap=.1,
+               cutter=1.,stock_margin=5.,tab_anchors=[[2.,3.]],tab_width=1.5)
+    args=SimpleNamespace(side="bottom",diameter=.15,target=.15,passes=5,overlap=.2)
+    actual=load({"cam":saved},args)
+    assert actual==dict(side="bottom",diameter=.15,target=.15,passes=5,overlap=.2,
+                        cutter=1.,stock_margin=5.,tab_anchors=((2.,3.),),tab_width=1.5,
+                        isolation_mode="fixed")
+    assert saved["tab_anchors"]==[[2.,3.]] and saved["passes"]==1
+    args.side=None
+    assert load({"cam":saved},args)["side"]=="top"
+    with pytest.raises(ValueError,match="Unexpected saved CAM runtime setting"):
+        load({"cam":dict(saved,residual_workers=4)},args)
+
+
+@pytest.mark.parametrize("winerror",[5,32,33])
+def test_verified_nc_rename_retries_windows_lock(tmp_path,monkeypatch,winerror):
+    from pcb_studio.infrastructure.cam import nc_stream
+    source=tmp_path/"private"
+    source.mkdir()
+    (source/"manifest.json").write_text("verified")
+    dest=tmp_path/"published"
+    actual=nc_stream.os.rename
+    calls=[]
+    delays=[]
+    def rename(src,dst):
+        calls.append((src,dst))
+        if len(calls)<=2:
+            error=PermissionError("simulated Windows lock")
+            error.winerror=winerror
+            raise error
+        actual(src,dst)
+    monkeypatch.setattr(nc_stream.os,"rename",rename)
+    monkeypatch.setattr(nc_stream,"sleep",delays.append)
+    nc_stream.rename_verified_directory(source,dest)
+    assert calls==[(source,dest)]*3
+    assert delays==[.05,.1]
+    assert not source.exists() and (dest/"manifest.json").read_text()=="verified"
+
+
+@pytest.mark.parametrize("winerror,attempts",[ (5,6),(2,1),(None,1)])
+def test_verified_nc_rename_propagates_failure(tmp_path,monkeypatch,winerror,attempts):
+    from pcb_studio.infrastructure.cam import nc_stream
+    source=tmp_path/"private"
+    source.mkdir()
+    dest=tmp_path/"published"
+    calls=[]
+    delays=[]
+    error=PermissionError("simulated permanent error")
+    if winerror is not None:
+        error.winerror=winerror
+    def rename(src,dst):
+        calls.append((src,dst))
+        raise error
+    monkeypatch.setattr(nc_stream.os,"rename",rename)
+    monkeypatch.setattr(nc_stream,"sleep",delays.append)
+    with pytest.raises(PermissionError) as caught:
+        nc_stream.rename_verified_directory(source,dest)
+    assert caught.value is error
+    assert len(calls)==attempts and len(delays)==attempts-1
+    assert source.is_dir() and not dest.exists()
+
+
+def test_verified_nc_rename_never_replaces_destination(tmp_path,monkeypatch):
+    from pcb_studio.infrastructure.cam import nc_stream
+    source=tmp_path/"private"
+    source.mkdir()
+    dest=tmp_path/"published"
+    delays=[]
+    calls=[]
+    def rename(src,dst):
+        calls.append((src,dst))
+        error=PermissionError("simulated Windows lock")
+        error.winerror=5
+        raise error
+    def appear(delay):
+        delays.append(delay)
+        dest.mkdir()
+        (dest/"existing.txt").write_text("keep")
+    monkeypatch.setattr(nc_stream.os,"rename",rename)
+    monkeypatch.setattr(nc_stream,"sleep",appear)
+    with pytest.raises(FileExistsError):
+        nc_stream.rename_verified_directory(source,dest)
+    assert len(calls)==1 and delays==[.05]
+    assert source.is_dir() and (dest/"existing.txt").read_text()=="keep"

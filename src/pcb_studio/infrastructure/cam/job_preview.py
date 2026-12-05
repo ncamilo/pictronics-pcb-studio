@@ -62,7 +62,8 @@ def plan_job_preview(project: PCBProject, stock: BoardOutline, *,
                      target_width_mm: float, cutout_diameter_mm: float,
                      tabs: tuple[Tab, ...] = (), start=(0.0, 0.0),
                      clearance_mm=0.002, critical_points=(),
-                     residual_report_threshold_mm2=1e-6, progress=None):
+                     residual_report_threshold_mm2=1e-6, progress=None,
+                     residual_workers=1):
     """Integrate one copper side in canonical XY, without transforms or motion.
 
     Return all geometric subplans or raise on invalid geometry. Rejected
@@ -111,7 +112,8 @@ def plan_job_preview(project: PCBProject, stock: BoardOutline, *,
     isolation, stages, diagnostics = plan_isolation_stages(
         copper, board, isolation_tools, target_width_mm=target_width_mm,
         clearance_mm=clearance_mm, critical_points=critical_points,
-        residual_report_threshold_mm2=residual_report_threshold_mm2, progress=progress)
+        residual_report_threshold_mm2=residual_report_threshold_mm2, progress=progress,
+        residual_workers=residual_workers)
     for i, s in enumerate(drilling.stages):
         stages.append(JobStage(s.operation, s.diameter_mm, i,
                                len(s.features), s.cutting_xy_mm))
@@ -142,7 +144,8 @@ def plan_job_preview(project: PCBProject, stock: BoardOutline, *,
 
 def plan_isolation_stages(copper, board, isolation_tools, *, target_width_mm,
                           clearance_mm=0.002, critical_points=(),
-                          residual_report_threshold_mm2=1e-6, progress=None):
+                          residual_report_threshold_mm2=1e-6, progress=None,
+                          residual_workers=1):
     """Shared isolation-only geometry and diagnostics; no drilling or cutout."""
     if progress:
         progress('Calculating isolation and residual coverage')
@@ -154,7 +157,7 @@ def plan_isolation_stages(copper, board, isolation_tools, *, target_width_mm,
     isolation = plan_multi_tool_preview(
         copper, board, isolation_tools, target_width_mm=target_width_mm,
         clearance_mm=clearance_mm, critical_points=critical_points,
-        allow_edge_overlap=allow_edge_overlap)
+        allow_edge_overlap=allow_edge_overlap,residual_workers=residual_workers)
     if progress:
         progress(f'Isolation and residual coverage: {perf_counter()-tick:.2f} s')
     stages = []

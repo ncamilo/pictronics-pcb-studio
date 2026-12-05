@@ -40,6 +40,15 @@ class CamDialog(QDialog):
         form.addRow("Isolation mode",self.mode)
         self.mode.setToolTip("Fixed keeps every valid segment; adaptive selects by target coverage. "
                              "Legacy is retained for older project files.")
+        self.workers=QComboBox()
+        self.workers.addItem("Compatibility (1 worker)",1)
+        self.workers.addItem("Balanced (2 workers, experimental)",2)
+        self.workers.addItem("High performance (4 workers, experimental)",4)
+        self.workers.setToolTip("Only for fixed single-face isolation. Applies to this calculation only; "
+                                "cached geometry is reused regardless of worker count.")
+        form.addRow("CAM performance",self.workers)
+        self.mode.currentIndexChanged.connect(self.update_worker_state)
+        self.update_worker_state()
         self.passes=QSpinBox()
         self.passes.setRange(1,100)
         form.addRow("Isolation passes",self.passes)
@@ -75,6 +84,15 @@ class CamDialog(QDialog):
         layout.addWidget(self.side_status)
         self.side.currentIndexChanged.connect(self.update_side_state)
         self.update_side_state()
+
+    def update_worker_state(self,*_):
+        fixed=self.mode.currentData()=="fixed"
+        if not fixed:
+            self.workers.setCurrentIndex(0)
+        self.workers.setEnabled(fixed)
+
+    def residual_worker_selection(self):
+        return self.workers.currentData() if self.mode.currentData()=="fixed" else 1
 
     def update_side_state(self,*_):
         valid=self.side.currentData() in {layer.side for layer in self.project.copper}
