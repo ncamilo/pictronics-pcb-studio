@@ -6,7 +6,6 @@ No spindle activation, tool change, controller offsets or physical approval.
 from dataclasses import asdict, replace
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -78,7 +77,7 @@ def export_double_side_nc(directory,job,top_setup,top_settings,bottom_setup,bott
             folder=nc_stream.export_stream(root,face,setup,settings,start_xy=frame.origin,
                                            frame=frame,progress=report,isolation_only=(i==0))
             destination=root/name
-            folder.rename(destination)
+            nc_stream.rename_verified_directory(folder,destination)
             manifest=json.loads((destination/"manifest.json").read_text(encoding="utf-8"))
             for stage in manifest["stages"]:
                 operation=stage["operation"]
@@ -121,7 +120,7 @@ def export_double_side_nc(directory,job,top_setup,top_settings,bottom_setup,bott
         (root/"manifest.json").write_text(json.dumps(manifest,indent=2,allow_nan=False)+"\n",encoding="utf-8")
         if final.exists():
             raise ValueError("Double-sided NC destination already exists")
-        os.rename(root,final)
+        nc_stream.rename_verified_directory(root,final)
     except BaseException:
         shutil.rmtree(root,ignore_errors=True)
         raise

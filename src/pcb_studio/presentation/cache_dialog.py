@@ -78,6 +78,12 @@ class CacheDialog(QDialog):
             text=f"Local performance history: {len(records)}/{performance.MAX_RECORDS} runs"
             if latest:
                 text+=f" | Latest: {latest['operation']} / {latest['outcome']} / {latest['total_s']:.2f} s"
+                face_times=[f"{face.title()} {latest[face+'_isolation_s']:.2f} s"
+                            for face in ("top","bottom") if latest[face+"_isolation_s"] is not None]
+                if face_times:
+                    text+=" | Isolation: "+", ".join(face_times)
+                elif latest["operation"]=="Double-sided CAM" and latest["cache_status"]=="Double CAM cache hit":
+                    text+=" | Cache hit; no new isolation calculation"
             self.history.setText(text)
         except (OSError,sqlite3.Error,ValueError,TypeError):
             self.history.setText("Performance history unavailable")

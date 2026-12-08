@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 from math import isfinite
 
+import numpy as np
+
 from shapely import get_coordinates
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.ops import unary_union
@@ -44,7 +46,7 @@ def geometry_from_outline(outline: BoardOutline):
 def _check(shape):
     if (not isinstance(shape, (Polygon, MultiPolygon)) or shape.is_empty
             or not shape.is_valid or shape.has_z
-            or not all(isfinite(v) for point in get_coordinates(shape) for v in point)
+            or not np.isfinite(get_coordinates(shape)).all()
             or not isfinite(shape.area)):
         raise ValueError("Expected nonempty valid finite XY polygonal geometry")
 
