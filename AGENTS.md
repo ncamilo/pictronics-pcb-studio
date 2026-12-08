@@ -88,8 +88,55 @@ Rules for new code:
 - Never localize G-code, protocol fields, JSON numbers or units.
 - Do not add a dependency without asking. If approved, pin it in `pyproject.toml`
   extras and record its licence in `THIRD_PARTY_NOTICES.md`.
-- Third-party code: do not copy any. Upstream projects are behavioral references only.
-  GPL-2.0-only code must never enter this GPL-3.0-or-later project.
+- Third-party code: follow section 4a.
+
+## 4a. Reusing upstream code (FlatCAM Evo, bCNC and others)
+
+This project is GPL-3.0-or-later. Reuse depends on each upstream file's licence, not the
+project's reputation. Check the licence of the exact file and commit before you copy it.
+
+**FlatCAM Evo (MIT) — reuse allowed and encouraged.**
+Repository: https://github.com/MariusAdrian88/FlatCAM_Evo (root `LICENSE` is MIT).
+- You may copy, adapt and modify FlatCAM Evo code into this project.
+- Unmodified modules go in `src/pcb_studio/vendor/flatcam/`, byte-identical to upstream.
+- Adapted code goes in the normal layer (usually `infrastructure/cam/`). Put this header
+  at the top of the file:
+  ```python
+  # Portions derived from FlatCAM Evo <path/in/upstream.py> at commit <full SHA>
+  # Copyright (c) 2018-2026 Marius Stanciu (FlatCAM Evo)
+  # Copyright (c) 2014-2018 Juan Pablo Caram (FlatCAM)
+  # Original portions licensed under the MIT License (see vendor/flatcam/LICENSE).
+  # Modifications: <short list>. Modifications are GPL-3.0-or-later.
+  ```
+- Add each reused file (path, commit, blob or SHA-256, modifications) to
+  `vendor/flatcam/PROVENANCE.md` and `THIRD_PARTY_NOTICES.md` in the same PR.
+- Check the file's own header first. A few FlatCAM Evo files bundle third-party code with
+  other licences or copyright holders (for example theme files under `libs/`).
+  Treat those as separate components.
+- Adapt the code to our architecture: no Qt in `domain/`, no FlatCAM app object or global
+  state, explicit units and frames, and tests that compare against the original behavior
+  (see `research/flatcam/` reference tests).
+
+**bCNC (GPL-2.0-only) — reference only, do not copy.**
+Repository: https://github.com/vlachoudis/bCNC (`LICENSE.md` is GPL v2, `setup.py`
+declares `GPL-2.0-only`). GPL-2.0-only code cannot be combined into a GPL-3.0-or-later program.
+- Allowed: read bCNC to understand behavior. Cite file and function names in RES notes.
+  Run bCNC as a separate program (for example to open our exported NC files).
+- Allowed: implement the same ideas independently. Ideas, algorithms, protocols and
+  behavior are not protected; the specific code is. Work from the GRBL docs
+  (https://github.com/gnea/grbl/tree/master/doc/markdown) and your own written description of
+  the behavior.
+- Not allowed: copying, translating line by line, or keeping bCNC's structure, names and
+  comments. Do not paste bCNC code into prompts, files, tests or docs of this repository.
+- Workflow for a bCNC-inspired feature: (1) write a short behavior spec in a RES note
+  without code, (2) write tests from the spec and the GRBL documentation, (3) implement
+  without the bCNC source open.
+- Exceptions need written permission from the copyright holders or a confirmed
+  "GPL-2.0-or-later" licence on the specific file (record it in PROVENANCE).
+
+**Any other project:** MIT, BSD, Apache-2.0, LGPL, GPL-2.0-or-later and GPL-3.0 code can
+usually be reused with attribution. GPL-2.0-only, proprietary, unknown or "no licence" code
+cannot. When unsure, stop and ask the maintainer.
 
 ## 5. Tests
 
